@@ -241,12 +241,7 @@ class BrowserSession(
         fills.clear()
         admission = null
         pausedForTakeover = false
-        val page = BrowserPage(
-            url = url, title = title, textExcerpt = textExcerpt,
-            links = links, forms = forms,
-            provenance = BrowserProvenance(url, clock()),
-            pageToken = newToken()
-        )
+        val page = createPage(url, title, textExcerpt, links, forms)
         current = page
         return page
     }
@@ -277,11 +272,6 @@ class BrowserSession(
 
     fun canGoBack(): Boolean = backStack.isNotEmpty()
     fun canGoForward(): Boolean = forwardStack.isNotEmpty()
-
-    private fun checkToken(token: String): BrowserPage? {
-        val page = current ?: return null
-        return if (!pausedForTakeover && page.pageToken == token) page else null
-    }
 
     fun fillField(fieldId: String, text: String, token: String): FillOutcome {
         if (pausedForTakeover) return FillOutcome.Paused
@@ -442,12 +432,7 @@ class BrowserSession(
         fills.clear()
         admission = null
         pausedForTakeover = false
-        val page = BrowserPage(
-            url = url, title = title, textExcerpt = textExcerpt,
-            links = links, forms = forms,
-            provenance = BrowserProvenance(url, clock()),
-            pageToken = newToken()
-        )
+        val page = createPage(url, title, textExcerpt, links, forms)
         current = page
         if (fingerprint != null) pageFingerprints[page.pageToken] = fingerprint
         else pageFingerprints.remove(page.pageToken)
@@ -461,6 +446,19 @@ class BrowserSession(
         admission = null
         current = page.copy(pageToken = newToken())
     }
+
+    private fun createPage(
+        url: String,
+        title: String,
+        textExcerpt: String,
+        links: List<BrowserLink>,
+        forms: List<BrowserForm>
+    ): BrowserPage = BrowserPage(
+        url = url, title = title, textExcerpt = textExcerpt,
+        links = links, forms = forms,
+        provenance = BrowserProvenance(url, clock()),
+        pageToken = newToken()
+    )
 
     fun close() {
         backStack.clear()

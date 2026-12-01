@@ -84,7 +84,6 @@ import com.battlesbudz.jarvis.v2.voice.AudioTurnCapture
 import com.battlesbudz.jarvis.v2.voice.PiperVoiceOutput
 import com.battlesbudz.jarvis.v2.voice.SharedPreferencesVoiceCallStore
 import com.battlesbudz.jarvis.v2.voice.VoiceSessionController
-import com.battlesbudz.jarvis.v2.voice.VoiceSessionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -906,10 +905,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             acceptedVoiceActions.hasUnfinished() || ConversationWork.activeJobs.get() != 0 || modelStore.isModelOperationActive())
             return "Finish the current response or voice session first."
         conversationHistory.newPrivateConversation()
-        shortTermContext.clear()
-        turnOrchestrator.reset()
-        nativeConversationHasContext = false
-        sessionPreferences.edit().remove(ConversationPolicy.SHORT_TERM_SUMMARY_KEY).apply()
+        resetConversationContext()
         return null
     }
 
@@ -918,11 +914,15 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             acceptedVoiceActions.hasUnfinished() || ConversationWork.activeJobs.get() != 0 || modelStore.isModelOperationActive())
             return "Finish the current response or voice session first."
         if (id == null) conversationHistory.newConversation() else conversationHistory.select(id)
+        resetConversationContext()
+        return null
+    }
+
+    private fun resetConversationContext() {
         shortTermContext.clear()
         turnOrchestrator.reset()
         nativeConversationHasContext = false
         sessionPreferences.edit().remove(ConversationPolicy.SHORT_TERM_SUMMARY_KEY).apply()
-        return null
     }
 
     /**

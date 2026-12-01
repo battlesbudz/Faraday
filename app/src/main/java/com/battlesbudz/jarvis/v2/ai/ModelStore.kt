@@ -212,10 +212,9 @@ class ModelStore @JvmOverloads constructor(
         return true
     }
 
-    fun smokeTestPassed(spec: LocalModelSpec = selectedModel()): Boolean {
-        return preferences.getBoolean(smokeTestKey(spec),
+    fun smokeTestPassed(spec: LocalModelSpec = selectedModel()): Boolean =
+        preferences.getBoolean(smokeTestKey(spec),
             spec == ModelCatalog.gemma4E2b && preferences.getBoolean("smoke_test_passed", false))
-    }
 
     /** Exact installed-byte identity, including user imports. Call while owning
      * the existing model-operation lease; catalog selection alone is insufficient

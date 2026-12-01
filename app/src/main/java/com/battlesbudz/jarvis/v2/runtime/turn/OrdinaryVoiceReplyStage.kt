@@ -14,7 +14,6 @@ import com.battlesbudz.jarvis.v2.voice.AsrComparisonStore
 import com.battlesbudz.jarvis.v2.voice.VoiceTurnCoordinator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin

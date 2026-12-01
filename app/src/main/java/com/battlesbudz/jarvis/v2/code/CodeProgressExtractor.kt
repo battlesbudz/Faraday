@@ -41,11 +41,9 @@ object CodeProgressExtractor {
         val path = PATH_TAG.find(tail)?.groupValues?.get(1)?.trim()
             ?.ifEmpty { null } ?: return null
         val contentStart = CONTENT_OPEN.find(tail)?.range?.last?.plus(1)
-        val content = if (contentStart == null) {
-            ""
-        } else {
-            tail.substring(contentStart).removePrefix("\r\n").removePrefix("\n")
-        }
+        val content = contentStart?.let {
+            tail.substring(it).removePrefix("\r\n").removePrefix("\n")
+        } ?: ""
         return WriteProgress(path, content)
     }
 }

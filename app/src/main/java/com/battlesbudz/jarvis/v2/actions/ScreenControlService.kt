@@ -281,8 +281,8 @@ private fun screenNodeRole(node: AccessibilityNodeInfo): String = when {
     else -> "image"
 }
 
-private fun toScreenNode(node: AccessibilityNodeInfo, id: String, windowIdentity: String): ScreenNode {
-    return ScreenNode(
+private fun toScreenNode(node: AccessibilityNodeInfo, id: String, windowIdentity: String): ScreenNode =
+    ScreenNode(
         id = id,
         label = screenNodeLabel(node),
         role = screenNodeRole(node),
@@ -293,7 +293,6 @@ private fun toScreenNode(node: AccessibilityNodeInfo, id: String, windowIdentity
         viewId = node.viewIdResourceName,
         windowIdentity = windowIdentity
     )
-}
 
 private fun screenNodeBounds(node: AccessibilityNodeInfo): String {
     val bounds = Rect()

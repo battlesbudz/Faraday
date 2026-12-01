@@ -2,7 +2,6 @@ package com.battlesbudz.jarvis.v2.ui
 
 import com.battlesbudz.jarvis.v2.*
 import com.battlesbudz.jarvis.v2.voice.VoiceCallRecord
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape

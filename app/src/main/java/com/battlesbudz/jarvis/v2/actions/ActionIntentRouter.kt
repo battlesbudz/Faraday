@@ -14,7 +14,6 @@ class ActionIntentRouter {
         return com.battlesbudz.jarvis.v2.ai.ToolCall(request.name, JSONObject(request.arguments).toString())
     }
 
-
     fun toolMatchesUserIntent(
         prompt: String,
         history: List<ChatEntry>,
@@ -41,6 +40,5 @@ class ActionIntentRouter {
             else -> false
         }
     }
-
 
 }

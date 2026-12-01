@@ -279,7 +279,7 @@ class CodeProjectStore(private val workspaceDir: File) {
         }
     }
 
-    private fun writeAtomically(target: File, text: String) {
+    internal fun writeAtomically(target: File, text: String) {
         val tmp = File(target.parentFile, target.name + ".tmp")
         tmp.writeText(text)
         if (!tmp.renameTo(target)) {

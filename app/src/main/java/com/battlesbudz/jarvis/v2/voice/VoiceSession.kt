@@ -55,6 +55,6 @@ fun TranscriptEntry.forConversation(): TranscriptEntry? {
         else if (speech.isNotBlank()) "[Reply ended before the remaining generated text was spoken.]" else ""
     }.orEmpty()
     val outcomes = actions.joinToString("\n") { "[Tool outcome: ${it.name}; succeeded=${it.succeeded}; ${it.message}]" }
-    val context = listOf(speech, note, outcomes).filter { it.isNotBlank() }.joinToString("\n")
-    return context.takeIf { it.isNotBlank() }?.let { copy(text = it) }
+    return listOf(speech, note, outcomes).filter { it.isNotBlank() }.joinToString("\n")
+        .takeIf { it.isNotBlank() }?.let { copy(text = it) }
 }

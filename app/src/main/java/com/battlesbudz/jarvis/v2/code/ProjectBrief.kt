@@ -87,7 +87,7 @@ data class ProjectBrief(
                 if (line.startsWith("## ")) {
                     val title = line.removePrefix("## ").trim()
                     current = SECTION_TITLES.firstOrNull { it.equals(title, ignoreCase = true) }
-                    if (current != null) sections.putIfAbsent(current!!, mutableListOf())
+                    if (current != null) sections.putIfAbsent(current, mutableListOf())
                     continue
                 }
                 if (line.startsWith("# ")) continue

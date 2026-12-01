@@ -226,11 +226,7 @@ internal class AcceptedVoiceFollowupStage(
                     // its exact deferred preserves the next immutable spoken final.
                     typedInput?.let { typed ->
                         lifetime.activePumpTypedInput.set(typed)
-                        captured = com.battlesbudz.jarvis.v2.voice.CapturedVoiceTurn(
-                            typed.text, byteArrayOf(), utteranceId = typed.id,
-                            capturedAtMs = typed.capturedAtMs,
-                            origin = com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED
-                        )
+                        captured = capturedTypedTurn(typed)
                     }
                 }
                 if (pumpEvent == com.battlesbudz.jarvis.v2.voice.ActionPumpEvent.DELIVERY_READY ||
@@ -346,11 +342,7 @@ internal class AcceptedVoiceFollowupStage(
                         pumpLifetime.releaseReport()
                         if (reportEvent == 2) typedInput?.let { typed ->
                             lifetime.activePumpTypedInput.set(typed)
-                            captured = com.battlesbudz.jarvis.v2.voice.CapturedVoiceTurn(
-                                typed.text, byteArrayOf(), utteranceId = typed.id,
-                                capturedAtMs = typed.capturedAtMs,
-                                origin = com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED
-                            )
+                            captured = capturedTypedTurn(typed)
                         }
                         if (reportEvent == 0 && actionSession.isCaptureInProgress()) {
                             // The capture stays owned by the next selector; do not await it
@@ -573,3 +565,8 @@ internal class AcceptedVoiceFollowupStage(
         } finally { pumpLifetime.close() }
     }
 }
+
+private fun capturedTypedTurn(input: com.battlesbudz.jarvis.v2.voice.CallFinalInput) =
+    com.battlesbudz.jarvis.v2.voice.CapturedVoiceTurn(
+        input.text, byteArrayOf(), utteranceId = input.id,
+        capturedAtMs = input.capturedAtMs, origin = com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED)

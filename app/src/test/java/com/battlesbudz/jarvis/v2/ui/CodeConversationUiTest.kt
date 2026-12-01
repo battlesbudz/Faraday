@@ -92,9 +92,6 @@ class CodeConversationUiTest {
         fail("Timed out waiting for: $description")
     }
 
-    private fun nodeExists(tag: String): Boolean =
-        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
-
     private fun writeAction(path: String, content: String): String =
         "<action name=\"write_file\"><path>$path</path><content>\n$content\n</content></action>"
 

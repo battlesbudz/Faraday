@@ -213,10 +213,7 @@ class LatestServerVisionResult {
      */
     fun clear() {
         synchronized(lock) {
-            entry = null
-            entryFrame = null
-            latestFrame = null
-            lastError = null
+            clearCurrentResultLocked()
         }
         notifyChanged()
     }
@@ -224,10 +221,7 @@ class LatestServerVisionResult {
     /** Everything back to zero: a new capture starts with a clean slate. */
     fun reset() {
         synchronized(lock) {
-            entry = null
-            entryFrame = null
-            latestFrame = null
-            lastError = null
+            clearCurrentResultLocked()
             framesReceived = 0L
             framesSent = 0L
             framesDroppedInFlight = 0L
@@ -239,6 +233,13 @@ class LatestServerVisionResult {
             PreviewOverlayTelemetry.reset()
         }
         notifyChanged()
+    }
+
+    private fun clearCurrentResultLocked() {
+        entry = null
+        entryFrame = null
+        latestFrame = null
+        lastError = null
     }
 
     /**

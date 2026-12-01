@@ -52,13 +52,8 @@ public final class SessionManager {
                 : SessionCommand.androidShell(
                         context.getFilesDir().getAbsolutePath(),
                         TmpDir.ensure(context));
-        TerminalSession s = new TerminalSession(cols, rows, cellWidthPx,
-                cellHeightPx, scrollbackLines, command, terminateProcessesOnExit,
-                listener);
-        synchronized (this) {
-            sessions.add(s);
-        }
-        return s;
+        return track(new TerminalSession(cols, rows, cellWidthPx, cellHeightPx,
+                scrollbackLines, command, terminateProcessesOnExit, listener));
     }
 
     /**
@@ -72,13 +67,13 @@ public final class SessionManager {
             int cellWidthPx, int cellHeightPx, int scrollbackLines,
             boolean terminateProcessesOnExit, TerminalSession.Listener listener)
             throws IOException {
-        TerminalSession s = new TerminalSession(cols, rows, cellWidthPx,
-                cellHeightPx, scrollbackLines, command, terminateProcessesOnExit,
-                listener);
-        synchronized (this) {
-            sessions.add(s);
-        }
-        return s;
+        return track(new TerminalSession(cols, rows, cellWidthPx, cellHeightPx,
+                scrollbackLines, command, terminateProcessesOnExit, listener));
+    }
+
+    private TerminalSession track(TerminalSession session) {
+        synchronized (this) { sessions.add(session); }
+        return session;
     }
 
     public List<TerminalSession> sessions() {

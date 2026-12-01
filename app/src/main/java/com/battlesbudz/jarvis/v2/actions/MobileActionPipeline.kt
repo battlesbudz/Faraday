@@ -37,8 +37,8 @@ class MobileActionPipeline(
     private val validator: MobileActionValidator = MobileActionValidator(),
     private val executor: MobileActionExecutor
 ) {
-    fun execute(request: ActionRequest): ExecutionResult {
-        return when (val validation = validator.validate(request)) {
+    fun execute(request: ActionRequest): ExecutionResult =
+        when (val validation = validator.validate(request)) {
             is ActionValidation.Valid -> try {
                 executor.execute(validation.action)
             } catch (cancelled: CancellationException) {
@@ -54,5 +54,4 @@ class MobileActionPipeline(
             }
             is ActionValidation.Rejected -> ExecutionResult(ExecutionResult.Outcome.REJECTED_VALIDATION, validation.reason)
         }
-    }
 }

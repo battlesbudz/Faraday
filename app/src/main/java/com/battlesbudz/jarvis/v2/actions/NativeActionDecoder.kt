@@ -58,13 +58,7 @@ object NativeActionDecoder {
                 arguments = mapOf("url" to args.optString("url"))
             )
             "browse_read" -> ActionRequest(call.name)
-            "browse_click" -> ActionRequest(
-                name = call.name,
-                arguments = mapOf(
-                    "target" to args.optString("target"),
-                    "token" to args.optString("token")
-                )
-            )
+            "browse_click" -> ActionRequest(call.name, targetAndToken(args))
             "browse_back" -> ActionRequest(call.name)
             "browse_forward" -> ActionRequest(call.name)
             "browse_fill" -> ActionRequest(
@@ -85,13 +79,7 @@ object NativeActionDecoder {
                 arguments = mapOf("token" to args.optString("token"))
             )
             "screen_observe" -> ActionRequest(call.name)
-            "screen_tap" -> ActionRequest(
-                name = call.name,
-                arguments = mapOf(
-                    "target" to args.optString("target"),
-                    "token" to args.optString("token")
-                )
-            )
+            "screen_tap" -> ActionRequest(call.name, targetAndToken(args))
             "screen_scroll" -> ActionRequest(
                 name = call.name,
                 arguments = mapOf(
@@ -120,5 +108,10 @@ object NativeActionDecoder {
         }
         return MobileToolCatalog.decodeStrict(call.name, args)
     }
+
+    private fun targetAndToken(args: JSONObject): Map<String, String> = mapOf(
+        "target" to args.optString("target"),
+        "token" to args.optString("token")
+    )
 
 }
