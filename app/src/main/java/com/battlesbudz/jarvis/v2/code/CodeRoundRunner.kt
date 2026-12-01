@@ -228,7 +228,7 @@ class CodeRoundRunner(
         val version = store.snapshotVersion(project)
         for ((path, target) in targets) {
             target.parentFile?.mkdirs()
-            writeAtomically(target, work.contents.getValue(path))
+            store.writeAtomically(target, work.contents.getValue(path))
         }
         if (work.pendingBrief != null) {
             store.writeBrief(project, work.pendingBrief!!)
@@ -447,18 +447,6 @@ class CodeRoundRunner(
         val closing = if (isHtml) ", closing every tag you open" else ""
         return "Your previous response was incomplete: $path ${problems.joinToString("; ")}. " +
             "Return the complete $path with write_file$closing."
-    }
-
-    private fun writeAtomically(target: File, text: String) {
-        val tmp = File(target.parentFile, target.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(target)) {
-            // Same-directory rename is atomic on Android's filesystems;
-            // this fallback mirrors the store's and only fires on
-            // exotic storage.
-            target.writeText(text)
-            tmp.delete()
-        }
     }
 
     companion object {

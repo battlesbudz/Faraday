@@ -69,12 +69,9 @@ object CodeActionParser {
                 is VerbOutcome.Malformed -> if (malformedNote == null) malformedNote = outcome.note
             }
         }
-        val writes = strict.filter { it !is CodeAction.Reply }
-        if (writes.isNotEmpty()) {
-            return CodeParseResult.Actions(writes, CodeParseSource.STRICT, thinking)
-        }
-        if (strict.isNotEmpty()) {
-            return CodeParseResult.Actions(strict, CodeParseSource.STRICT, thinking)
+        val actions = strict.filterNot { it is CodeAction.Reply }.ifEmpty { strict }
+        if (actions.isNotEmpty()) {
+            return CodeParseResult.Actions(actions, CodeParseSource.STRICT, thinking)
         }
         return recover(body, thinking, malformedNote)
     }
@@ -220,8 +217,7 @@ object CodeActionParser {
                 }
             }
         }
-        val thought = thinking.toString().trim()
-        return (if (thought.isEmpty()) null else thought) to body.toString()
+        return thinking.toString().trim().takeIf { it.isNotEmpty() } to body.toString()
     }
 
     /** The parseable body of [raw]: [raw] with the thinking channel split off. */

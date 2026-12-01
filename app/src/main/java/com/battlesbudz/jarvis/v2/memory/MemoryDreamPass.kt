@@ -140,8 +140,8 @@ class MemoryDreamPass(
         }
 
         fun isFenced(content: String, sources: List<MemoryRecord>, snapshot: MemorySnapshot): Boolean {
-            if (fence.isFenced(AutomaticMemory.contentFingerprint(content), snapshot)) return true
-            return sources.any { fence.isFenced(AutomaticMemory.contentFingerprint(it.content), snapshot) }
+            return fence.isFenced(AutomaticMemory.contentFingerprint(content), snapshot) ||
+                sources.any { fence.isFenced(AutomaticMemory.contentFingerprint(it.content), snapshot) }
         }
 
         fun commitOutput(

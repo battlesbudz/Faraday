@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.lazy.items
 
 
 @Composable
@@ -124,9 +123,7 @@ internal fun ModelSetup(
                 modifier = Modifier.padding(top = 8.dp)
             )
         }
-        if (status.isNotBlank() && downloading) {
-            Text(status, modifier = Modifier.padding(top = 20.dp))
-        } else if (status.isNotBlank()) {
+        if (status.isNotBlank()) {
             Text(status, modifier = Modifier.padding(top = 20.dp))
         }
         if (downloading) {

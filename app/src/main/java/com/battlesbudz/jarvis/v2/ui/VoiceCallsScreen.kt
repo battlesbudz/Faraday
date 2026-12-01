@@ -58,10 +58,7 @@ internal fun VoiceCallsScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(call.title ?: "Untitled Voice Call")
                                 Text(
-                                    DateFormat.getDateTimeInstance(
-                                        DateFormat.MEDIUM,
-                                        DateFormat.SHORT
-                                    ).format(Date(call.startedAtMs)),
+                                    voiceCallDateTimeLabel(call.startedAtMs),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -75,4 +72,7 @@ internal fun VoiceCallsScreen(
         }
     }
 }
+
+internal fun voiceCallDateTimeLabel(startedAtMs: Long): String =
+    DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(startedAtMs))
 

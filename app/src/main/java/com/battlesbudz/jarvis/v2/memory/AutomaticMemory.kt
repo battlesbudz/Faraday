@@ -336,32 +336,12 @@ class AutomaticMemory(
             val snapshot = memoryOs.read().snapshot
             // Queued-evaluation race: the content was deleted while waiting; fence it.
             if (fence.isFenced(candidate.contentFingerprint, snapshot)) {
-                evaluationLog.add(
-                    MemoryEvaluation(
-                        candidateId = candidate.id,
-                        relevance = 0,
-                        confidence = 0,
-                        evaluatorVersion = MemoryEvaluator.EVALUATOR_VERSION,
-                        evaluatedAtMs = clock(),
-                        save = false,
-                        reason = "Superseded by manual deletion while queued.",
-                    )
-                )
+                recordRejectedEvaluation(candidate, "Superseded by manual deletion while queued.")
                 continue
             }
             // Source permission may have been revoked between capture and evaluation.
             if (!sourceAuthorizer(candidate.source)) {
-                evaluationLog.add(
-                    MemoryEvaluation(
-                        candidateId = candidate.id,
-                        relevance = 0,
-                        confidence = 0,
-                        evaluatorVersion = MemoryEvaluator.EVALUATOR_VERSION,
-                        evaluatedAtMs = clock(),
-                        save = false,
-                        reason = "Source permission revoked before evaluation.",
-                    )
-                )
+                recordRejectedEvaluation(candidate, "Source permission revoked before evaluation.")
                 continue
             }
             val context = EvaluationContext(
@@ -374,6 +354,20 @@ class AutomaticMemory(
             evaluated++
         }
         return evaluated
+    }
+
+    private fun recordRejectedEvaluation(candidate: MemoryCandidate, reason: String) {
+        evaluationLog.add(
+            MemoryEvaluation(
+                candidateId = candidate.id,
+                relevance = 0,
+                confidence = 0,
+                evaluatorVersion = MemoryEvaluator.EVALUATOR_VERSION,
+                evaluatedAtMs = clock(),
+                save = false,
+                reason = reason,
+            )
+        )
     }
 
     /** Commits a qualifying candidate through MemoryOs; the wiki/index update automatically. */
