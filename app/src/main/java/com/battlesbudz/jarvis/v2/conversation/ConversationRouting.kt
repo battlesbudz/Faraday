@@ -58,7 +58,9 @@ internal class ConversationRouting(
         val postFinish = reply::postFinish
         // Shared rejection tail: mark the benchmark, close any incremental
         // voice input, and reset the model session before publishing.
-        fun rejectPlan(failure: String) {
+        // Suspend: close() and modelSession.reset() are suspend functions,
+        // and route() itself is suspend — the local fun must be too.
+        suspend fun rejectPlan(failure: String) {
             reply.outcome = PipelineBenchmarkOutcome.REJECTED
             reply.failure = failure
             request.incrementalVoice?.close()
