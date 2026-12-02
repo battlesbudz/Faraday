@@ -1968,6 +1968,7 @@ class ReleaseJourneyTest {
             }.toString())
             exportEvidence(evidenceFile, "application/json")
         }
+        Unit
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
