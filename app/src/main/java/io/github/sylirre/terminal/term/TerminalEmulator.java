@@ -256,11 +256,7 @@ public final class TerminalEmulator implements AutoCloseable {
      * {@code out}. An empty query clears the search.
      */
     public synchronized int searchSet(String query, boolean caseSensitive, int[] out) {
-        if (handle == 0) {
-            out[0] = 0;
-            out[1] = 0;
-            return 0;
-        }
+        if (handle == 0) return clearSearchOut(out);
         return TerminalNative.terminalSearchSet(handle,
                 query.getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 caseSensitive, out);
@@ -268,12 +264,15 @@ public final class TerminalEmulator implements AutoCloseable {
 
     /** Steps to the next (dir &gt; 0) or previous (dir &lt; 0) match; returns the total. */
     public synchronized int searchStep(int dir, int[] out) {
-        if (handle == 0) {
-            out[0] = 0;
-            out[1] = 0;
-            return 0;
-        }
+        if (handle == 0) return clearSearchOut(out);
         return TerminalNative.terminalSearchStep(handle, dir, out);
+    }
+
+    /** Clears a search result pair and reports no hits (closed handle). */
+    private static int clearSearchOut(int[] out) {
+        out[0] = 0;
+        out[1] = 0;
+        return 0;
     }
 
     public synchronized void searchClear() {

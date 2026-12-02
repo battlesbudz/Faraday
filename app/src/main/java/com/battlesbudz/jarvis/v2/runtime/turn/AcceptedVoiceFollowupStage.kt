@@ -209,6 +209,11 @@ internal class AcceptedVoiceFollowupStage(
                 }
                 val typedAvailable = lifetime.scope.async { call.state.inputQueue.awaitDispatchable(prepared.expectedCallId, ::typedDispatchable) }
                     .also { pumpLifetime.typedAvailable = it }
+                suspend fun cancelPumpJobs() {
+                    withContext(kotlinx.coroutines.NonCancellable) { typedAvailable.cancelAndJoin() }
+                    withContext(kotlinx.coroutines.NonCancellable) { deliveryReady.cancelAndJoin() }
+                    withContext(kotlinx.coroutines.NonCancellable) { workerIdle?.cancelAndJoin() }
+                }
                 var typedInput: com.battlesbudz.jarvis.v2.voice.CallFinalInput? = null
                 var captured: com.battlesbudz.jarvis.v2.voice.CapturedVoiceTurn? = null
                 val pumpEvent = com.battlesbudz.jarvis.v2.voice.awaitActionPumpEvent(
@@ -347,15 +352,11 @@ internal class AcceptedVoiceFollowupStage(
                         if (reportEvent == 0 && actionSession.isCaptureInProgress()) {
                             // The capture stays owned by the next selector; do not await it
                             // here or typed controls would starve behind a spoken floor.
-                            withContext(kotlinx.coroutines.NonCancellable) { typedAvailable.cancelAndJoin() }
-                            withContext(kotlinx.coroutines.NonCancellable) { deliveryReady.cancelAndJoin() }
-                            withContext(kotlinx.coroutines.NonCancellable) { workerIdle?.cancelAndJoin() }
+                            cancelPumpJobs()
                             continue@actionPump
                         } else if (reportEvent == 0 && captured == null) {
                             // Retain the idle listener; a late capture-start owns its final.
-                            withContext(kotlinx.coroutines.NonCancellable) { typedAvailable.cancelAndJoin() }
-                            withContext(kotlinx.coroutines.NonCancellable) { deliveryReady.cancelAndJoin() }
-                            withContext(kotlinx.coroutines.NonCancellable) { workerIdle?.cancelAndJoin() }
+                            cancelPumpJobs()
                             if (reportCompleted && actionSession.tryDetachIdleCapture()) {
                                 withContext(kotlinx.coroutines.NonCancellable) { followup.cancelAndJoin() }
                                 pumpLifetime.capture = null
@@ -366,21 +367,15 @@ internal class AcceptedVoiceFollowupStage(
                     } else if (actionSession.isCaptureInProgress()) {
                         // Keep the confirmed speech future alive for the next selector so
                         // typed controls remain dispatchable while it finalizes.
-                        withContext(kotlinx.coroutines.NonCancellable) { typedAvailable.cancelAndJoin() }
-                        withContext(kotlinx.coroutines.NonCancellable) { deliveryReady.cancelAndJoin() }
-                        withContext(kotlinx.coroutines.NonCancellable) { workerIdle?.cancelAndJoin() }
+                        cancelPumpJobs()
                         continue@actionPump
                     } else {
                         // Retain the idle listener; a late capture-start owns its final.
-                        withContext(kotlinx.coroutines.NonCancellable) { typedAvailable.cancelAndJoin() }
-                        withContext(kotlinx.coroutines.NonCancellable) { deliveryReady.cancelAndJoin() }
-                        withContext(kotlinx.coroutines.NonCancellable) { workerIdle?.cancelAndJoin() }
+                        cancelPumpJobs()
                         continue@actionPump
                     }
                 }
-                withContext(kotlinx.coroutines.NonCancellable) { typedAvailable.cancelAndJoin() }
-                withContext(kotlinx.coroutines.NonCancellable) { deliveryReady.cancelAndJoin() }
-                withContext(kotlinx.coroutines.NonCancellable) { workerIdle?.cancelAndJoin() }
+                cancelPumpJobs()
                 // A very fast executor can be terminal before its first listener select.
                 // Publish its durable report before classifying an idle ordinary capture.
                 if (pumpEvent == com.battlesbudz.jarvis.v2.voice.ActionPumpEvent.CAPTURED &&
@@ -446,6 +441,13 @@ internal class AcceptedVoiceFollowupStage(
                     else -> com.battlesbudz.jarvis.v2.voice.CapturedKind.Ordinary
                 }
                 var leaveActionPump = false
+                fun localFeedbackReply(explanation: String) {
+                    val replyId = "local-" + java.util.UUID.randomUUID().toString()
+                    call.controller.appendTranscript("You", finalCaptured.transcript, origin = finalCaptured.origin)
+                    call.controller.beginReply(prepared.expectedCallId, replyId)
+                    call.controller.updateReplyText(prepared.expectedCallId, replyId, explanation, finished = true)
+                    actionSession.offerLocalFeedback(explanation)
+                }
                 fun applyCaptureOutcome(captureOutcome: com.battlesbudz.jarvis.v2.voice.CaptureOutcome) {
                     when (captureOutcome) {
                         is com.battlesbudz.jarvis.v2.voice.CaptureOutcome.Control -> {
@@ -490,29 +492,14 @@ internal class AcceptedVoiceFollowupStage(
                             if (actionSession.pendingReportCount() == 0) leaveActionPump = true
                         }
                         is com.battlesbudz.jarvis.v2.voice.CaptureOutcome.RejectedAction -> {
-                            val replyId = "local-" + java.util.UUID.randomUUID().toString()
-                            call.controller.appendTranscript("You", finalCaptured.transcript, origin = finalCaptured.origin)
-                            call.controller.beginReply(prepared.expectedCallId, replyId)
-                            val explanation = (plan as ActionTurnPlan.Rejected).reason
-                            call.controller.updateReplyText(prepared.expectedCallId, replyId, explanation, finished = true)
-                            actionSession.offerLocalFeedback(explanation)
+                            localFeedbackReply((plan as ActionTurnPlan.Rejected).reason)
                             diagnosticRecorder.recordImportant("Accepted action mode: rejected follow-up did not enqueue work")
                         }
                         is com.battlesbudz.jarvis.v2.voice.CaptureOutcome.RecognitionIssue -> {
-                            val replyId = "local-" + java.util.UUID.randomUUID().toString()
-                            call.controller.appendTranscript("You", finalCaptured.transcript, origin = finalCaptured.origin)
-                            call.controller.beginReply(prepared.expectedCallId, replyId)
-                            val explanation = "I couldn't retain that follow-up reliably. Please repeat it after these phone actions finish."
-                            call.controller.updateReplyText(prepared.expectedCallId, replyId, explanation, finished = true)
-                            actionSession.offerLocalFeedback(explanation)
+                            localFeedbackReply("I couldn't retain that follow-up reliably. Please repeat it after these phone actions finish.")
                         }
                         is com.battlesbudz.jarvis.v2.voice.CaptureOutcome.ConversationBusy -> {
-                            val replyId = "local-" + java.util.UUID.randomUUID().toString()
-                            call.controller.appendTranscript("You", finalCaptured.transcript, origin = finalCaptured.origin)
-                            call.controller.beginReply(prepared.expectedCallId, replyId)
-                            val explanation = "I kept your earlier follow-up; please repeat this later request after it is answered."
-                            call.controller.updateReplyText(prepared.expectedCallId, replyId, explanation, finished = true)
-                            actionSession.offerLocalFeedback(explanation)
+                            localFeedbackReply("I kept your earlier follow-up; please repeat this later request after it is answered.")
                         }
                         com.battlesbudz.jarvis.v2.voice.CaptureOutcome.Duplicate -> Unit
                     }

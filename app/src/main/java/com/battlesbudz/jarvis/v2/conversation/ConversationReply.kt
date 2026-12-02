@@ -85,13 +85,12 @@ internal class ConversationReply(
         }
     }
 
-    fun postFinish(text: String) {
-        if (text.isNotBlank()) benchmark.mark("first_reply_text_ready")
-        post { finish(text) }
-    }
+    fun postFinish(text: String) = postMarked(text) { finish(text) }
 
-    fun postToken(text: String) {
+    fun postToken(text: String) = postMarked(text) { token(text) }
+
+    private fun postMarked(text: String, deliver: () -> Unit) {
         if (text.isNotBlank()) benchmark.mark("first_reply_text_ready")
-        post { token(text) }
+        post { deliver() }
     }
 }

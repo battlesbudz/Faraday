@@ -11,6 +11,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * Resolves the "User identity" and derived Home/Working-directory Userland
@@ -57,11 +58,9 @@ public final class UserlandIdentity {
         long uid;
         Long primaryGid = null; // the user's passwd gid, used when no group given
         if (isAllDigits(userTok)) {
-            try {
-                uid = Long.parseLong(userTok);
-            } catch (NumberFormatException e) {
-                return DEFAULT_ID;
-            }
+            Long parsed = parseLongOrNull(userTok);
+            if (parsed == null) return DEFAULT_ID;
+            uid = parsed;
         } else {
             Passwd pw = findPasswd(rootfs, userTok, null);
             if (pw == null) return DEFAULT_ID;
@@ -73,11 +72,9 @@ public final class UserlandIdentity {
         if (groupTok != null) {
             if (groupTok.isEmpty()) return DEFAULT_ID;
             if (isAllDigits(groupTok)) {
-                try {
-                    gid = Long.parseLong(groupTok);
-                } catch (NumberFormatException e) {
-                    return DEFAULT_ID;
-                }
+                Long parsed = parseLongOrNull(groupTok);
+                if (parsed == null) return DEFAULT_ID;
+                gid = parsed;
             } else {
                 Long g = findGroupGid(rootfs, groupTok);
                 if (g == null) return DEFAULT_ID;
@@ -100,13 +97,7 @@ public final class UserlandIdentity {
      * defaults when their settings are empty.
      */
     public static String homeForIdentity(File rootfs, String identity) {
-        Long uid = uidForIdentity(rootfs, identity);
-        if (uid == null) return null;
-        Passwd pw = findPasswd(rootfs, null, uid);
-        if (pw != null && pw.home != null && pw.home.startsWith("/")) {
-            return pw.home;
-        }
-        return null;
+        return passwdFieldForIdentity(rootfs, identity, pw -> pw.home);
     }
 
     /**
@@ -116,13 +107,7 @@ public final class UserlandIdentity {
      * whether to add login arguments.
      */
     public static String shellForIdentity(File rootfs, String identity) {
-        Long uid = uidForIdentity(rootfs, identity);
-        if (uid == null) return null;
-        Passwd pw = findPasswd(rootfs, null, uid);
-        if (pw != null && pw.shell != null && pw.shell.startsWith("/")) {
-            return pw.shell;
-        }
-        return null;
+        return passwdFieldForIdentity(rootfs, identity, pw -> pw.shell);
     }
 
     /**
@@ -138,9 +123,24 @@ public final class UserlandIdentity {
         return pw != null ? pw.name : Long.toString(uid);
     }
 
+    /** One absolute /etc/passwd field (home or shell) for the user named by {@code identity}, or null. */
+    private static String passwdFieldForIdentity(File rootfs, String identity,
+            Function<Passwd, String> field) {
+        Long uid = uidForIdentity(rootfs, identity);
+        if (uid == null) return null;
+        Passwd pw = findPasswd(rootfs, null, uid);
+        if (pw == null) return null;
+        String value = field.apply(pw);
+        return value != null && value.startsWith("/") ? value : null;
+    }
+
     private static Long uidForIdentity(File rootfs, String identity) {
+        return parseLongOrNull(resolveFakeId(rootfs, identity).split(":")[0]);
+    }
+
+    private static Long parseLongOrNull(String s) {
         try {
-            return Long.parseLong(resolveFakeId(rootfs, identity).split(":")[0]);
+            return Long.parseLong(s);
         } catch (NumberFormatException e) {
             return null;
         }
@@ -198,11 +198,7 @@ public final class UserlandIdentity {
             String[] f = line.split(":", -1); // name:passwd:gid:members
             if (f.length < 3) continue;
             if (!f[0].equals(name)) continue;
-            try {
-                return Long.parseLong(f[2].trim());
-            } catch (NumberFormatException e) {
-                return null;
-            }
+            return parseLongOrNull(f[2].trim());
         }
         return null;
     }

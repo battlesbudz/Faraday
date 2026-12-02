@@ -56,6 +56,14 @@ internal class ConversationRouting(
         val history = request.history
         val benchmark = reply.benchmark
         val postFinish = reply::postFinish
+        // Shared rejection tail: mark the benchmark, close any incremental
+        // voice input, and reset the model session before publishing.
+        fun rejectPlan(failure: String) {
+            reply.outcome = PipelineBenchmarkOutcome.REJECTED
+            reply.failure = failure
+            request.incrementalVoice?.close()
+            modelSession.reset()
+        }
         // All routing, recall, and summaries must observe the persistent post-memory
         // boundary. Visible transcript stays intact; only prompt context is filtered.
         var safeHistory = historyAfterCutoff().filterNot {
@@ -72,10 +80,7 @@ internal class ConversationRouting(
             "condition=${(requestedActionPlan as? ActionTurnPlan.Ready)?.batteryCondition} " +
             "reason=${(requestedActionPlan as? ActionTurnPlan.Rejected)?.reason}")
         if (requestedActionPlan is ActionTurnPlan.Rejected) {
-            reply.outcome = PipelineBenchmarkOutcome.REJECTED
-            reply.failure = "action_plan_rejected"
-            request.incrementalVoice?.close()
-            modelSession.reset()
+            rejectPlan("action_plan_rejected")
             val rejection = requestedActionPlan.reason
             turnOrchestrator.recordResponse(prompt, rejection, turnPlan)
             postFinish(rejection)
@@ -86,22 +91,13 @@ internal class ConversationRouting(
             ActionControlPolicy.admissionBlockReason(it.request) != null
         }
         if (policyBlockedStep != null) {
-            reply.outcome = PipelineBenchmarkOutcome.REJECTED
-            reply.failure = "action_policy_rejected"
-            request.incrementalVoice?.close()
-            modelSession.reset()
+            rejectPlan("action_policy_rejected")
             postFinish(ActionControlPolicy.admissionBlockReason(policyBlockedStep.request).orEmpty())
             return null
         }
         if (request.frozenVoiceFinal && guardedFrozenVoicePlan != null &&
-            !guardedFrozenVoicePlan.steps.all { step ->
-                FinalVoiceToolGuard.allows(
-                    step.sourceClause, step.request.name, step.request.arguments)
-            }) {
-            reply.outcome = PipelineBenchmarkOutcome.REJECTED
-            reply.failure = "final_voice_guard_rejected"
-            request.incrementalVoice?.close()
-            modelSession.reset()
+            !stepsAllowed(guardedFrozenVoicePlan)) {
+            rejectPlan("final_voice_guard_rejected")
             val rejection = "I couldn't verify that final spoken phone request. Please say it again."
             diagnostics.important("Voice action rejected: final source-clause guard failed")
             postFinish(rejection)
@@ -113,10 +109,7 @@ internal class ConversationRouting(
         // use the same native path, including models which do not emit function calls.
         if (guardedFrozenVoicePlan != null) {
             val plan = guardedFrozenVoicePlan
-            if ((request.voiceAttached || request.frozenVoiceFinal) && !plan.steps.all { step ->
-                    FinalVoiceToolGuard.allows(
-                        step.sourceClause, step.request.name, step.request.arguments)
-                }) {
+            if ((request.voiceAttached || request.frozenVoiceFinal) && !stepsAllowed(plan)) {
                 postFinish("I couldn't verify that final spoken phone request. Please say it again.")
                 return null
             }
@@ -194,4 +187,8 @@ internal class ConversationRouting(
         } else null
         return RoutedConversation(safeHistory, turnPlan, actionPlan, preparedTextInput, frontDoorVerdict)
     }
+
+    /** Every step of a final spoken plan must pass the source-clause guard. */
+    private fun stepsAllowed(plan: ActionTurnPlan.Ready): Boolean =
+        plan.steps.all { FinalVoiceToolGuard.allows(it.sourceClause, it.request.name, it.request.arguments) }
 }

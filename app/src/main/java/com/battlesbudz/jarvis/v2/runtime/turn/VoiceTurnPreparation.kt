@@ -507,8 +507,8 @@ internal class VoiceTurnPreparation(
         call.state.capture = activeCapture
         request.comparison?.put("input_is_interruption_correction", correction != null)
         request.comparison?.mark("capture_start")
-        if (correction == null) activeCapture.start(com.battlesbudz.jarvis.v2.voice.CallLifetimePolicy.initialSilenceTimeoutMs())
         if (correction == null) {
+            activeCapture.start(com.battlesbudz.jarvis.v2.voice.CallLifetimePolicy.initialSilenceTimeoutMs())
             observation.turnTrace.mark(com.battlesbudz.jarvis.v2.voice.VoiceTurnTrace.Stage.MICROPHONE_READY)
             observation.benchmark.mark("microphone_ready")
         }

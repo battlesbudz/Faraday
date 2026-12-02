@@ -359,20 +359,12 @@ class McpRegistry(
                         changedToolNames = status.changedToolNames + changed,
                         protocolVersion = negotiation.protocolVersion,
                         sessionId = negotiation.sessionId))
-                } else if (status.pendingSchemaHash != null) {
-                    // The discovered list matches the reviewed fingerprint
-                    // again (the server reverted): clear the pending review
-                    // honestly. Nothing new was granted; the reviewed
-                    // baseline simply holds.
-                    put(serverId, status.copy(state = McpServerState.CONNECTED,
-                        explanation = "Connected: ${tools.size} tool(s) available.",
-                        tools = tools,
-                        enabledTools = status.enabledTools.intersect(currentNames),
-                        schemaHash = newListHash, toolSchemaHashes = newPerTool,
-                        changedToolNames = emptySet(), pendingSchemaHash = null,
-                        protocolVersion = negotiation.protocolVersion,
-                        sessionId = negotiation.sessionId))
                 } else {
+                    // Either the discovered list matches the reviewed
+                    // fingerprint again (the server reverted: clear the
+                    // pending review honestly — nothing new was granted,
+                    // the reviewed baseline simply holds) or there was
+                    // never a pending review: same connected state.
                     put(serverId, status.copy(state = McpServerState.CONNECTED,
                         explanation = "Connected: ${tools.size} tool(s) available.",
                         tools = tools,

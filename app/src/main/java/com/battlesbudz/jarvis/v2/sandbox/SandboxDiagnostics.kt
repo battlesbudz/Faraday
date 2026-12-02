@@ -49,15 +49,14 @@ internal object SandboxDiagnostics {
         }.trimEnd()
     }
 
-    private fun sessionsLost(store: SandboxStore): Int = try {
-        File(store.stateDir, "sessions-lost.txt").readText().trim().toInt()
-    } catch (e: Exception) {
-        0
-    }
-
-    private fun probeOutput(store: SandboxStore): String? = try {
-        File(store.stateDir, "probe.txt").readText().trim().ifEmpty { null }
-    } catch (e: Exception) {
+    private fun readStateFile(store: SandboxStore, name: String): String? = try {
+        File(store.stateDir, name).readText().trim().ifEmpty { null }
+    } catch (_: Exception) {
         null
     }
+
+    private fun sessionsLost(store: SandboxStore): Int =
+        readStateFile(store, "sessions-lost.txt")?.toIntOrNull() ?: 0
+
+    private fun probeOutput(store: SandboxStore): String? = readStateFile(store, "probe.txt")
 }

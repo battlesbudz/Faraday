@@ -233,21 +233,16 @@ class DiagnosticRecorder(
         }
     }
 
-    fun recordSummary(entry: String) {
-        synchronized(entries) {
-            summaries.add("atMs=${System.currentTimeMillis()}\n${entry.take(1200)}")
-            while (summaries.size > 48) summaries.removeAt(0)
-            val saved = JSONArray().also { array -> summaries.forEach(array::put) }
-            preferences.edit().putString("diagnostics_summaries", saved.toString()).apply()
-        }
-    }
+    fun recordSummary(entry: String) = recordBounded(summaries, 48, "diagnostics_summaries", entry)
 
-    fun recordImportant(entry: String) {
+    fun recordImportant(entry: String) = recordBounded(important, 64, "diagnostics_important", entry)
+
+    private fun recordBounded(list: MutableList<String>, cap: Int, key: String, entry: String) {
         synchronized(entries) {
-            important.add("atMs=${System.currentTimeMillis()}\n${entry.take(1200)}")
-            while (important.size > 64) important.removeAt(0)
-            val saved = JSONArray().also { array -> important.forEach(array::put) }
-            preferences.edit().putString("diagnostics_important", saved.toString()).apply()
+            list.add("atMs=${System.currentTimeMillis()}\n${entry.take(1200)}")
+            while (list.size > cap) list.removeAt(0)
+            val saved = JSONArray().also { array -> list.forEach(array::put) }
+            preferences.edit().putString(key, saved.toString()).apply()
         }
     }
 

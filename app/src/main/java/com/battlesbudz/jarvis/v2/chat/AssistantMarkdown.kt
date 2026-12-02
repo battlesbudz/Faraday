@@ -121,11 +121,7 @@ internal object AssistantMarkdown {
 
     private fun inlineSpans(container: Node): List<MarkdownSpan> {
         val spans = mutableListOf<MarkdownSpan>()
-        var child = container.firstChild
-        while (child != null) {
-            collectInline(child, bold = false, italic = false, link = null, out = spans)
-            child = child.next
-        }
+        collectChildren(container, bold = false, italic = false, link = null, out = spans)
         return mergeAdjacent(spans)
     }
 

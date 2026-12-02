@@ -131,42 +131,24 @@ class CodeModeDriver(
         consoleErrors: CodeConsoleErrors,
         reloadPreview: suspend () -> Unit,
         onProgress: (CodeRoundProgress) -> Unit = {},
-    ): CodeOperationReport {
-        val attemptsBefore = roundLogEntries(project)
-        beginLiveRound(project.id)
-        val liveProgress: (CodeRoundProgress) -> Unit = { update ->
-            updateLiveProgress(project.id, update)
-            onProgress(update)
-        }
-        try {
-            val borrowed = try {
-                engineAccess.withEngine { engine, contextTokens ->
-                    val active = sessionFor(engine, project, consoleErrors, reloadPreview, contextTokens)
-                    active.loop.onUserMessage()
-                    val outcome = active.runner.runRound(project, request, liveProgress)
-                    val roundAttempts = roundLogEntries(project) - attemptsBefore
-                    var fixResult: CodeFixLoopResult? = null
-                    if (outcome is CodeRoundOutcome.Applied) {
-                        // The new files reach the preview before the loop's
-                        // first check, so the check reads the page Battles
-                        // is looking at, not the one the round replaced.
-                        reloadPreview()
-                        fixResult = active.loop.afterRound(project, liveProgress)
-                    }
-                    val fixAttempts = roundLogEntries(project) - attemptsBefore - roundAttempts
-                    recordRound(project, outcome, fixResult, roundAttempts, fixAttempts)
-                    CodeOperationReport.Round(outcome, fixResult, roundLogEntries(project) - attemptsBefore)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Throwable) {
-                return CodeOperationReport.FailedToRun(failure.message ?: failure.javaClass.simpleName)
+    ): CodeOperationReport =
+        runOperation(project, onProgress) { engine, contextTokens, liveProgress, attemptsBefore ->
+            val active = sessionFor(engine, project, consoleErrors, reloadPreview, contextTokens)
+            active.loop.onUserMessage()
+            val outcome = active.runner.runRound(project, request, liveProgress)
+            val roundAttempts = roundLogEntries(project) - attemptsBefore
+            var fixResult: CodeFixLoopResult? = null
+            if (outcome is CodeRoundOutcome.Applied) {
+                // The new files reach the preview before the loop's
+                // first check, so the check reads the page Battles
+                // is looking at, not the one the round replaced.
+                reloadPreview()
+                fixResult = active.loop.afterRound(project, liveProgress)
             }
-            return borrowed ?: CodeOperationReport.Unavailable(UNAVAILABLE_REASON)
-        } finally {
-            endLiveRound(project.id)
+            val fixAttempts = roundLogEntries(project) - attemptsBefore - roundAttempts
+            recordRound(project, outcome, fixResult, roundAttempts, fixAttempts)
+            CodeOperationReport.Round(outcome, fixResult, roundLogEntries(project) - attemptsBefore)
         }
-    }
 
     /** The Fix errors button: the console loop's manual pass over the preview's current errors. */
     suspend fun fixErrors(
@@ -174,6 +156,30 @@ class CodeModeDriver(
         consoleErrors: CodeConsoleErrors,
         reloadPreview: suspend () -> Unit,
         onProgress: (CodeRoundProgress) -> Unit = {},
+    ): CodeOperationReport =
+        runOperation(project, onProgress) { engine, contextTokens, liveProgress, attemptsBefore ->
+            val active = sessionFor(engine, project, consoleErrors, reloadPreview, contextTokens)
+            val result = active.loop.fixNow(project, liveProgress)
+            val attempts = roundLogEntries(project) - attemptsBefore
+            if (result.roundsRun > 0 || attempts > 0) stats.recordFixRounds(result.roundsRun, attempts)
+            stats.recordOutcome(fixOutcomeLine(project, result), fixErrorLine(result))
+            CodeOperationReport.Fix(result, attempts)
+        }
+
+    /**
+     * One borrowed-engine operation: marks the live round, runs [block]
+     * under the engine borrow, and clears the live round. A refused borrow
+     * reports Unavailable, a failure FailedToRun; cancellation propagates.
+     */
+    private suspend fun runOperation(
+        project: CodeProjectStore.CodeProject,
+        onProgress: (CodeRoundProgress) -> Unit,
+        block: suspend (
+            engine: CodeModeEngine,
+            contextTokens: Int?,
+            liveProgress: (CodeRoundProgress) -> Unit,
+            attemptsBefore: Int
+        ) -> CodeOperationReport,
     ): CodeOperationReport {
         val attemptsBefore = roundLogEntries(project)
         beginLiveRound(project.id)
@@ -184,12 +190,7 @@ class CodeModeDriver(
         try {
             val borrowed = try {
                 engineAccess.withEngine { engine, contextTokens ->
-                    val active = sessionFor(engine, project, consoleErrors, reloadPreview, contextTokens)
-                    val result = active.loop.fixNow(project, liveProgress)
-                    val attempts = roundLogEntries(project) - attemptsBefore
-                    if (result.roundsRun > 0 || attempts > 0) stats.recordFixRounds(result.roundsRun, attempts)
-                    stats.recordOutcome(fixOutcomeLine(project, result), fixErrorLine(result))
-                    CodeOperationReport.Fix(result, attempts)
+                    block(engine, contextTokens, liveProgress, attemptsBefore)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -71,8 +71,7 @@ class AndroidPipelineBenchmarkStore(context: Context) {
     /** Score the original recognizer output, not a conversationally resolved or model-generated correction. */
     fun scoreReference(turnId: String, reference: String): PipelineBenchmarkAccuracy {
         val snapshot = recognitionSnapshot(turnId)
-        val score = PipelineBenchmarkAccuracyEvaluator.evaluate(reference, snapshot.first,
-            referenceProvenance = "user_verified_transcript_original_asr", retainText = false)
+        val score = evaluateReference(reference, snapshot.first)
         saveScore(turnId, snapshot.second, score)
         return score
     }
@@ -80,14 +79,15 @@ class AndroidPipelineBenchmarkStore(context: Context) {
     /** Bounded corpus scoring runs off the UI thread; cancellation and erasure fence its publication. */
     suspend fun scoreReferenceAsync(turnId: String, reference: String): PipelineBenchmarkAccuracy {
         val snapshot = recognitionSnapshot(turnId)
-        val score = withContext(Dispatchers.Default) {
-            PipelineBenchmarkAccuracyEvaluator.evaluate(reference, snapshot.first,
-                referenceProvenance = "user_verified_transcript_original_asr", retainText = false)
-        }
+        val score = withContext(Dispatchers.Default) { evaluateReference(reference, snapshot.first) }
         currentCoroutineContext().ensureActive()
         saveScore(turnId, snapshot.second, score)
         return score
     }
+
+    private fun evaluateReference(reference: String, hypothesis: String): PipelineBenchmarkAccuracy =
+        PipelineBenchmarkAccuracyEvaluator.evaluate(reference, hypothesis,
+            referenceProvenance = "user_verified_transcript_original_asr", retainText = false)
 
     private fun recognitionSnapshot(turnId: String): Pair<String, Long> = synchronized(monitor) {
         (hypotheses[turnId] ?: error("The original ASR transcript is no longer retained. Score a new voice turn in this app session.")) to mutableHypothesisGeneration.value

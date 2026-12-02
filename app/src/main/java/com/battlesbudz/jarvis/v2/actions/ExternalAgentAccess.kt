@@ -161,34 +161,32 @@ class ExternalAgentAccess(
         return grant
     }
 
-    /** Revoke a caller's authorization; in-flight calls keep their receipts. */
-    fun revokeCaller(callerId: String): Boolean {
+    /**
+     * Apply [update] to the caller's active (non-revoked) grant, if one
+     * exists. Returning null from [update] leaves the grant untouched.
+     * Returns true only when a grant was updated.
+     */
+    private fun updateActiveGrant(callerId: String, update: (ExternalAgentGrant) -> ExternalAgentGrant?): Boolean {
         val id = ExternalAgentFunctions.sanitizeCallerId(callerId)
         var changed = false
         ledger.store.updateJournal { j ->
             val grant = j.externalAgentGrants.find { it.callerId == id && !it.revoked } ?: return@updateJournal j
+            val updated = update(grant) ?: return@updateJournal j
             changed = true
             j.copy(externalAgentGrants = j.externalAgentGrants.map {
-                if (it.id == grant.id) it.copy(revoked = true) else it
+                if (it.id == grant.id) updated else it
             })
         }
         return changed
     }
 
+    /** Revoke a caller's authorization; in-flight calls keep their receipts. */
+    fun revokeCaller(callerId: String): Boolean =
+        updateActiveGrant(callerId) { it.copy(revoked = true) }
+
     /** Temporarily disable a caller without revoking its authorization. */
-    fun setCallerEnabled(callerId: String, enabled: Boolean): Boolean {
-        val id = ExternalAgentFunctions.sanitizeCallerId(callerId)
-        var changed = false
-        ledger.store.updateJournal { j ->
-            val grant = j.externalAgentGrants.find { it.callerId == id && !it.revoked } ?: return@updateJournal j
-            if (grant.enabled == enabled) return@updateJournal j
-            changed = true
-            j.copy(externalAgentGrants = j.externalAgentGrants.map {
-                if (it.id == grant.id) it.copy(enabled = enabled) else it
-            })
-        }
-        return changed
-    }
+    fun setCallerEnabled(callerId: String, enabled: Boolean): Boolean =
+        updateActiveGrant(callerId) { if (it.enabled == enabled) null else it.copy(enabled = enabled) }
 
     fun grants(): List<ExternalAgentGrant> = ledger.journal().externalAgentGrants
 

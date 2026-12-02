@@ -93,54 +93,52 @@ class FunctionGemmaAdapter(
          * Keys are unquoted identifiers; string values are <escape>-wrapped;
          * numbers/booleans are bare. Returns null on malformed input.
          */
-        private fun parseArgsObject(section: String): String? {
-            return try {
-                val inner = section.removePrefix("{").removeSuffix("}").trim()
-                val json = JSONObject()
-                if (inner.isEmpty()) return json.toString()
-                var i = 0
-                while (i < inner.length) {
-                    // key: read until ':'
-                    val colon = inner.indexOf(':', i)
-                    if (colon < 0) return null
-                    val key = inner.substring(i, colon).trim()
-                    if (key.isEmpty() || !key.all { it.isLetterOrDigit() || it == '_' }) return null
-                    i = colon + 1
-                    // value: <escape>-wrapped string, or bare token until ',' or end
-                    val next = if (inner.startsWith(ESCAPE, i)) {
-                        val valueStart = i + ESCAPE.length
-                        val valueEnd = inner.indexOf(ESCAPE, valueStart)
-                        if (valueEnd < 0) return null
-                        val raw = inner.substring(valueStart, valueEnd)
-                        json.put(key, raw)
-                        valueEnd + ESCAPE.length
-                    } else {
-                        var j = i
-                        while (j < inner.length && inner[j] != ',') j++
-                        val token = inner.substring(i, j).trim()
-                        when {
-                            token.equals("true", ignoreCase = true) -> json.put(key, true)
-                            token.equals("false", ignoreCase = true) -> json.put(key, false)
-                            token.toLongOrNull() != null -> json.put(key, token.toLong())
-                            token.toDoubleOrNull() != null -> json.put(key, token.toDouble())
-                            token.isEmpty() -> return null
-                            else -> json.put(key, token)
-                        }
-                        j
+        private fun parseArgsObject(section: String): String? = try {
+            val inner = section.removePrefix("{").removeSuffix("}").trim()
+            val json = JSONObject()
+            if (inner.isEmpty()) return json.toString()
+            var i = 0
+            while (i < inner.length) {
+                // key: read until ':'
+                val colon = inner.indexOf(':', i)
+                if (colon < 0) return null
+                val key = inner.substring(i, colon).trim()
+                if (key.isEmpty() || !key.all { it.isLetterOrDigit() || it == '_' }) return null
+                i = colon + 1
+                // value: <escape>-wrapped string, or bare token until ',' or end
+                val next = if (inner.startsWith(ESCAPE, i)) {
+                    val valueStart = i + ESCAPE.length
+                    val valueEnd = inner.indexOf(ESCAPE, valueStart)
+                    if (valueEnd < 0) return null
+                    val raw = inner.substring(valueStart, valueEnd)
+                    json.put(key, raw)
+                    valueEnd + ESCAPE.length
+                } else {
+                    var j = i
+                    while (j < inner.length && inner[j] != ',') j++
+                    val token = inner.substring(i, j).trim()
+                    when {
+                        token.equals("true", ignoreCase = true) -> json.put(key, true)
+                        token.equals("false", ignoreCase = true) -> json.put(key, false)
+                        token.toLongOrNull() != null -> json.put(key, token.toLong())
+                        token.toDoubleOrNull() != null -> json.put(key, token.toDouble())
+                        token.isEmpty() -> return null
+                        else -> json.put(key, token)
                     }
-                    i = next
-                    // expect ',' or end
-                    while (i < inner.length && inner[i].isWhitespace()) i++
-                    if (i < inner.length) {
-                        if (inner[i] != ',') return null
-                        i++
-                        while (i < inner.length && inner[i].isWhitespace()) i++
-                    }
+                    j
                 }
-                json.toString()
-            } catch (_: Exception) {
-                null
+                i = next
+                // expect ',' or end
+                while (i < inner.length && inner[i].isWhitespace()) i++
+                if (i < inner.length) {
+                    if (inner[i] != ',') return null
+                    i++
+                    while (i < inner.length && inner[i].isWhitespace()) i++
+                }
             }
+            json.toString()
+        } catch (_: Exception) {
+            null
         }
     }
 
