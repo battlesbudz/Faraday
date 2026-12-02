@@ -39,6 +39,7 @@ import org.junit.Test
 class ToolIntentHardBlockTest {
     private class ToolCallBackend(private val firstCall: ToolCall) : ConversationBackend {
         val requests = mutableListOf<String>()
+        val tools = mutableListOf<Boolean>()
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
         override var onInferenceProgress: (InferenceProgress) -> Unit = {}
@@ -47,6 +48,7 @@ class ToolIntentHardBlockTest {
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
+            tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
@@ -66,7 +68,8 @@ class ToolIntentHardBlockTest {
     private class Harness(val draft: ConversationDraft, val backend: ToolCallBackend,
                           val executed: List<ActionRequest>, val summaries: List<String>)
 
-    private fun run(firstCall: ToolCall, asrTranscript: String?): Harness {
+    private fun run(firstCall: ToolCall, asrTranscript: String?,
+                    verdict: FrontDoorVerdict? = null): Harness {
         val summaries = mutableListOf<String>()
         val diagnostics = ConversationDiagnostics({}, {}, { summaries += it }, {})
         val executed = mutableListOf<ActionRequest>()
@@ -112,7 +115,7 @@ class ToolIntentHardBlockTest {
                 executionDispatcher = Dispatchers.Unconfined)
             val generation = ConversationGeneration(session, references, builder, { error("No attachment") }, diagnostics)
             generation.generate(input, 10_000,
-                RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), ActionTurnPlan.NotAction, null),
+                RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), ActionTurnPlan.NotAction, null, verdict),
                 PreparedConversation(emptyList(), null, null, null, false, false, null), emptyList(),
                 ConversationPrompt(builder, true, { null }, { null }), backend, reply, actions,
                 ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
@@ -141,11 +144,12 @@ class ToolIntentHardBlockTest {
 
     @Test fun spokenMediaRequestExecutesMediaPlay() {
         val harness = run(ToolCall("media_control", "{\"action\":\"play\"}"),
-            asrTranscript = "Play some music")
+            asrTranscript = "Play some music", verdict = positiveVerdict())
         assertEquals(listOf("media_control"), harness.executed.map { it.name })
         assertEquals("play", harness.executed.single().arguments["action"])
         assertEquals("media_control", harness.draft.actionName)
         assertEquals("Sent play command to the active media session.", harness.draft.actionResultMessage)
+        assertTrue(harness.backend.tools.first())
         assertEquals(1, harness.backend.requests.size)
     }
 
@@ -157,6 +161,10 @@ class ToolIntentHardBlockTest {
         assertEquals("Battery is at 76%.", harness.draft.actionResultMessage)
         assertEquals(1, harness.backend.requests.size)
     }
+
+    private fun positiveVerdict() = FrontDoorVerdict(
+        FrontDoorDecision("ACT", .7, .1, .2, true, true, false, false, false),
+        cold = false, source = "test")
 
     @Test fun sandboxProposalIsNeitherExecutedNorIntentDropped() {
         // A model-proposed sandbox call never dispatches from the plan: it
@@ -173,6 +181,24 @@ class ToolIntentHardBlockTest {
         assertTrue(harness.summaries.none {
             it.contains("rejected step=run_in_sandbox") })
         assertEquals("Did not attempt: run_in_sandbox.", harness.draft.actionResultMessage)
+    }
+
+    @Test fun directAudioVerdictCannotRouteMismatchedApprovalCallThroughFrontDoorPlan() {
+        // post_notification is allowlisted by AudioToolGuard and meets the
+        // front-door exact-approval admission rules, but the spoken request
+        // does not authorize this call. Direct audio must stay on the audio
+        // intent path and retry the blank invalid draft as text.
+        val harness = run(ToolCall("post_notification", "{\"title\":\"Update\",\"text\":\"Done\"}"),
+            asrTranscript = "What is the capital of Idaho?", verdict = positiveVerdict())
+        assertTrue(harness.executed.isEmpty())
+        assertNull(harness.draft.actionName)
+        assertNull(harness.draft.actionResultMessage)
+        assertEquals("A fresh answer.", harness.draft.generated.text)
+        assertEquals(2, harness.backend.requests.size)
+        assertTrue(harness.backend.tools.first())
+        assertTrue(harness.summaries.any {
+            it == "Audio-native tool plan rejected step=post_notification reason=does_not_match_current_intent" })
+        assertTrue(harness.summaries.none { it.startsWith("Front-door tool plan") })
     }
 
     @Test fun noTranscriptTurnKeepsAllowlistOnlyBehavior() {

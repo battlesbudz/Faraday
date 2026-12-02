@@ -35,7 +35,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConversationGenerationTest {
-    private class Backend(private val events: MutableList<String> = mutableListOf()) : ConversationBackend {
+    private class Backend(private val events: MutableList<String> = mutableListOf(),
+                          private val emitToolCallWhenDisabled: Boolean = true) : ConversationBackend {
         data class Request(val prompt: String, val audio: ByteArray?, val purpose: PipelineBenchmarkPurpose)
         val requests = mutableListOf<Request>()
         val tools = mutableListOf<Boolean>()
@@ -56,7 +57,8 @@ class ConversationGenerationTest {
         }
         private fun result(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, audio, benchmarkPurpose))
-            return if (requests.size == 1) GenerationResult("", 1, null,
+            events.add("generate")
+            return if (requests.size == 1 && (toolsEnabled || emitToolCallWhenDisabled)) GenerationResult("", 1, null,
                 toolCalls = listOf(ToolCall("open_app", "{}")))
             else GenerationResult("A fresh answer.", 1, null).also { emit(it.text) }
         }
@@ -96,11 +98,13 @@ class ConversationGenerationTest {
     private suspend fun generate(audio: ByteArray? = null,
                              nativeSpeculation: NativeVoiceSpeculation? = null,
                              backend: Backend = Backend(),
-                             supportsTools: Boolean = true): Pair<ConversationDraft, Backend> {
+                             supportsTools: Boolean = true,
+                             asrTranscript: String? = null,
+                             frontDoor: FrontDoorVerdict? = null): Pair<ConversationDraft, Backend> {
         val diagnostics = ConversationDiagnostics({}, {}, {}, {})
         val memory = MemoryDeliveryFence()
         val input = ConversationInvocation("Hello", emptyList(), voiceAudio = audio, directVoiceAudio = audio != null,
-            nativeSpeculation = nativeSpeculation)
+            asrTranscript = asrTranscript, nativeSpeculation = nativeSpeculation)
         val callbacks = ConversationCallbacks({}, {})
         val reply = ConversationReply("generation", PipelineBenchmarkCapture("generation", "text", 0,
             PipelineBenchmarkProvenance("test", 1)), true, memory, { it() }, {}, {}, {}, {}, { _, _, _ -> })
@@ -122,7 +126,7 @@ class ConversationGenerationTest {
             { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
         val generation = ConversationGeneration(session, references, builder, { error("No attachment") }, diagnostics)
         val draft = generation.generate(input, 10_000,
-            RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), ActionTurnPlan.NotAction, null),
+            RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), ActionTurnPlan.NotAction, null, frontDoor),
             PreparedConversation(emptyList(), null, null, null, false, false, null), emptyList(),
             ConversationPrompt(builder, audio != null, { null }, { null }), backend, reply, actions,
             ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
@@ -494,7 +498,27 @@ class ConversationGenerationTest {
         // calls (audio-native tools); the invalid-draft retry disables them
         // again. The no-dispatch guarantee is the assertions around this one.
         assertEquals(listOf(true, false), backend.tools)
+        assertTrue("No-transcript direct audio keeps tools on for its first authoritative generation",
+            backend.tools.first())
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
+    }
+
+    @Test fun directAudioChatVerdictRunsOneAuthoritativeToolsDisabledGeneration() = runBlocking {
+        val events = mutableListOf<String>()
+        val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
+            backend = Backend(events, emitToolCallWhenDisabled = false),
+            asrTranscript = "Hello there", frontDoor = frontDoorVerdict(toolsOffered = false,
+                actIntended = false))
+        assertEquals("A fresh answer.", draft.generated.text)
+        assertEquals(1, backend.requests.size)
+        assertEquals(listOf(false), backend.tools)
+        assertEquals(listOf("tools:false", "generate"), events)
+    }
+
+    @Test fun directAudioColdVerdictKeepsToolsEnabledOnFirstGeneration() = runBlocking {
+        val (_, backend) = generate(audio = byteArrayOf(1, 2, 3),
+            asrTranscript = "What time is it?", frontDoor = frontDoorVerdict(cold = true))
+        assertTrue(backend.tools.first())
     }
 
     private fun speculationDriver(resets: () -> Unit) = object : NativeSpeculationDriver {

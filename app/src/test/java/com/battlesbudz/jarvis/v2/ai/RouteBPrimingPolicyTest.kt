@@ -25,10 +25,10 @@ class RouteBPrimingPolicyTest {
     }
 
     @Test fun productionCatalogShapeStaysSealedForTools() {
-        // The shape production actually runs today: every catalog Gemma is
-        // tool-capable and generation enables tools for every direct-audio
-        // turn, so priming must stay off until a tools-disabled audio
-        // configuration exists. This test is the dormancy contract.
+        // Tool-capable catalog models stay sealed when the current turn's
+        // policy offers tools. Direct audio with final ASR can now disable
+        // tools on a CHAT verdict, but the fixed voice preface still keeps
+        // that decomposition outside this eligible shape.
         assertEquals(
             RouteBPrimingPolicy.Verdict.Ineligible(RouteBPrimingPolicy.Reason.TOOLS_ENABLED_FOR_TURN),
             verdict(eligibleShape().copy(toolsEnabledForTurn = true))

@@ -149,7 +149,7 @@ internal class ConversationCoordinator(
                     reply.postFinish("That request is too large for the local model's safe mobile budget. Please send it in smaller parts.")
                     return@launch
                 }
-                val request = ConversationTurnRequest(input.prompt, input.history, conversationId,
+                val request = ConversationTurnRequest(input.prompt, input.asrTranscript, input.history, conversationId,
                     input.imageUri != null, input.audioUri != null, input.voiceAudio != null,
                     input.directVoiceAudio, input.comparison != null, input.incrementalVoice,
                     input.frozenActionPlan, input.frozenVoiceFinal)
