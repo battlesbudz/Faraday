@@ -94,15 +94,16 @@ class ReleaseJourneyMediaStoreShadowTest {
 private class ModelImportFixtureProvider(private val source: File) : ContentProvider() {
     override fun onCreate() = true
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
-        val columns = projection?.toTypedArray() ?: arrayOf(OpenableColumns.DISPLAY_NAME)
+        val columns = if (projection == null) arrayOf(OpenableColumns.DISPLAY_NAME)
+            else Array(projection.size) { projection[it] }
         return MatrixCursor(columns).apply {
-            addRow(columns.map { column ->
-                when (column) {
+            addRow(Array<Any?>(columns.size) { index ->
+                when (columns[index]) {
                     OpenableColumns.DISPLAY_NAME -> source.name
                     OpenableColumns.SIZE -> source.length()
                     else -> null
                 }
-            }.toTypedArray())
+            })
         }
     }
     override fun getType(uri: Uri): String? = "application/octet-stream"

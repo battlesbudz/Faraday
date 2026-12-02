@@ -103,6 +103,7 @@ class ReleaseJourneyConversationUiTest {
                 if (showingMemory) MemoryScreen(memoryOs = MemoryOs(memoryFile), onBack = { showingMemory = false }, callActive = true,
                     onOpenChat = { forceChat.value = true; showingMemory = false })
                 }
+                }
             }
             VoiceSessionUi.status.value = "Voice Call is listening — controlled fixture with a deliberately long status that must not hide End call on a narrow screen."
             VoiceSessionUi.armed.value = true
