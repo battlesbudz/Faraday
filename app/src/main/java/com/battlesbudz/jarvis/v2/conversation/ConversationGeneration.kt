@@ -85,7 +85,9 @@ internal class ConversationGeneration(
         turnOwnership?.checkCurrent()
         telemetry.attach(engine, prepared.history, prepared.captureReceipt)
         val allowTools = invocation.comparison == null && modelSession.selectedModel().supportsTools &&
-            (routed.actionPlan is ActionTurnPlan.Ready || invocation.directVoiceAudio || routed.frontDoor?.toolsOffered == true)
+            (routed.actionPlan is ActionTurnPlan.Ready ||
+                (invocation.directVoiceAudio && (routed.frontDoor == null || routed.frontDoor.toolsOffered)) ||
+                routed.frontDoor?.toolsOffered == true)
         // Split the tool-policy transition. The accounting half applies now:
         // when the policy will flip, the native conversation is about to reset,
         // so this turn's prompt must re-seed history (matching the speculation
@@ -529,6 +531,8 @@ internal class ConversationGeneration(
      * approval-required intent is never satisfiable by an approval-free tool.
      */
     private fun frontDoorPlanFromCalls(draft: ConversationDraft): ActionTurnPlan.Ready? {
+        // A direct-audio verdict feeds tool policy only; audio calls use the stricter audio plan path.
+        if (draft.answer.invocation.directVoiceAudio) return null
         val verdict = draft.answer.routed.frontDoor
         if (verdict == null || !verdict.toolsOffered || draft.generated.toolCalls.isEmpty()) return null
         val steps = draft.generated.toolCalls.mapNotNull { call ->

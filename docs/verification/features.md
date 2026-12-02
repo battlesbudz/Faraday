@@ -195,17 +195,17 @@ Eligibility is an explicit gate (`ai/RouteBPrimingPolicy`) because a raw
 Session cannot be given what the Conversation route gives the model: the
 parity unit is the app-level decomposition (system slot, user text, tool
 declarations, audio payload), and the gate admits only decompositions that
-are Session-equal. Measured against production, NO current catalog shape
-qualifies: generation enables tools for every direct-audio turn on a
-tool-capable model (and every catalog audio model is tool-capable), and
-the fixed-voice-preface decomposition parks the instructions in the
-native system slot. Those shapes stay on the sealed Conversation route,
-so this change is behavior-preserving on the current catalog: preparation
-records `route_b_priming_armed=false:tools_enabled_for_turn` for ordinary
-direct-audio turns. The machinery arms unchanged the day a tools-disabled,
-preface-free audio configuration exists; `RouteBPromptParityTest` pins the
-boundary against the real prompt builder, preface stripper and tool
-catalog, and its catalog test fails first if the catalog changes.
+are Session-equal. Direct-audio turns with a nonblank final ASR transcript
+offer tools only when the front-door verdict offers them; when no final
+transcript is available, tools stay enabled as before. Even when the verdict
+disables tools, the fixed-voice-preface decomposition parks the instructions
+in the native system slot, so no current catalog shape qualifies for Route B.
+Those shapes stay on the sealed Conversation route, and preparation records
+`route_b_priming_armed=false:tools_enabled_for_turn` whenever tools are
+enabled. The machinery arms unchanged when a tools-disabled, preface-free
+audio configuration exists; `RouteBPromptParityTest` pins the boundary
+against the real prompt builder, preface stripper and tool catalog, and its
+catalog test fails first if the catalog changes.
 
 Acceptance checks:
 - JVM logic: `RouteBPrimingPolicyTest` (every exclusion reason, the one
