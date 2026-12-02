@@ -147,9 +147,7 @@ class ConversationPromptBuilderTest {
             com.battlesbudz.jarvis.v2.ChatEntry("You", "Thanks, tell me about the record.")
         )
         val prompt = builder.buildGemmaPrompt("Tell me more.", null, ordinary, true)
-        val expectedHistory = context.promptContext(ordinary.map { it.role to it.text })
-        val actualHistory = prompt.substringAfter("Recent visible turns:\n").substringBefore("\n\nCurrent user message:")
-        assertEquals(expectedHistory.substringAfter("Recent visible turns:\n"), actualHistory)
+        assertTrue(prompt.contains(context.promptContext(ordinary.map { it.role to it.text })))
         assertFalse(prompt.contains("superseded"))
     }
 

@@ -428,9 +428,9 @@ class MemoryCompletenessTest {
             GenerationResult(whole, 1, null)))
         val draft = generate(backend, SPECIMEN_QUESTION, context(largeContents))
         assertEquals(2, backend.requests.size)
-        // The correction names uncovered top-window records and instructs
-        // toward the most important facts, not a recital.
-        assertTrue(backend.requests.last().prompt.contains("at most ten facts in total"))
+        // The correction names uncovered top-window records and limits the
+        // response to at most ten facts total.
+        assertTrue(backend.requests.last().prompt.contains("at most ten facts total"))
         assertTrue(backend.requests.last().prompt.contains("wakeboarding in Dubai"))
         assertEquals(whole, draft.generated.text)
     }
