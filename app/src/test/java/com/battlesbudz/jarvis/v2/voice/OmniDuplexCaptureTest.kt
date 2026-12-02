@@ -105,8 +105,9 @@ class OmniDuplexCaptureTest {
         assertEquals(OmniDuplexTurnBuffer.Reason.SILENCE, endpoint?.reason)
         assertEquals(2_410L, endpoint?.decisionAtMs)
         assertEquals(pre.size + a.size + pause.size + b.size + 600, endpoint?.pcm?.size)
-        val aStart = endpoint.pcm.indices.first { i -> i + a.size <= endpoint.pcm.size && endpoint.pcm.copyOfRange(i, i + a.size).contentEquals(a) }
-        val bStart = endpoint.pcm.indices.first { i -> i + b.size <= endpoint.pcm.size && endpoint.pcm.copyOfRange(i, i + b.size).contentEquals(b) }
+        val pcm = requireNotNull(endpoint).pcm
+        val aStart = pcm.indices.first { i -> i + a.size <= pcm.size && pcm.copyOfRange(i, i + a.size).contentEquals(a) }
+        val bStart = pcm.indices.first { i -> i + b.size <= pcm.size && pcm.copyOfRange(i, i + b.size).contentEquals(b) }
         assertTrue(aStart < bStart)
     }
 
