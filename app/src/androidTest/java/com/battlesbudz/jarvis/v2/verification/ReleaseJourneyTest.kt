@@ -3006,22 +3006,6 @@ class ReleaseJourneyTest {
         return rows.joinToString("\n")
     }
 
-    /** Cheap progress signature from the first and last visible list rows. */
-    private fun benchmarkViewportEdgeSignature(list: UiObject2): String {
-        benchmarkRefreshNavigationCache()
-        val viewport = list.visibleBounds
-        val rows = list.children.mapNotNull { row ->
-            val bounds = row.visibleBounds
-            if (bounds.width() <= 0 || bounds.height() <= 0 ||
-                !android.graphics.Rect.intersects(viewport, bounds)) return@mapNotNull null
-            val identity = row.resourceName ?: row.text ?: row.className
-            identity to android.graphics.Rect(bounds)
-        }.sortedWith(compareBy({ it.second.top }, { it.second.bottom }, { it.second.left }))
-        val first = rows.firstOrNull()?.let { "${it.first}:${it.second}" } ?: "none"
-        val last = rows.lastOrNull()?.let { "${it.first}:${it.second}" } ?: "none"
-        return "first=$first,last=$last"
-    }
-
     private data class BenchmarkViewportObservation(val signature: String, val receipt: String)
 
     /** Keep raw content only in memory; diagnostic rows expose fixed identities and geometry. */
@@ -3175,6 +3159,8 @@ class ReleaseJourneyTest {
         var reversed = false
         var unchangedGestures = 0
         var directionGestures = 0
+        var previousObservation: BenchmarkViewportObservation? = null
+        var hasPreviousObservation = false
         while (SystemClock.uptimeMillis() < deadline) {
             try {
                 val control = benchmarkObserveTarget(selector, deadline)
@@ -3208,7 +3194,11 @@ class ReleaseJourneyTest {
                 // Dispatch physical gestures as the older release journeys do. The
                 // UiObject2.scroll result conflates a missing accessibility event with
                 // an actual edge, so determine progress from fresh visible content.
-                val beforeEdgeSignature = benchmarkViewportEdgeSignature(list)
+                if (!hasPreviousObservation) {
+                    previousObservation = benchmarkViewportObservation(list)
+                    hasPreviousObservation = true
+                }
+                val beforeObservation = previousObservation
                 // Avoid the unfolded hinge and the system clipboard preview at
                 // the lower left, preserving overlap and the same safe-tap checks.
                 val swipeX = viewport.left + viewport.width() * 3 / 4
@@ -3252,7 +3242,7 @@ class ReleaseJourneyTest {
                 val steps = if (hold && sparseHeldTextDiscovery) 12 else if (hold) 51 else if (fine) 24 else 12
                 val scrollStarted = SystemClock.uptimeMillis()
                 if (SystemClock.uptimeMillis() >= deadline) break
-                android.util.Log.i("JarvisVerification", "benchmark_navigation_dispatch selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds beforeTarget=$bounds beforeViewport=$viewport beforeEdge=$beforeEdgeSignature stroke=$stroke x=$swipeX fromY=$fromY toY=$toY steps=$steps gestures=${swipes.get()} reversed=$reversed remainingMs=${deadline - scrollStarted}")
+                android.util.Log.i("JarvisVerification", "benchmark_navigation_dispatch selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds beforeTarget=$bounds beforeViewport=${beforeObservation?.receipt} stroke=$stroke x=$swipeX fromY=$fromY toY=$toY steps=$steps gestures=${swipes.get()} reversed=$reversed remainingMs=${deadline - scrollStarted}")
                 // Overlap successive discovery viewports and hold the endpoint
                 // for 250 ms, as UiAutomator's own scroll gesture does. This is a
                 // bounded settlement trial, not proof of the stale-node cause.
@@ -3274,23 +3264,22 @@ class ReleaseJourneyTest {
                 val freshReady = fresh != null && hasRequiredBounds(fresh)
                 val freshBounds = fresh?.visibleBounds
                 val freshList = benchmarkScrollList()
-                val freshViewport = freshList?.visibleBounds
-                val afterEdgeSignature = if (freshReady) null else freshList?.let { benchmarkViewportEdgeSignature(it) }
-                android.util.Log.i("JarvisVerification", "benchmark_navigation_observed selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds afterTarget=$freshBounds afterViewport=$freshViewport afterEdge=$afterEdgeSignature ready=$freshReady gestures=${swipes.get()} reversed=$reversed gestureMs=${SystemClock.uptimeMillis() - scrollStarted} remainingMs=${deadline - SystemClock.uptimeMillis()}")
+                val afterObservation = freshList?.let { benchmarkViewportObservation(it) }
+                android.util.Log.i("JarvisVerification", "benchmark_navigation_observed selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds afterTarget=$freshBounds afterViewport=${afterObservation?.receipt} ready=$freshReady gestures=${swipes.get()} reversed=$reversed gestureMs=${SystemClock.uptimeMillis() - scrollStarted} remainingMs=${deadline - SystemClock.uptimeMillis()}")
+                val moved = afterObservation?.signature != beforeObservation?.signature
+                previousObservation = afterObservation
                 if (fresh != null && freshReady) {
                     if (SystemClock.uptimeMillis() < deadline) return fresh
                     break
                 }
-                val moved = afterEdgeSignature != null && afterEdgeSignature != beforeEdgeSignature
                 unchangedGestures = if (moved) 0 else unchangedGestures + 1
                 directionGestures++
                 android.util.Log.i("JarvisVerification", "benchmark_navigation selector=$selector direction=$direction moved=$moved unchangedGestures=$unchangedGestures gestures=${swipes.get()} gestureMs=${SystemClock.uptimeMillis() - scrollStarted} remainingMs=${deadline - SystemClock.uptimeMillis()}")
                 // Search the hint first, then spend one bounded allowance in the
                 // opposite direction if the first direction has not found a usable target.
-                val edgeExhausted = afterEdgeSignature != null && unchangedGestures >= 2
+                val edgeExhausted = unchangedGestures >= 2
                 val allowanceExhausted = directionGestures >= 10
-                if (edgeExhausted || allowanceExhausted) {
-                    if (reversed) break
+                if (!reversed && (edgeExhausted || allowanceExhausted)) {
                     val reason = if (edgeExhausted) "edge" else "gesture_allowance"
                     direction = if (direction == Direction.UP) Direction.DOWN else Direction.UP
                     reversed = true
@@ -3302,14 +3291,7 @@ class ReleaseJourneyTest {
                 // Re-query after scrolling or recomposition, before dispatching any tap.
             }
         }
-        try {
-            benchmarkScrollList()?.let { list ->
-                val observation = benchmarkViewportObservation(list)
-                android.util.Log.i("JarvisVerification", "benchmark_navigation_failure selector=$selector direction=$direction reversed=$reversed gestures=${swipes.get()} observation=${observation.receipt}")
-            }
-        } catch (_: Throwable) {
-            // Preserve the navigation assertion if the final diagnostic observation is stale.
-        }
+        android.util.Log.i("JarvisVerification", "benchmark_navigation_failure selector=$selector direction=$direction reversed=$reversed gestures=${swipes.get()} observation=${previousObservation?.receipt}")
         throw AssertionError(if (requireSafeTapBounds) "Benchmark control did not become fully visible: $selector"
             else "Benchmark text did not become visible: $selector")
     }
