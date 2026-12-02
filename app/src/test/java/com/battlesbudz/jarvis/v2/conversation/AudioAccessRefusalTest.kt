@@ -309,7 +309,7 @@ class AudioAccessRefusalTest {
             backend, reply, "original submitted prompt", null, directAudio,
             AssistantStreamFilter(gate::accept), null,
             ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics))
-        answer.audioRefusalStreamGate = gate
+            .also { it.audioRefusalStreamGate = gate }
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String): String? = null
             override fun isInsufficientAnswer(answer: String) = answer.isBlank()
