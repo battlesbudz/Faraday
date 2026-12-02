@@ -113,23 +113,17 @@ class JourneyScopeSelectorTest(unittest.TestCase):
         self.assertEqual(REDUCED, result["profiles"])
         self.assertIn("tests=" + ",".join(expected), output)
 
-    def test_memory_and_memory_store_union_and_all_profiles(self):
+    def test_memory_paths_fall_back_to_full_without_instrumented_journeys(self):
+        # Test-suite round 2 moved every memory/memory-store journey to JVM
+        # coverage, so their scope areas were removed (an area must name at
+        # least one journey). Memory paths are now unclassified and must
+        # fail safe to the full gate; the JVM suite always runs in full.
         rel = "app/src/main/java/com/battlesbudz/jarvis/v2/memory/SQLiteMemoryStore.kt"
         self.add_path(rel)
         result, _ = self.select()
-        self.assertEqual("scoped", result["mode"])
-        self.assertEqual(["memory-store", "memory"], result["areas"])
-        self.assertEqual(ALL, result["profiles"])
-        self.assertEqual(ALWAYS + [
-            "test34_sqliteMigrationPreservesHistoryAndEraseAcrossReopen",
-            "test35_sqliteCorruptMigrationAndFailedEraseDoNotLoseData",
-            "test36_sqliteExceedsLegacyByteLimitAndSerializesSeparateWriters",
-            "test37_sourceArchiveRetainsExplicitHistoryAndExpiresWithoutFactLoss",
-            "test38_sourceArchiveUpgradesV1RejectsSecretsAndRollsBackFailure",
-            "test24_memoryManagerReviewsCorrectsSearchesAndErases",
-            "test25_finalizedTextAndVoiceMemoryIsImmediatelyAvailableToPrompts",
-            "test26_memoryCorrectionAndEraseRefreshApprovedPacket",
-        ], result["tests"])
+        self.assertEqual("full", result["mode"])
+        self.assertIsNone(result["tests"])
+        self.assertIn("unclassified path", result["reason"])
 
     def test_model_store_uses_all_profiles(self):
         self.add_path("app/src/main/java/com/battlesbudz/jarvis/v2/ai/ModelStore.kt")

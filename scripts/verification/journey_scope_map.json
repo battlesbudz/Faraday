@@ -96,38 +96,6 @@
       "profiles": "reduced"
     },
     {
-      "id": "memory-store",
-      "paths": [
-        {
-          "exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/SQLiteMemoryStore.kt"
-        },
-        {
-          "exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/MemorySourceArchive.kt"
-        },
-        {
-          "exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/MemoryVectorStore.kt"
-        },
-        {
-          "exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/AndroidMemoryOs.kt"
-        },
-        {
-          "exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/ConversationMemory.kt"
-        }
-      ],
-      "tests": [],
-      "profiles": "reduced"
-    },
-    {
-      "id": "memory",
-      "paths": [
-        {
-          "prefix": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/"
-        }
-      ],
-      "tests": [],
-      "profiles": "all"
-    },
-    {
       "id": "model-store",
       "paths": [
         {
