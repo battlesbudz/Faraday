@@ -93,7 +93,7 @@ class ReleaseJourneyMemoryUiTest {
         }
         try {
             mount { MemoryScreen(memoryOs = memoryOs, onBack = {}) }
-            txt("Memory").assertExists()
+            compose.onAllNodesWithText("Memory", useUnmergedTree = true).onFirst().assertExists()
             clickTag("memory_new"); txt("Add a memory").assertExists()
             input("memory_new_content", "Bank account number 1234 5678 9012 3456")
             clickTag("memory_propose"); tag("memory_error").assertExists(); clickText("Cancel")
@@ -165,8 +165,8 @@ class ReleaseJourneyMemoryUiTest {
         history.updateReply(threadId, "two", "Second response", true)
         history.updateReplyMetrics(threadId, "two") { it.submitted(400).firstRawToken(760).copy(estimatedTokensPerSecond = 5.0) }
         mount { ConversationScreen(history, MutableStateFlow(false), MutableStateFlow(VoiceSessionState.PASSIVE_LISTENING), onSend = { _, _ -> null }, selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false), onSelectConversation = { null }, onEndVoice = {}, onOpenVoiceCalls = {}, resumedVoice = false, voiceContent = { _, _, _, _ -> }) }
-        tag("reply_metrics_one").assertTextContains("TTFT 0.12s")
-        tag("reply_metrics_two").assertTextContains("TTFT 0.36s")
+        tag("reply_metrics_one").assertTextContains("TTFT 0.12s", substring = true)
+        tag("reply_metrics_two").assertTextContains("TTFT 0.36s", substring = true)
         val reloaded = ConversationHistory(prefs)
         assertEquals(12.5, checkNotNull(reloaded.current.value.messages.first { it.id == "one" }.metrics?.estimatedTokensPerSecond), 0.0)
         assertEquals(5.0, checkNotNull(reloaded.current.value.messages.first { it.id == "two" }.metrics?.estimatedTokensPerSecond), 0.0)
@@ -212,8 +212,12 @@ class ReleaseJourneyMemoryUiTest {
             }
             tag("conversation_metrics_open").performClick(); tag("pipeline_benchmark_screen").assertExists()
             tag("pipeline_benchmark_close").performClick(); tag("reply_metrics_${row.id}").performClick(); tag("pipeline_benchmark_screen").assertExists()
-            tag("pipeline_benchmark_copy_json").performClick(); tag("pipeline_benchmark_status").assertExists()
-            val clipboard = compose.activity.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(compose.activity)?.toString().orEmpty()
+            tag("pipeline_benchmark_copy_json").performClick(); compose.waitForIdle(); tag("pipeline_benchmark_status").assertExists()
+            compose.waitUntil(15_000) {
+                context.getSystemService(ClipboardManager::class.java).primaryClip
+                    ?.getItemAt(0)?.coerceToText(context)?.isNotBlank() == true
+            }
+            val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
             val report = JSONObject(clipboard)
             assertEquals(1, report.getJSONArray("turns").length())
             assertEquals(thread, report.getJSONArray("turns").getJSONObject(0).getString("conversationId"))

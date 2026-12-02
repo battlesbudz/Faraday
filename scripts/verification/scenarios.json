@@ -5,6 +5,7 @@
     "test01_setupRequiresAnInstalledModel",
     "test07_settingsToolOpensAndroidSettings",
     "test12_lastFamilyModelCanBeSelectedAboveNavigationBar",
+    "test13_imageAttachmentIsResizedStoredAndInvalidInputRejected",
     "test14_threeActionTurnUsesRealAndroidState",
     "test18_naturalActionRoutingSubmitsSettingsAndStopsBeforeBattery",
     "test20_followupQueuesWhileAcceptedAndroidActionRuns",

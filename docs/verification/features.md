@@ -7466,13 +7466,16 @@ run a short voice call and one code-mode round on the new model.
 
 ## Test-suite round 2 migration checkpoint — 2 December 2026
 
-Sixty-one release journey methods have moved to JVM/Robolectric coverage across
+Sixty release journey methods have moved to JVM/Robolectric coverage across
 batches 1–3. The migrated suite is in `ReleaseJourneyActionShadowTest`,
 `ReleaseJourneyApprovalUiTest`, `ReleaseJourneyConversationUiTest`,
 `ReleaseJourneyMediaStoreShadowTest`, `ReleaseJourneyMemoryUiTest`,
 `ReleaseJourneyModelUiTest`, `ReleaseJourneyReminderShadowTest`,
 `ReleaseJourneyMemoryLogicTest`, `ReleaseJourneyTaskLogicTest` and
-`ReleaseJourneyProviderLogicTest`. Twenty-two journeys remain instrumented for
+`ReleaseJourneyProviderLogicTest`. Twenty-three journeys remain instrumented
+(including test13, returned after the migration round proved Robolectric's
+ImageDecoder shadow accepts the corrupt-image fixture the journey requires
+the platform decoder to reject) for
 real audio, LiteRT, GPU, telephony, accessibility, virtual-display,
 process-death, upgrade and layout contracts, plus the test01 setup anchor and
 test45 benchmark host. Lint runs on every build (evidence run triaged in

@@ -24,6 +24,10 @@ import kotlin.math.roundToInt
 @Config(sdk = [34])
 class ReleaseJourneyActionShadowTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
+    private fun seedBattery() {
+        org.robolectric.Shadows.shadowOf(context.getSystemService(BatteryManager::class.java))
+            .setProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY, 73)
+    }
 
     private class FakeScreenBridge(
         var observation: ScreenObservation? = null,
@@ -70,6 +74,7 @@ class ReleaseJourneyActionShadowTest {
     )
 
     @Test fun test04_batteryToolReadsAndroid() {
+        seedBattery()
         val percent = context.getSystemService(BatteryManager::class.java)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         assertTrue("Battery fixture must expose a valid capacity", percent in 0..100)
@@ -145,6 +150,7 @@ class ReleaseJourneyActionShadowTest {
         } finally { audio.setStreamVolume(AudioManager.STREAM_MUSIC, before, 0) }
     }
     @Test fun test17_cancelledAndDuplicateActionTurnsDoNotReplay() {
+        seedBattery()
         val audio = context.getSystemService(AudioManager::class.java)
         val before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         val prefs = context.getSharedPreferences("action-turn-cancel", android.content.Context.MODE_PRIVATE)
@@ -341,6 +347,7 @@ class ReleaseJourneyActionShadowTest {
         }
     }
     @Test fun test23_actionResultsSurviveEndCallWithoutReplay() = runBlocking {
+        seedBattery()
         val audio = context.getSystemService(AudioManager::class.java)
         val before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
         val preferences = context.getSharedPreferences("continuous-action-end-call", android.content.Context.MODE_PRIVATE)
@@ -439,6 +446,7 @@ class ReleaseJourneyActionShadowTest {
         }
     }
     @Test fun test41_taskRecoveryAndExactApprovalPreserveAndroidEffects() {
+        seedBattery()
         val directory = File(context.noBackupFilesDir, "release-task-owner").apply { deleteRecursively(); mkdirs() }
         val file = File(directory, "journal.json")
         val audio = context.getSystemService(AudioManager::class.java)
@@ -492,6 +500,7 @@ class ReleaseJourneyActionShadowTest {
         }
     }
     @Test fun test65_crossFamilyRegressionInvalidArgsProduceNoEffects() {
+        seedBattery()
         // T01 regression across all M1 command families: invalid args are
         // rejected before any adapter runs, so nothing changes on the device.
         val audio = context.getSystemService(AudioManager::class.java)

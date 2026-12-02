@@ -306,7 +306,9 @@ class ReleaseJourneyMemoryLogicTest {
     }
 
     @Test fun test39_referencePdfExtractionAndSavedAcknowledgmentUseReleaseCode() {
-        val bytes = javaClass.classLoader!!.getResourceAsStream("reference-fixture.pdf")!!.use { it.readBytes() }
+        val fixture = javaClass.classLoader?.getResourceAsStream("reference-fixture.pdf")
+            ?: File("src/test/resources/reference-fixture.pdf").inputStream()
+        val bytes = fixture.use { it.readBytes() }
         val text = com.battlesbudz.jarvis.v2.ai.ReferencePdfText.read(context, bytes)
         assertTrue(text.contains("Fermented plant juice (FPJ)"))
         assertTrue(text.contains("brown sugar"))

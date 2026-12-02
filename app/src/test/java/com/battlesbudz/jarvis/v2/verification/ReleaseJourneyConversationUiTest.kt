@@ -94,7 +94,8 @@ class ReleaseJourneyConversationUiTest {
             click("voice_call_open"); tag("voice_call_overlay").assertExists(); back()
             assertEquals("Back leaves the call bubble open without ending the call", 0, ends.get()); tag("voice_call_overlay").assertExists()
             compose.runOnIdle { forceChat.value = true }
-            assertTrue("Memory return must be consumed before checking the shared call surface", forceChatAck.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            compose.waitUntil(15_000) { forceChatAck.count == 0L }
+            assertTrue("Memory return must be consumed before checking the shared call surface", forceChatAck.count == 0L)
             tag("chat_composer").assertExists(); tag("voice_call_overlay").assertExists()
             assertEquals("Returning from Memory preserves the active overlay", 1, forceChatConsumed.get()); assertEquals(0, ends.get())
             tag("voice_call_status").assertExists(); text("Attachments are unavailable during a voice call. End the call to add one.").assertExists()
@@ -201,6 +202,8 @@ class ReleaseJourneyConversationUiTest {
     }
 
     @Test fun test31_voiceInputReviewsTextAndCancelPreservesDraft() {
+        org.robolectric.Shadows.shadowOf(context.applicationContext as android.app.Application)
+            .grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         val prefs = context.getSharedPreferences("release-chat-dictation", Context.MODE_PRIVATE); prefs.edit().clear().commit()
         val history = ConversationHistory(prefs); val sends = AtomicInteger(); val sessions = AtomicInteger(); val transcribes = AtomicInteger()
         val textOnlyModel = LocalModelSpec("text-only-fixture", "fixture.bin", recommendedGpu = false)
@@ -218,7 +221,7 @@ class ReleaseJourneyConversationUiTest {
                 } }, voiceContent = { _, _, _, _ -> })
         }
         renderModel(textOnlyModel); tag("chat_attach_audio").assertDoesNotExist()
-        type("chat_composer", "Existing draft"); click("chat_voice_input"); tag("dictation_status").assertExists()
+        type("chat_composer", "Existing draft"); click("chat_voice_input"); compose.waitForIdle(); tag("dictation_status").assertExists()
         tag("voice_call_open").assertDoesNotExist(); tag("dictation_send").assertIsNotEnabled(); tag("chat_send").assertDoesNotExist()
         click("dictation_stop"); tag("chat_composer").assertTextContains("Existing draft dictated words"); assertEquals("Dictation must not send a message", 0, sends.get())
         click("chat_voice_input"); tag("dictation_status").assertExists(); click("dictation_cancel"); assertEquals(1, cancellations.get())
