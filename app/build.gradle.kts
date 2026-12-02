@@ -151,6 +151,15 @@ android {
             isIncludeAndroidResources = true
         }
     }
+    lint {
+        // Round-2 evidence mode: report everything, fail nothing yet. The
+        // disposition commit fixes or baselines the findings and then flips
+        // abortOnError to true so new Error-severity issues fail the build.
+        abortOnError = false
+        checkReleaseBuilds = true
+        xmlReport = true
+        htmlReport = true
+    }
     buildTypes {
         release {
             isMinifyEnabled = true

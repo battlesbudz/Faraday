@@ -426,6 +426,36 @@ jobs:
             bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" assembleRelease assembleReleaseAndroidTest
           fi
 
+      - name: Run Android lint (release)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ format('{0}/jarvis-release.keystore', runner.temp) }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 0.1.0-build.${{ github.run_number }}
+          STREAMING_AAR_SHA256: ${{ needs.build-streaming-sdk.outputs.aar_sha256 }}
+          STREAMING_PROVENANCE_SHA256: ${{ needs.build-streaming-sdk.outputs.provenance_sha256 }}
+          STREAMING_SOURCE_RECEIPT_SHA256: ${{ needs.build-streaming-sdk.outputs.source_receipt_sha256 }}
+          STREAMING_PRODUCER_ATTEMPT: ${{ needs.build-streaming-sdk.outputs.producer_attempt }}
+        run: |
+          set -euo pipefail
+          AAR="$GITHUB_WORKSPACE/streaming-sdk-input/litertlm-android-0.18.0-sealed-audio-arm64.aar"
+          PROVENANCE="$GITHUB_WORKSPACE/streaming-sdk-input/litertlm-android-0.18.0-sealed-audio-arm64.provenance.json"
+          GRADLE_PROPS=(-PlitertLmBridgeAar="$AAR" -PlitertLmBridgeProvenance="$PROVENANCE" -PlitertLmBridgeSha256="$STREAMING_AAR_SHA256" -PlitertLmBridgeProvenanceSha256="$STREAMING_PROVENANCE_SHA256" -PlitertLmBridgeProducerAttempt="$STREAMING_PRODUCER_ATTEMPT")
+          bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" lintRelease
+
+      - name: Retain lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-lint-reports
+          path: |
+            app/build/reports/lint-results-release.xml
+            app/build/reports/lint-results-release.html
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Record per-package unit-test pass markers
         if: success()
         continue-on-error: true
