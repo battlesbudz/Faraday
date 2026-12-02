@@ -59,6 +59,13 @@ jobs:
           command -v clang++
       - name: Verify packaging helper contracts
         run: python3 -m unittest discover -s scripts/streaming-sdk -p 'test_*.py' -v
+      - name: Cache Bazel repository downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/streaming-sdk/bazel/cache/repos/v1
+          key: bazel-sdk-v1-${{ runner.os }}-${{ hashFiles('third_party/litert-lm-0.18.0/reviewed-source.json', 'third_party/litert-lm-0.18.0/PATCH.diff', 'scripts/streaming-sdk/build_android_sdk.py', 'scripts/streaming-quality/build_probes.py', 'scripts/streaming-quality/prepare_sdk_source.py') }}
+          restore-keys: |
+            bazel-sdk-v1-${{ runner.os }}-
       - name: Build and package the exact reviewed SDK
         run: |
           set -euo pipefail
@@ -178,6 +185,13 @@ jobs:
             --reviewed-source third_party/litert-lm-0.18.0/reviewed-source.json \
             --sdk "$RUNNER_TEMP/streaming-sdk/sdk" \
             --bazel "$RUNNER_TEMP/streaming-sdk/downloads/bazel-7.6.1-linux-x86_64"
+      - name: Cache Bazel repository downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/streaming-sdk/bazel/cache/repos/v1
+          key: bazel-sdk-v1-${{ runner.os }}-${{ hashFiles('third_party/litert-lm-0.18.0/reviewed-source.json', 'third_party/litert-lm-0.18.0/PATCH.diff', 'scripts/streaming-sdk/build_android_sdk.py', 'scripts/streaming-quality/build_probes.py', 'scripts/streaming-quality/prepare_sdk_source.py') }}
+          restore-keys: |
+            bazel-sdk-v1-${{ runner.os }}-
       - name: Build bounded hosted native quality probes
         timeout-minutes: 63
         run: |
