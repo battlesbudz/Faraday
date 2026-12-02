@@ -64,15 +64,24 @@ class ReleaseJourneyMemoryUiTest {
     } else {
         compose.onNodeWithText(value, useUnmergedTree = true)
     }
-    private fun clickTag(name: String) { tag(name).performScrollTo().performClick() }
-    private fun clickText(value: String) { txt(value).performScrollTo().performClick() }
-    private fun input(name: String, value: String) { tag(name).performScrollTo().performTextInput(value) }
-    private fun searchMemory(query: String, expected: String) {
-        tag("memory_search_input").performScrollTo().performTextClearance()
-        tag("memory_search_input").performTextInput(query)
-        txt(expected, substring = true).performScrollTo().assertExists()
+    private fun scrollIfPossible(action: () -> Unit) {
+        try { action() } catch (error: AssertionError) {
+            if (!error.message.orEmpty().contains("no parent layout with a Scroll SemanticsAction")) throw error
+        }
     }
-    private fun clearSearch() { tag("memory_search_input").performScrollTo().performTextClearance() }
+    private fun clickTag(name: String) { val node = tag(name); scrollIfPossible { node.performScrollTo() }; node.performClick() }
+    private fun clickText(value: String) { val node = txt(value); scrollIfPossible { node.performScrollTo() }; node.performClick() }
+    private fun input(name: String, value: String) { val node = tag(name); scrollIfPossible { node.performScrollTo() }; node.performTextInput(value) }
+    private fun searchMemory(query: String, expected: String) {
+        val search = tag("memory_search_input")
+        scrollIfPossible { search.performScrollTo() }
+        search.performTextClearance()
+        tag("memory_search_input").performTextInput(query)
+        val result = txt(expected, substring = true)
+        scrollIfPossible { result.performScrollTo() }
+        result.assertExists()
+    }
+    private fun clearSearch() { val search = tag("memory_search_input"); scrollIfPossible { search.performScrollTo() }; search.performTextClearance() }
 
     @Test fun test24_memoryManagerReviewsCorrectsSearchesAndErases() {
         val file = File(context.cacheDir, "release-memory-wiki-journey.db").apply { delete() }

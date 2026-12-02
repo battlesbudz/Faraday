@@ -81,6 +81,13 @@ class ReleaseJourneyConversationUiTest {
         try {
             show {
                 var showingMemory by remember { mutableStateOf(false) }
+                WispAppFrame(presence = {
+                ChatHeaderBand(
+                    memoryEnabled = true, settingsEnabled = true, conversationsEnabled = true,
+                    privateEnabled = true, newEnabled = true, metricsVisible = false,
+                    onOpenMemory = { showingMemory = true }, onOpenSettings = {}, onOpenHistory = {},
+                    onNewPrivateConversation = {}, onNewConversation = {}, onOpenMetrics = {}, presence = {})
+                }) {
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 ConversationScreen(history, busy, callState,
                     onSend = { _, attachment -> sends.incrementAndGet(); if (attachment != null) "Attachments are unavailable while a Voice Call is active." else if (queueFull.get()) "Voice Call input queue is full. Wait for the current turn." else null },
@@ -225,10 +232,8 @@ class ReleaseJourneyConversationUiTest {
         val audioSent = AtomicReference<ChatAttachment?>(); val rawPcm = ByteArray(3200) { (it % 127).toByte() }; val cancellations = AtomicInteger()
         VoiceSessionUi.armed.value = false
         val selectedModel = mutableStateOf(textOnlyModel)
-        val renderRevision = mutableIntStateOf(0)
         compose.setContent {
             MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                key(renderRevision.intValue) {
             ConversationScreen(history, MutableStateFlow(false), MutableStateFlow(VoiceSessionState.PASSIVE_LISTENING),
                 onSend = { text, attachment -> history.appendUser(text, attachment); audioSent.set(attachment); sends.incrementAndGet(); null }, selectedModel = selectedModel.value,
                 onSelectConversation = { null }, onEndVoice = {}, onOpenVoiceCalls = {}, resumedVoice = false,
@@ -238,10 +243,9 @@ class ReleaseJourneyConversationUiTest {
                     override fun finish() { result.complete(rawPcm) }
                     override suspend fun transcribe(pcm: ByteArray, onStatus: (String) -> Unit): String { transcribes.incrementAndGet(); if (number == 3 || number == 5) error("No speech detected. Try recording again."); return "dictated words" }
                 } }, voiceContent = { _, _, _, _ -> })
-                }
             } }
         }
-        fun renderModel(model: LocalModelSpec) { compose.runOnIdle { selectedModel.value = model; renderRevision.intValue++ }; compose.waitForIdle() }
+        fun renderModel(model: LocalModelSpec) { compose.runOnIdle { selectedModel.value = model }; compose.waitForIdle() }
         tag("chat_attach_audio").assertDoesNotExist()
         type("chat_composer", "Existing draft"); click("chat_voice_input"); compose.waitForIdle(); tag("dictation_status").assertExists()
         tag("voice_call_open").assertDoesNotExist(); tag("dictation_send").assertIsNotEnabled(); tag("chat_send").assertDoesNotExist()

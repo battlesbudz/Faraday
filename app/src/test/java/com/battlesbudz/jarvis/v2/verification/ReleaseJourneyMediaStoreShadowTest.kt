@@ -5,8 +5,10 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.pm.ProviderInfo
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import androidx.test.core.app.ApplicationProvider
 import com.battlesbudz.jarvis.v2.ai.LocalModelSpec
 import com.battlesbudz.jarvis.v2.ai.ModelStore
@@ -91,7 +93,18 @@ class ReleaseJourneyMediaStoreShadowTest {
 
 private class ModelImportFixtureProvider(private val source: File) : ContentProvider() {
     override fun onCreate() = true
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+        val columns = projection?.toTypedArray() ?: arrayOf(OpenableColumns.DISPLAY_NAME)
+        return MatrixCursor(columns).apply {
+            addRow(columns.map { column ->
+                when (column) {
+                    OpenableColumns.DISPLAY_NAME -> source.name
+                    OpenableColumns.SIZE -> source.length()
+                    else -> null
+                }
+            }.toTypedArray())
+        }
+    }
     override fun getType(uri: Uri): String? = "application/octet-stream"
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
