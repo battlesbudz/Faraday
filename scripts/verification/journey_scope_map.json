@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "description": "Fail-safe mapping from repository changes to release journey tests and device profiles.",
+  "always_run": [
+    "test01_setupRequiresAnInstalledModel",
+    "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel",
+    "test90_modelSelectionPersistsAcrossRecreation"
+  ],
+  "all_profiles": [
+    "30-phone-normal",
+    "35-phone-compact",
+    "36-phone-normal",
+    "36-foldable-compact",
+    "36-16k-normal"
+  ],
+  "reduced_profiles": [
+    "30-phone-normal",
+    "35-phone-compact",
+    "36-phone-normal"
+  ],
+  "full_triggers": [
+    {"prefix": ".github/"},
+    {"prefix": "scripts/"},
+    {"exact": "build.gradle.kts"},
+    {"exact": "settings.gradle.kts"},
+    {"exact": "gradle.properties"},
+    {"exact": "app/build.gradle.kts"},
+    {"suffix": "/build.gradle.kts"},
+    {"exact": "app/src/main/AndroidManifest.xml"},
+    {"prefix": "app/src/main/res/"},
+    {"prefix": "app/src/main/assets/"},
+    {"prefix": "app/src/main/cpp/"},
+    {"prefix": "third_party/"},
+    {"prefix": "app/src/androidTest/"},
+    {"directory_files": "app/src/main/java/com/battlesbudz/jarvis/v2/"},
+    {"prefix": "app/src/main/java/com/battlesbudz/jarvis/v2/runtime/"},
+    {"prefix": "docs/verification/"},
+    {"name_contains": "Prompt"}
+  ],
+  "areas": [
+    {
+      "id": "benchmark",
+      "paths": [
+        {"glob": "app/src/main/java/com/battlesbudz/jarvis/v2/diagnostics/PipelineBenchmark*.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/diagnostics/AndroidPipelineBenchmarkStore.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/PipelineBenchmarkScreen.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/BenchmarkExportControls.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/BenchmarkExportFiles.kt"}
+      ],
+      "tests": [
+        "test45_pipelineBenchmarksScoreOriginalAsrPersistAndExportRedactedEvidence"
+      ],
+      "profiles": "reduced"
+    },
+    {
+      "id": "memory-store",
+      "paths": [
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/SQLiteMemoryStore.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/MemorySourceArchive.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/MemoryVectorStore.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/AndroidMemoryOs.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/ConversationMemory.kt"}
+      ],
+      "tests": [
+        "test34_sqliteMigrationPreservesHistoryAndEraseAcrossReopen",
+        "test35_sqliteCorruptMigrationAndFailedEraseDoNotLoseData",
+        "test36_sqliteExceedsLegacyByteLimitAndSerializesSeparateWriters",
+        "test37_sourceArchiveRetainsExplicitHistoryAndExpiresWithoutFactLoss",
+        "test38_sourceArchiveUpgradesV1RejectsSecretsAndRollsBackFailure"
+      ],
+      "profiles": "reduced"
+    },
+    {
+      "id": "memory",
+      "paths": [
+        {"prefix": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/"}
+      ],
+      "tests": [
+        "test24_memoryManagerReviewsCorrectsSearchesAndErases",
+        "test25_finalizedTextAndVoiceMemoryIsImmediatelyAvailableToPrompts",
+        "test26_memoryCorrectionAndEraseRefreshApprovedPacket"
+      ],
+      "profiles": "all"
+    },
+    {
+      "id": "model-store",
+      "paths": [
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ai/ModelStore.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/ModelBrowser.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/ModelSelectionSection.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/ModelSetup.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/ModelSetupState.kt"},
+        {"exact": "app/src/main/java/com/battlesbudz/jarvis/v2/ui/OneTapInstall.kt"},
+        {"prefix": "app/src/main/java/com/battlesbudz/jarvis/v2/ai/storage/"}
+      ],
+      "tests": [
+        "test02_searchHasAnHonestEmptyState",
+        "test03_browsingDoesNotChangeTheSelectedModel",
+        "test10_modelIssueWarningPrecedesSelectionAndCancelPreservesModel",
+        "test11_modelDetailsAreOptionalAndDoNotChangeSelection",
+        "test12_lastFamilyModelCanBeSelectedAboveNavigationBar",
+        "test32_installedModelAndCompletedDownloadSurviveStoreRecreation",
+        "test33_downloadDoesNotSelectOrDismissCurrentModel"
+      ],
+      "profiles": "all"
+    }
+  ]
+}
