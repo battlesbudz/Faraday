@@ -30,6 +30,8 @@ class WhisperTranscriber(private val directory: File, live: Boolean = true, priv
     private val streaming = if (live) AsyncWhisperSession(::decode, ::releaseRecognizer, log, cancel = { healthy = false; recognizer.cancel() }) else null
     override val recognitionWorkMetrics get() = (streaming?.recognitionWorkMetrics ?: directWork.snapshot())
         .let { it.copy(scope = "${it.scope}:${providersUsed.takeIf { used -> used.isNotEmpty() }?.joinToString("+") ?: "not_executed"}") }
+    override val recognitionEvidence: String? get() = streaming?.recognitionEvidence
+    override val retryEmptyFinal: Boolean get() = false
     override val completedEndpointCue get() = streaming?.completedEndpointCue
     override val noTextSilenceMs: Long get() = 900
     override fun prepareForBoundedProbe(maxAudioMs: Long): String {

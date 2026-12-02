@@ -1,7 +1,9 @@
 package com.battlesbudz.jarvis.v2.voice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TranscriptOfRecordTest {
@@ -47,6 +49,12 @@ class TranscriptOfRecordTest {
     @Test fun finalCaptionSessionIsAlwaysIsolated() {
         assertEquals(FinalCaptionSessionPolicy.Session.ISOLATED, FinalCaptionSessionPolicy.choose(true))
         assertEquals(FinalCaptionSessionPolicy.Session.ISOLATED, FinalCaptionSessionPolicy.choose(false))
+    }
+
+    @Test fun postAnswerCaptionRunsOnlyWhenRecognizerDidNotCommitWords() {
+        assertFalse(FinalCaptionSessionPolicy.shouldRun("Turn on the light"))
+        assertTrue(FinalCaptionSessionPolicy.shouldRun(""))
+        assertTrue(FinalCaptionSessionPolicy.shouldRun("[NO_SPEECH]"))
     }
 
     private fun resolve(
