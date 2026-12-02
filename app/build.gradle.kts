@@ -152,10 +152,8 @@ android {
         }
     }
     lint {
-        // Round-2 evidence mode: report everything, fail nothing yet. The
-        // disposition commit fixes or baselines the findings and then flips
-        // abortOnError to true so new Error-severity issues fail the build.
-        abortOnError = false
+        abortOnError = true
+        baseline = file("lint-baseline.xml")
         checkReleaseBuilds = true
         xmlReport = true
         htmlReport = true

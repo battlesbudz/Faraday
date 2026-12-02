@@ -2229,6 +2229,20 @@ class ReleaseJourneyTest {
             playback.value = VoicePlaybackFrame()
             call.value = VoiceSessionState.PASSIVE_LISTENING
         }
+        fun beginCall() {
+            VoiceSessionUi.armed.value = true
+            VoiceSessionUi.phase.value = VoicePhase.LISTENING
+            call.value = VoiceSessionState.ACTIVELY_LISTENING
+        }
+        fun stopReply() {
+            stops.incrementAndGet()
+            playback.value = VoicePlaybackFrame()
+            VoiceSessionUi.phase.value = VoicePhase.LISTENING
+            call.value = VoiceSessionState.ACTIVELY_LISTENING
+        }
+        fun toggleMicrophone() {
+            VoiceSessionUi.paused.value = !VoiceSessionUi.paused.value
+        }
         fun idle() {
             assertTrue("Idle Wisp must have no activity text or accessibility status node", device.wait(
                 Until.gone(By.res("jarvis_wisp_status")), 10_000))
@@ -2298,24 +2312,15 @@ class ReleaseJourneyTest {
                                     onPhoneTaskAction = { _, _, _ -> approvals.incrementAndGet() },
                                     voiceContent = { visible, _, _, request ->
                                         androidx.compose.runtime.LaunchedEffect(request) {
-                                            if (request > 0) {
-                                                VoiceSessionUi.armed.value = true
-                                                VoiceSessionUi.phase.value = VoicePhase.LISTENING
-                                                call.value = VoiceSessionState.ACTIVELY_LISTENING
-                                            }
+                                            if (request > 0) beginCall()
                                         }
                                         val armed by VoiceSessionUi.armed.collectAsState()
                                         val phase by VoiceSessionUi.phase.collectAsState()
                                         val paused by VoiceSessionUi.paused.collectAsState()
                                         if (visible) VoiceCallOverlay.Bubble(phase.label, phase.label, 0f,
                                             armed, paused, !armed, phase == VoicePhase.SPEAKING,
-                                            onStart = {}, onStopReply = {
-                                                stops.incrementAndGet(); playback.value = VoicePlaybackFrame()
-                                                VoiceSessionUi.phase.value = VoicePhase.LISTENING
-                                                call.value = VoiceSessionState.ACTIVELY_LISTENING
-                                            }, onToggleMicrophone = {
-                                                VoiceSessionUi.paused.value = !VoiceSessionUi.paused.value
-                                            }, onEndCall = { endCall() })
+                                            onStart = {}, onStopReply = { stopReply() },
+                                            onToggleMicrophone = { toggleMicrophone() }, onEndCall = { endCall() })
                                     })
                         }
                     }

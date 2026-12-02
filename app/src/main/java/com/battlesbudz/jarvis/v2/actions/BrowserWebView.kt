@@ -56,8 +56,9 @@ class BrowserActivity : Activity() {
                 view.postDelayed({ extractSnapshot(view) }, 400)
             }
         }
-        webView.setOnTouchListener { _, _ ->
+        webView.setOnTouchListener { view, event ->
             BrowserBackend.notifyUserTakeover()
+            if (event.action == android.view.MotionEvent.ACTION_UP) view.performClick()
             false
         }
         intent.getStringExtra(BROWSER_EXTRA_URL)?.let { webView.loadUrl(it) }
