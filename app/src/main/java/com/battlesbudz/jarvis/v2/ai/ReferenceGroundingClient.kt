@@ -129,12 +129,10 @@ class ReferenceGroundingClient(
     fun buildAutomaticFallbackQuery(
         currentPrompt: String,
         previousUserQuestion: String?
-    ): String {
-        return listOfNotNull(
+    ): String = listOfNotNull(
             previousUserQuestion?.takeIf { it.isNotBlank() && it != currentPrompt },
             currentPrompt
         ).joinToString("\n")
-    }
 
     fun isInsufficientAnswer(answer: String): Boolean {
         val text = answer.lowercase().trim()
