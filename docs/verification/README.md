@@ -57,6 +57,8 @@ Hosted Android sandbox runs may use a change-scoped journey gate. The selector c
 
 Hosted Android sandbox runs may use a change-scoped journey gate. The selector compares the change with `scripts/verification/journey_scope_map.json`; unknown paths, an unusable diff, or invalid selector contracts fail safe to the full five-profile/full-journey gate. Scoped runs always include the persisted-selection restart and Smart Turn native-control handshake tests. Upgrade, lifecycle and layout phases always run in full. The workflow dispatch input `journey_gate=full` (the default) forces the full gate and is required for the repository-wide refactor merge-back. A scoped receipt records the omitted coverage. The unit-test layer is unchanged and always runs in full.
 
+The `30-phone-normal` sandbox job publishes a non-gating startup and first-response timing report. Cold start comes from Android ActivityManager `Displayed` lines in logcat, and first-response spans come from production pipeline-benchmark samples exported by test45. These timings never gate a build.
+
 The independent release test DEX shares the app's class loader.
 `app/proguard-rules.pro` therefore preserves the runtime/framework interfaces
 referenced by instrumentation, including lazy-layout methods. Recheck this ABI

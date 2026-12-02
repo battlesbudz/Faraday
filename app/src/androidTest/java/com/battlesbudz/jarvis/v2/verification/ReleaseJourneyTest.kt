@@ -252,7 +252,7 @@ class ReleaseJourneyTest {
     /** Delayed PACKAGE_DATA_CLEARED work can orphan newly inserted MediaStore rows.
      * Transport the original capture through shell stdin, independent of that ownership. */
     private fun exportCapturedEvidenceThroughShell(file: File, folder: String) {
-        require(file.name.matches(Regex("[A-Za-z0-9_]+\\.(png|xml)")))
+        require(file.name.matches(Regex("[A-Za-z0-9_]+\\.(png|xml|json)")))
         val bytes = file.readBytes()
         check(bytes.isNotEmpty()) { "Empty captured evidence: ${file.name}" }
         val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
@@ -3638,6 +3638,20 @@ class ReleaseJourneyTest {
         } finally {
             store.clear()
             directory.deleteRecursively()
+        }
+        runCatching {
+            val productionStore = AndroidPipelineBenchmarkStore(context)
+            val deadline = SystemClock.elapsedRealtime() + 5_000L
+            while (productionStore.samples.value.isEmpty() && SystemClock.elapsedRealtime() < deadline) {
+                kotlinx.coroutines.delay(100)
+            }
+            val evidenceFile = File(File(context.cacheDir, "verification"),
+                "pipeline_benchmark_production_samples.json")
+            evidenceFile.parentFile?.mkdirs()
+            evidenceFile.writeText(org.json.JSONArray().apply {
+                productionStore.samples.value.forEach { put(it.json()) }
+            }.toString())
+            exportEvidence(evidenceFile, "application/json")
         }
     }
 
