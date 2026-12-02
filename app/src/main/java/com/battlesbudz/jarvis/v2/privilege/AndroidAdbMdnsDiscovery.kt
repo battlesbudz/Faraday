@@ -51,7 +51,7 @@ internal class AndroidAdbMdnsDiscovery(
             }
         }
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        try {
+        return try {
             nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
             synchronized(monitor) {
                 while (true) {
