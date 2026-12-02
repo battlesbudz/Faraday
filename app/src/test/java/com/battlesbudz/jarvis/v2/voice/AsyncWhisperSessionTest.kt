@@ -7,6 +7,30 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AsyncWhisperSessionTest {
+    @Test fun emptyFinalDoesNotScheduleAnotherDecodeForWhisperPolicy() {
+        val transcriber = object : StreamingTranscriber {
+            override val retryEmptyFinal = false
+            override fun accept(pcm: ByteArray) = ""
+            override fun finish() = ""
+            override fun close() = Unit
+        }
+        assertFalse(mayRetryAfterEmptyFinal(transcriber, ""))
+        assertTrue(mayRetryAfterEmptyFinal(transcriber, "already committed words"))
+    }
+
+    @Test fun emptyDecodeHasCompactPerTurnReasonEvidence() {
+        val session = AsyncWhisperSession({ "" }, {})
+        session.observeSpeech(true)
+        session.accept(ByteArray(64_000))
+        assertEquals("", session.finish())
+        val evidence = session.recognitionEvidence
+        assertTrue(evidence.contains("attempted=1"))
+        assertTrue(evidence.contains("decoded=1"))
+        assertTrue(evidence.contains("emptyReason=empty_text"))
+        assertTrue(evidence.contains("textChars=0"))
+        assertTrue(evidence.contains("noSpeechMeasure=unavailable"))
+        session.close()
+    }
     @Test fun deferredPartialsKeepEveryAudioByteForFinalDecode() {
         val clips = mutableListOf<ByteArray>()
         val s = AsyncWhisperSession({ pcm -> clips.add(pcm); "Complete question." }, {})

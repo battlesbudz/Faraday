@@ -102,6 +102,8 @@ class AudioTurnCapture(
     private var transcriber: StreamingTranscriber? = null
     @Volatile var finalTranscript: String = ""
         private set
+    @Volatile var finalRecognitionEvidence: String? = null
+        private set
     /** Observational only: a skipped caption is never reported as final ASR. */
     @Volatile var finalAsrStatus: String = "pending"
         private set
@@ -693,7 +695,8 @@ class AudioTurnCapture(
                             }
                             var resolvedFinal = rawFinal
                             var recoveryAttempted = false
-                            if (audioIsComplete && recognitionIssue in setOf("unrecognized_segment", "segment_boundary_uncertain") &&
+                            if (audioIsComplete && transcriber?.let { mayRetryAfterEmptyFinal(it, rawFinal) } != false &&
+                                recognitionIssue in setOf("unrecognized_segment", "segment_boundary_uncertain") &&
                                 asrRecoveryAttempts < MAX_ASR_RECOVERY_ATTEMPTS) {
                                 val completePcm = synchronized(pcm) { pcm.snapshot() }
                                 asrRecoveryAttempts++
@@ -720,7 +723,7 @@ class AudioTurnCapture(
                             val nonverbal = TranscriptContent.isSoundOnly(resolvedFinal)
                             finalTranscript = if (nonverbal) "" else TranscriptContent.speech(resolvedFinal)
                             if (nonverbal) log(if (captionOnly) "nonverbal_caption ignored=true original_audio_retained=true" else "nonverbal_candidate ignored=true destination=none microphone=kept_open")
-                            if (transcriber != null && finalTranscript.isBlank() && !allowAudioOnlyTurns && !nonverbal && recognitionIssue == null &&
+                            if (transcriber != null && transcriber?.retryEmptyFinal != false && finalTranscript.isBlank() && !allowAudioOnlyTurns && !nonverbal && recognitionIssue == null &&
                                 asrRecoveryAttempts < MAX_ASR_RECOVERY_ATTEMPTS) {
                                 val candidate = recoveryAudio.snapshot()
                                 val recoveryAt = nowMs()
@@ -744,6 +747,7 @@ class AudioTurnCapture(
                                 log("turn_endpoint_deferred reason=audio_arrived_during_recovery")
                                 return@collect
                             }
+                            finalRecognitionEvidence = transcriber?.recognitionEvidence
                             // Playback-echo rejection judges the final transcript: the
                             // caller's verdict here and the recognition stage downstream
                             // both require it, which is why the caption omission above

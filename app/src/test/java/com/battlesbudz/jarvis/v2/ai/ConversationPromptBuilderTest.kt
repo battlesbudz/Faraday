@@ -92,6 +92,65 @@ class ConversationPromptBuilderTest {
         }
     }
 
+    @Test fun correctionSupersedesPriorAnswerInAssembledHistoryAndAddsRule() {
+        val builder = ConversationPromptBuilder(ShortTermConversationContext())
+        val history = listOf(
+            com.battlesbudz.jarvis.v2.ChatEntry("You", "What's my name?"),
+            com.battlesbudz.jarvis.v2.ChatEntry("Jarvis", "Your name is Justin Lee.")
+        )
+        val continuity = com.battlesbudz.jarvis.v2.chat.TurnContinuity.section(
+            "That's not my name.", history.map { it.role to it.text })
+        val prompt = builder.buildGemmaPrompt("That's not my name.", null, history, true,
+            continuityContext = continuity)
+        assertTrue(prompt.contains("Jarvis (superseded by user's correction): Your name is Justin Lee."))
+        assertTrue(prompt.contains("Never repeat a corrected claim."))
+        assertTrue(prompt.contains("When a corrected version is provided, use only that version."))
+    }
+
+    @Test fun voiceCorrectionKeepsPrefilledHistoryPrefixAndSupersedesClaimAfterCurrentMessage() {
+        val builder = ConversationPromptBuilder(ShortTermConversationContext())
+        val history = listOf(
+            com.battlesbudz.jarvis.v2.ChatEntry("You", "What's my name?"),
+            com.battlesbudz.jarvis.v2.ChatEntry("Jarvis", "Your name is Justin Lee.")
+        )
+        val correction = "That's not my name."
+        val continuity = com.battlesbudz.jarvis.v2.chat.TurnContinuity.section(
+            correction, history.map { it.role to it.text })
+        val prefix = builder.voiceInputPrefix(history)
+        val prompt = builder.buildGemmaPrompt(correction, null, history, true, voice = true,
+            continuityContext = continuity)
+        assertTrue(prompt.startsWith(prefix + correction))
+        assertTrue(prompt.contains("Previous assistant claim is superseded by the user's correction"))
+        assertTrue(prompt.contains("Never repeat a corrected claim."))
+    }
+
+    @Test fun laterPromptKeepsPastCorrectionMarkerAndOrdinaryFollowUpHistoryIsUnchanged() {
+        val context = ShortTermConversationContext()
+        val builder = ConversationPromptBuilder(context)
+        val correctedHistory = listOf(
+            com.battlesbudz.jarvis.v2.ChatEntry("You", "What's my name?"),
+            com.battlesbudz.jarvis.v2.ChatEntry("Jarvis", "Your name is Justin Lee."),
+            com.battlesbudz.jarvis.v2.ChatEntry("You", "That's not my name."),
+            com.battlesbudz.jarvis.v2.ChatEntry("Jarvis", "Your name is Justin Lee Battles.")
+        )
+        val later = builder.buildGemmaPrompt("What is my name?", null, correctedHistory, true,
+            continuityContext = com.battlesbudz.jarvis.v2.chat.TurnContinuity.section(
+                "What is my name?", correctedHistory.map { it.role to it.text }))
+        assertTrue(later.contains("Jarvis (superseded by user's correction): Your name is Justin Lee."))
+        assertTrue(later.contains("Jarvis: Your name is Justin Lee Battles."))
+        assertFalse(later.contains("Jarvis: Your name is Justin Lee."))
+        assertTrue(later.contains("Never repeat a corrected claim."))
+
+        val ordinary = listOf(
+            com.battlesbudz.jarvis.v2.ChatEntry("You", "What's my name?"),
+            com.battlesbudz.jarvis.v2.ChatEntry("Jarvis", "Your name is Justin Lee."),
+            com.battlesbudz.jarvis.v2.ChatEntry("You", "Thanks, tell me about the record.")
+        )
+        val prompt = builder.buildGemmaPrompt("Tell me more.", null, ordinary, true)
+        assertTrue(prompt.contains(context.promptContext(ordinary.map { it.role to it.text })))
+        assertFalse(prompt.contains("superseded"))
+    }
+
     @Test fun genuineHistoryPolicyOrSummaryChangesStillInvalidatePrefill() {
         val context = ShortTermConversationContext()
         val builder = ConversationPromptBuilder(context)

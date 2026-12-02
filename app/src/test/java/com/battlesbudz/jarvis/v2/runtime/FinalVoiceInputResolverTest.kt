@@ -72,6 +72,25 @@ class FinalVoiceInputResolverTest {
         assertEquals(0, resets.get())
     }
 
+    @Test fun committedRecognizerTextSkipsTranscriptionAndEmptyAsrStillSubmits() {
+        val resets = AtomicInteger()
+        val committed = FakeEngine { words("unexpected transcription") }
+        val committedResult = runBlocking {
+            resolver(committed, resets).resolve("recognized words", byteArrayOf(1),
+                directAudioTurn = false, initialIssue = null, asrLabel = "test")
+        }
+        assertEquals("recognized words", committedResult.text)
+        assertEquals(0, committed.generateCalls)
+
+        val empty = FakeEngine { words("Gemma heard these words") }
+        val emptyResult = runBlocking {
+            resolver(empty, resets).resolve("", byteArrayOf(1),
+                directAudioTurn = false, initialIssue = null, asrLabel = "test")
+        }
+        assertEquals("Gemma heard these words", emptyResult.text)
+        assertEquals(1, empty.generateCalls)
+    }
+
     @Test fun residentConfirmationWithToolCallsResetsOnceAndClarifies() {
         val resets = AtomicInteger()
         val engine = FakeEngine {

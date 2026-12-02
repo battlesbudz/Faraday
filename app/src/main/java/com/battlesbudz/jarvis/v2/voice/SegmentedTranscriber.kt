@@ -38,6 +38,11 @@ class SegmentedTranscriber(
     private var last = ""
     private var finalSegment = ""
     private val workLedger = AsrRecognitionWorkLedger()
+    private val priorRecognitionEvidence = mutableListOf<String>()
+    private var emptyFinalRetryAllowed = current?.retryEmptyFinal ?: true
+    override val recognitionEvidence: String? get() = (priorRecognitionEvidence + listOfNotNull(current?.recognitionEvidence))
+        .takeIf { it.isNotEmpty() }?.joinToString(" | ")
+    override val retryEmptyFinal: Boolean get() = emptyFinalRetryAllowed
     override val recognitionWorkMetrics get() = workLedger.withActive(current?.recognitionWorkMetrics, current != null)
     val segments get() = text.segments
     val issue get() = text.issue
@@ -52,6 +57,7 @@ class SegmentedTranscriber(
         check(!closed && !sealed)
         val engine = current ?: create().also {
             current = it
+            emptyFinalRetryAllowed = it.retryEmptyFinal
             engineInputStartSample = (receivedBytes - replay.size) / 2
             if (replay.isNotEmpty()) { it.observeSpeech(true); it.accept(replay, allowPartial) }
             segmentBytes = replay.size.toLong(); replay = byteArrayOf()
@@ -69,6 +75,7 @@ class SegmentedTranscriber(
             val finalized = engine.finish()
             val hard = !quietBoundary
             text.commit(finalized, nextOverlaps = hard)
+            engine.recognitionEvidence?.let(priorRecognitionEvidence::add)
             current = null
             engine.close() // Release before constructing the next stream, including Whisper workers.
             workLedger.retain(engine.recognitionWorkMetrics)
@@ -123,6 +130,7 @@ class SegmentedTranscriber(
         }
         if (owned != null) {
             text.commit(finalSegment, nextOverlaps = false)
+            owned.recognitionEvidence?.let(priorRecognitionEvidence::add)
             current = null
             owned.close()
             workLedger.retain(owned.recognitionWorkMetrics)

@@ -38,7 +38,10 @@ internal data class ConversationAnswer(
      * run outside coordinator admission.
      */
     val turnOwnership: TurnOwnership? = null
-)
+) {
+    /** Audio refusal quarantine is created with the stream before this answer is assembled. */
+    var audioRefusalStreamGate: AudioRefusalStreamGate? = null
+}
 
 /** One native draft, including whether its resident session still contains this user turn. */
 internal class ConversationDraft(
