@@ -78,6 +78,21 @@ class PhaseEvidenceTest(unittest.TestCase):
                 self.assertFalse(instrumentation_results(output, expected, "Suite")["passed"])
 
 
+class InstrumentSelectorTest(unittest.TestCase):
+    def test_multiple_named_tests_use_explicit_comma_separated_selectors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            device = Device("emulator-5554", temporary)
+            output = ("INSTRUMENTATION_STATUS: class=Suite\nINSTRUMENTATION_STATUS: test=one\n"
+                      "INSTRUMENTATION_STATUS_CODE: 0\nINSTRUMENTATION_STATUS: class=Suite\n"
+                      "INSTRUMENTATION_STATUS: test=two\nINSTRUMENTATION_STATUS_CODE: 0\nOK (2 tests)\n")
+            process = Mock(stdout=io.StringIO(output), returncode=0)
+            process.wait.return_value = 0
+            with patch("android.subprocess.Popen", return_value=process) as popen:
+                _, result, _ = device.instrument("Suite", ["one", "two"], "evidence")
+            self.assertTrue(result["passed"])
+            command = popen.call_args.args[0]
+            self.assertIn("-e class 'Suite#one,Suite#two'", command[-1])
+
 class InstallTransportTest(unittest.TestCase):
     def test_install_transport_retains_flags_and_deadline_on_every_required_profile(self):
         with tempfile.TemporaryDirectory() as temporary:

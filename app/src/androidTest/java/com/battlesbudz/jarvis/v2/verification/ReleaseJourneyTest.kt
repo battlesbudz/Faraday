@@ -427,6 +427,56 @@ class ReleaseJourneyTest {
         device.waitForIdle()
     }
 
+    /** Reads a fresh accessibility node, retrying if Compose recycles it during the read. */
+    private fun readTextWithFreshObservation(selector: BySelector): String {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            try {
+                val fresh = device.findObject(selector)
+                if (fresh != null) return fresh.text
+            } catch (_: StaleObjectException) {
+                // Re-query after Compose replaces the accessibility node.
+            }
+            SystemClock.sleep(100)
+        }
+        throw AssertionError("Text did not become readable: $selector")
+    }
+
+    /** Waits for expected rendered text, returning the last readable value for the assertion. */
+    private fun waitForTextWithFreshObservation(selector: BySelector, expected: String): String {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        var lastObserved: String? = null
+        while (SystemClock.uptimeMillis() < deadline) {
+            try {
+                val fresh = device.findObject(selector)
+                if (fresh != null) {
+                    val observed = fresh.text
+                    lastObserved = observed
+                    if (observed == expected) return observed
+                }
+            } catch (_: StaleObjectException) {
+                // Re-query after Compose replaces the accessibility node.
+            }
+            SystemClock.sleep(100)
+        }
+        return lastObserved ?: throw AssertionError("Text did not become readable: $selector")
+    }
+
+    /** Reads fresh visible bounds, retrying if Compose recycles the node during the read. */
+    private fun readVisibleBoundsWithFreshObservation(selector: BySelector): android.graphics.Rect {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            try {
+                val fresh = device.findObject(selector)
+                if (fresh != null) return fresh.visibleBounds
+            } catch (_: StaleObjectException) {
+                // Re-query after Compose replaces the accessibility node.
+            }
+            SystemClock.sleep(100)
+        }
+        throw AssertionError("Visible bounds did not become readable: $selector")
+    }
+
     /**
      * Taps a control whose accessibility tree can lag the rendered UI
      * (API 30 voice-call overlay: screenshots show Speaking with the Stop
@@ -2100,7 +2150,7 @@ class ReleaseJourneyTest {
             assertFalse(waitUntilDisabled(By.res("voice_call_open")).isEnabled)
             busy.value = false
             enabled(By.res("voice_call_open"))
-            find(By.res("voice_call_open")).click()
+            clickEnabled(By.res("voice_call_open"))
             assertNotNull("Voice button opens the in-window call controls", find(By.res("voice_call_overlay")))
             assertNotNull(find(By.res("voice_start")))
             assertNotNull("The separate dictation microphone stays in the composer", find(By.res("chat_voice_input")))
@@ -2111,24 +2161,26 @@ class ReleaseJourneyTest {
                 history.updateReply(history.current.value.id, "streaming-voice", "Transcript is updating while I speak", false)
             }
             VoiceSessionUi.liveTranscript.value = liveCaption
-            assertEquals("Live speech appears without minimizing", find(By.res("voice_call_live_transcript")).text)
+            assertEquals("Live speech appears without minimizing", liveCaption,
+                waitForTextWithFreshObservation(By.res("voice_call_live_transcript"), liveCaption))
             assertNotNull(find(By.res("voice_call_status")))
             assertFalse("The call pill must not duplicate the persistent character", device.hasObject(By.res("voice_call_orb")))
             assertNotNull(find(By.res("voice_call_end")))
             assertNotNull(find(By.res("voice_call_pause")))
             assertFalse("A minimize control is not part of the call overlay", device.hasObject(By.res("voice_call_minimize")))
-            val liveTranscript = find(By.text("Transcript is updating while I speak"))
-            val overlayBounds = find(By.res("voice_call_overlay")).visibleBounds
-            val transcriptBounds = find(By.res("conversation_transcript")).visibleBounds
+            val overlayBounds = readVisibleBoundsWithFreshObservation(By.res("voice_call_overlay"))
+            val transcriptBounds = readVisibleBoundsWithFreshObservation(By.res("conversation_transcript"))
             assertTrue("Call controls must be visible in the chat window", overlayBounds.width() > 0 && overlayBounds.height() > 0)
             assertTrue("The call controls must leave most chat width clear", overlayBounds.width() < transcriptBounds.width() / 2)
             assertFalse("Live text must remain outside the floating controls", android.graphics.Rect.intersects(
-                find(By.res("voice_call_live_transcript")).visibleBounds, overlayBounds))
+                readVisibleBoundsWithFreshObservation(By.res("voice_call_live_transcript")), overlayBounds))
             assertTrue("The conversation viewport remains on screen under the bubble", transcriptBounds.width() > 0 && transcriptBounds.height() > 0)
-            assertTrue("The live chat transcript remains visible with the bubble", liveTranscript.visibleBounds.width() > 0)
-            assertTrue("The existing draft survives opening the bubble", find(By.res("chat_composer")).text.contains("Keep my draft"))
+            assertTrue("The live chat transcript remains visible with the bubble",
+                readVisibleBoundsWithFreshObservation(By.text("Transcript is updating while I speak")).width() > 0)
+            assertTrue("The existing draft survives opening the bubble",
+                readTextWithFreshObservation(By.res("chat_composer")).contains("Keep my draft"))
             assertEquals("Keeping the bubble open must not end the call", 0, ends.get())
-            find(By.res("voice_call_open")).click()
+            clickEnabled(By.res("voice_call_open"))
             assertNotNull(find(By.res("voice_call_overlay")))
             assertEquals(0, ends.get())
             captureEvidence("test30_activeVoiceOrb")
@@ -3104,8 +3156,11 @@ class ReleaseJourneyTest {
         fun hasRequiredBounds(control: UiObject2): Boolean = if (requireSafeTapBounds)
             benchmarkHasSafeBounds(control) else benchmarkHasVisibleTextBounds(control)
         var direction = if (towardTop) Direction.UP else Direction.DOWN
-        var reversedAtEdge = false
+        var reversed = false
         var unchangedGestures = 0
+        var directionGestures = 0
+        var previousObservation: BenchmarkViewportObservation? = null
+        var hasPreviousObservation = false
         while (SystemClock.uptimeMillis() < deadline) {
             try {
                 val control = benchmarkObserveTarget(selector, deadline)
@@ -3123,7 +3178,7 @@ class ReleaseJourneyTest {
                     SystemClock.sleep(100)
                     continue
                 }
-                if (swipes.incrementAndGet() > 14) break
+                if (swipes.incrementAndGet() > 48) break
                 val viewport = list.visibleBounds
                 check(viewport.width() > 0 && viewport.height() > 96) { "Benchmark scroll viewport is unavailable" }
                 val bounds = control?.visibleBounds
@@ -3139,7 +3194,11 @@ class ReleaseJourneyTest {
                 // Dispatch physical gestures as the older release journeys do. The
                 // UiObject2.scroll result conflates a missing accessibility event with
                 // an actual edge, so determine progress from fresh visible content.
-                val before = benchmarkViewportObservation(list)
+                if (!hasPreviousObservation) {
+                    previousObservation = benchmarkViewportObservation(list)
+                    hasPreviousObservation = true
+                }
+                val beforeObservation = previousObservation
                 // Avoid the unfolded hinge and the system clipboard preview at
                 // the lower left, preserving overlap and the same safe-tap checks.
                 val swipeX = viewport.left + viewport.width() * 3 / 4
@@ -3183,7 +3242,7 @@ class ReleaseJourneyTest {
                 val steps = if (hold && sparseHeldTextDiscovery) 12 else if (hold) 51 else if (fine) 24 else 12
                 val scrollStarted = SystemClock.uptimeMillis()
                 if (SystemClock.uptimeMillis() >= deadline) break
-                android.util.Log.i("JarvisVerification", "benchmark_navigation_dispatch selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds beforeTarget=$bounds beforeViewport=$viewport beforeRows=${before.receipt} stroke=$stroke x=$swipeX fromY=$fromY toY=$toY steps=$steps gestures=${swipes.get()} reversedAtEdge=$reversedAtEdge remainingMs=${deadline - scrollStarted}")
+                android.util.Log.i("JarvisVerification", "benchmark_navigation_dispatch selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds beforeTarget=$bounds beforeViewport=${beforeObservation?.receipt} stroke=$stroke x=$swipeX fromY=$fromY toY=$toY steps=$steps gestures=${swipes.get()} reversed=$reversed remainingMs=${deadline - scrollStarted}")
                 // Overlap successive discovery viewports and hold the endpoint
                 // for 250 ms, as UiAutomator's own scroll gesture does. This is a
                 // bounded settlement trial, not proof of the stale-node cause.
@@ -3198,34 +3257,42 @@ class ReleaseJourneyTest {
                 check(dispatched) {
                     "Benchmark swipe dispatch failed"
                 }
-                device.waitForIdle((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1))
+                // Full idle on the heavy expanded benchmark card can take seconds on slow emulators and starve the search's gesture budget; the loop re-observes fresh state every cycle, so a bounded settle is sufficient.
+                device.waitForIdle(minOf(500L, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(1)))
                 if (SystemClock.uptimeMillis() >= deadline) break
                 SystemClock.sleep((deadline - SystemClock.uptimeMillis()).coerceIn(0, 150))
                 val fresh = benchmarkObserveTarget(selector, deadline)
                 val freshReady = fresh != null && hasRequiredBounds(fresh)
                 val freshBounds = fresh?.visibleBounds
                 val freshList = benchmarkScrollList()
-                val freshViewport = freshList?.visibleBounds
-                val after = if (freshReady) null else freshList?.let { benchmarkViewportObservation(it) }
-                android.util.Log.i("JarvisVerification", "benchmark_navigation_observed selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds afterTarget=$freshBounds afterViewport=$freshViewport afterRows=${if (freshReady) "not_required_ready" else after?.receipt} ready=$freshReady gestures=${swipes.get()} reversedAtEdge=$reversedAtEdge gestureMs=${SystemClock.uptimeMillis() - scrollStarted} remainingMs=${deadline - SystemClock.uptimeMillis()}")
+                val afterObservation = freshList?.let { benchmarkViewportObservation(it) }
+                android.util.Log.i("JarvisVerification", "benchmark_navigation_observed selector=$selector direction=$direction mode=${if (hold) "held_text" else if (fine) "fine" else "blind"} requireSafeTapBounds=$requireSafeTapBounds afterTarget=$freshBounds afterViewport=${afterObservation?.receipt} ready=$freshReady gestures=${swipes.get()} reversed=$reversed gestureMs=${SystemClock.uptimeMillis() - scrollStarted} remainingMs=${deadline - SystemClock.uptimeMillis()}")
+                val moved = afterObservation?.signature != beforeObservation?.signature
+                previousObservation = afterObservation
                 if (fresh != null && freshReady) {
                     if (SystemClock.uptimeMillis() < deadline) return fresh
                     break
                 }
-                val moved = after != null && after.signature != before.signature
                 unchangedGestures = if (moved) 0 else unchangedGestures + 1
+                directionGestures++
                 android.util.Log.i("JarvisVerification", "benchmark_navigation selector=$selector direction=$direction moved=$moved unchangedGestures=$unchangedGestures gestures=${swipes.get()} gestureMs=${SystemClock.uptimeMillis() - scrollStarted} remainingMs=${deadline - SystemClock.uptimeMillis()}")
-                // Require two observed stationary gestures before reversing once.
-                if (after != null && unchangedGestures >= 2) {
-                    if (reversedAtEdge) break
+                // Search the hint first, then spend one bounded allowance in the
+                // opposite direction if the first direction has not found a usable target.
+                val edgeExhausted = unchangedGestures >= 2
+                val allowanceExhausted = directionGestures >= 10
+                if (!reversed && (edgeExhausted || allowanceExhausted)) {
+                    val reason = if (edgeExhausted) "edge" else "gesture_allowance"
                     direction = if (direction == Direction.UP) Direction.DOWN else Direction.UP
-                    reversedAtEdge = true
+                    reversed = true
                     unchangedGestures = 0
+                    directionGestures = 0
+                    android.util.Log.i("JarvisVerification", "benchmark_navigation_reversal selector=$selector direction=$direction reason=$reason gestures=${swipes.get()} remainingMs=${deadline - SystemClock.uptimeMillis()}")
                 }
             } catch (_: StaleObjectException) {
                 // Re-query after scrolling or recomposition, before dispatching any tap.
             }
         }
+        android.util.Log.i("JarvisVerification", "benchmark_navigation_failure selector=$selector direction=$direction reversed=$reversed gestures=${swipes.get()} observation=${previousObservation?.receipt}")
         throw AssertionError(if (requireSafeTapBounds) "Benchmark control did not become fully visible: $selector"
             else "Benchmark text did not become visible: $selector")
     }

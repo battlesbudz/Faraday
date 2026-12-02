@@ -151,6 +151,33 @@ class ReceiptTest(unittest.TestCase):
         self.assertTrue(receipt['passed'], receipt['errors'])
         self.assertEqual(len(self.profiles), len(receipt['variants']))
         self.assertFalse(receipt['release_approved'])
+        self.assertEqual({'mode': 'full'}, receipt['journey_scope'])
+
+    def test_scoped_manifest_selects_profiles_tests_and_checks_report_identity(self):
+        profile = self.profiles[0]
+        tests = [self.scenarios['tests'][0], self.scenarios['tests'][-1]]
+        scope_dir = self.root / 'jarvis-journey-scope'
+        scope_dir.mkdir()
+        (scope_dir / 'scope.json').write_text(json.dumps({
+            'schema': 1, 'mode': 'scoped', 'base': self.head, 'head': self.source,
+            'profiles': [profile['id']], 'tests': tests, 'areas': ['fixture-area'], 'reason': 'fixture'}))
+        folder = self.root / artifact_name(profile)
+        raw = self.transcript(self.scenarios['class'], tests)
+        (folder / 'instrumentation.txt').write_text(raw)
+        report_path = folder / 'report.json'
+        report = json.loads(report_path.read_text())
+        report['instrumentation'] = instrumentation_results(raw, tests, self.scenarios['class'])
+        report['journey_scope'] = {'mode': 'scoped', 'tests': tests}
+        report_path.write_text(json.dumps(report))
+        receipt = self.check()
+        self.assertTrue(receipt['passed'], receipt['errors'])
+        self.assertEqual([profile], receipt['required_profiles'])
+        self.assertTrue(any('Journey gate scoped' in line for line in receipt['not_covered']))
+        report['journey_scope']['tests'] = [tests[0]]
+        report_path.write_text(json.dumps(report))
+        failed = self.check()
+        self.assertFalse(failed['passed'])
+        self.assertTrue(any('Journey scope report disagrees' in error for error in failed['errors']))
 
     def test_failed_upstream_rejected_even_with_good_artifacts(self):
         for job in self.needs:

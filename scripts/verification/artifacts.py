@@ -209,7 +209,11 @@ def request_json(url, token):
         raise ArtifactError(f'GitHub Actions metadata request failed: {error}') from error
 
 
-def paged(api_root, path, key, token):
+class _ListingShifted(Exception):
+    """A paginated collection changed while it was being read."""
+
+
+def _paged_once(api_root, path, key, token):
     result, page = [], 1
     expected_total = None
     while True:
@@ -224,17 +228,28 @@ def paged(api_root, path, key, token):
         if expected_total is None:
             expected_total = total
         elif total != expected_total:
-            raise ArtifactError(f'Inconsistent GitHub Actions {key} pagination')
+            raise _ListingShifted(f'Inconsistent GitHub Actions {key} pagination')
         result.extend(values)
         if len(result) > expected_total:
-            raise ArtifactError(f'Invalid GitHub Actions {key} pagination')
+            raise _ListingShifted(f'Invalid GitHub Actions {key} pagination')
         if len(result) == expected_total:
             return result
         if len(values) < 100:
-            raise ArtifactError(f'Truncated GitHub Actions {key} pagination')
+            raise _ListingShifted(f'Truncated GitHub Actions {key} pagination')
         page += 1
         if page > MAX_PAGES:
             raise ArtifactError(f'Unsafe GitHub Actions {key} pagination')
+
+
+def paged(api_root, path, key, token):
+    attempts = 5
+    for attempt in range(attempts):
+        try:
+            return _paged_once(api_root, path, key, token)
+        except _ListingShifted as error:
+            if attempt == attempts - 1:
+                raise ArtifactError(str(error)) from error
+            time.sleep(1)
 
 
 def fetch_manifest(*, repository, run_id, token):
