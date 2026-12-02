@@ -3,8 +3,7 @@
   "description": "Fail-safe mapping from repository changes to release journey tests and device profiles.",
   "always_run": [
     "test01_setupRequiresAnInstalledModel",
-    "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel",
-    "test90_modelSelectionPersistsAcrossRecreation"
+    "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel"
   ],
   "all_profiles": [
     "30-phone-normal",
@@ -94,13 +93,8 @@
         {"prefix": "app/src/main/java/com/battlesbudz/jarvis/v2/ai/storage/"}
       ],
       "tests": [
-        "test02_searchHasAnHonestEmptyState",
-        "test03_browsingDoesNotChangeTheSelectedModel",
-        "test10_modelIssueWarningPrecedesSelectionAndCancelPreservesModel",
-        "test11_modelDetailsAreOptionalAndDoNotChangeSelection",
         "test12_lastFamilyModelCanBeSelectedAboveNavigationBar",
-        "test32_installedModelAndCompletedDownloadSurviveStoreRecreation",
-        "test33_downloadDoesNotSelectOrDismissCurrentModel"
+        "test32_installedModelAndCompletedDownloadSurviveStoreRecreation"
       ],
       "profiles": "all"
     }

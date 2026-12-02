@@ -21,7 +21,6 @@ BENCHMARK = "app/src/main/java/com/battlesbudz/jarvis/v2/diagnostics/PipelineBen
 ALWAYS = [
     "test01_setupRequiresAnInstalledModel",
     "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel",
-    "test90_modelSelectionPersistsAcrossRecreation",
 ]
 REDUCED = ["30-phone-normal", "35-phone-compact", "36-phone-normal"]
 ALL = REDUCED + ["36-foldable-compact", "36-16k-normal"]

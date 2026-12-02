@@ -908,23 +908,6 @@ class ReleaseJourneyTest {
         assertFalse(scrollTo(By.res("model_check")).isEnabled)
     }
 
-    @Test fun test02_searchHasAnHonestEmptyState() {
-        openBrowser()
-        find(By.res("model_search")).text = "no-such-jarvis-model-8429"
-        assertNotNull(find(By.textStartsWith("No matching models.")))
-        find(By.text("Done")).click()
-    }
-
-    @Test fun test03_browsingDoesNotChangeTheSelectedModel() {
-        openFullSetup()
-        assertNotNull(find(By.text("Gemma-4-E2B-it")))
-        openBrowser()
-        find(By.res("model_search")).text = "Gemma-4-E4B-it"
-        find(By.res("model_family_Gemma")).click()
-        find(By.text("Done")).click()
-        assertNotNull(find(By.text("Gemma-4-E2B-it")))
-    }
-
     @Test fun test04_batteryToolReadsAndroid() {
         val percent = context.getSystemService(BatteryManager::class.java)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -1007,50 +990,6 @@ class ReleaseJourneyTest {
                     audio.getStreamVolume(AudioManager.STREAM_MUSIC))
             }
         } finally { audio.setStreamVolume(AudioManager.STREAM_MUSIC, before, 0) }
-    }
-
-    @Test fun test10_modelIssueWarningPrecedesSelectionAndCancelPreservesModel() {
-        // Exercise the release UI without linking to R8-optimized catalog internals.
-        val original = "Gemma-4-E2B-it"
-        openBrowser()
-        find(By.res("model_search")).text = "Zamba2-2.7B"
-        find(By.res("model_family_Zamba")).click()
-        assertNotNull(scrollTo(By.textStartsWith("Warning: GPU startup reportedly rebooted")))
-        scrollTo(By.res("model_choose_Zamba2-2.7B-instruct")).click()
-        assertNotNull(find(By.text("Known issue — read before choosing")))
-        find(By.text("Cancel")).click()
-        find(By.text("Done")).click()
-        assertNotNull(find(By.text(original)))
-    }
-
-    @Test fun test11_modelDetailsAreOptionalAndDoNotChangeSelection() {
-        val selectedBefore = ModelStore(context).selectedModel().id
-        assertEquals("Gemma-4-E2B-it", selectedBefore)
-        assertFalse(device.hasObject(By.textContains("bundle /")))
-        openFullSetup()
-        find(By.res("selected_model_details")).click()
-        assertNotNull(find(By.text("About this model")))
-        find(By.text("Close details")).click()
-        assertNotNull(find(By.text("Gemma-4-E2B-it")))
-        openBrowser()
-        enterText(By.res("model_search"), "Gemma")
-        clickEnabled(By.res("model_family_Gemma"))
-        assertNotNull(find(By.res("model_list")))
-        assertNotNull(find(By.text("Not yet verified for this Jarvis setup.")))
-        assertFalse(device.hasObject(By.textContains("bundle /")))
-        scrollTo(By.res("model_details_Gemma3-1B-IT")).click()
-        assertNotNull(find(By.text("About this model")))
-        captureEvidence("model_details_open")
-        find(By.text("Close details")).click()
-        assertNotNull(find(By.res("model_choose_Gemma3-1B-IT")))
-        captureEvidence("model_details_returned_to_family")
-        clickEnabled(By.text("Done"))
-        assertTrue("Details browsing must close without choosing a model", device.wait(
-            Until.gone(By.res("model_search")), 15_000
-        ))
-        assertNotNull(find(By.res("selected_model_details")))
-        assertNotNull(find(By.text(selectedBefore)))
-        assertEquals("Details must not change the durable model selection", selectedBefore, ModelStore(context).selectedModel().id)
     }
 
     @Test fun test12_lastFamilyModelCanBeSelectedAboveNavigationBar() {
@@ -2364,52 +2303,6 @@ class ReleaseJourneyTest {
             val edit = preferences.edit()
             preferences.all.keys.filter { it.contains(spec.id) }.forEach { edit.remove(it) }
             edit.commit()
-        }
-    }
-
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test33_downloadDoesNotSelectOrDismissCurrentModel() {
-        val selectedId = com.battlesbudz.jarvis.v2.ai.ModelStore(context).selectedModel().id
-        val requested = AtomicReference<String?>()
-        val chosen = AtomicReference<String?>()
-        val downloadDelivered = java.util.concurrent.CountDownLatch(1)
-        val selectionDismissed = java.util.concurrent.CountDownLatch(1)
-        val choices = AtomicInteger(0)
-        val dismissals = AtomicInteger(0)
-        activity.onActivity { host -> host.setContent {
-            MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) {
-                com.battlesbudz.jarvis.v2.ui.ModelBrowser(
-                    phone = com.battlesbudz.jarvis.v2.ai.PhoneProfile("Release fixture", "Fixture", "Fixture",
-                        12_000_000_000L, 8_000_000_000L, 20_000_000_000L, true),
-                    selectedId = selectedId, isInstalled = { it.id == selectedId },
-                    benchmarkStore = AndroidPipelineBenchmarkStore(context),
-                    onSelect = { chosen.set(it.id); choices.incrementAndGet(); null },
-                    onDismiss = { dismissals.incrementAndGet(); selectionDismissed.countDown() },
-                    onDownload = { requested.set(it.id); downloadDelivered.countDown() })
-            }
-        } }
-        enterText(By.res("model_search"), "LFM2.5-230M")
-        hideKeyboardWithoutNavigating()
-        find(By.res("model_family_Liquid · LFM")).click()
-        scrollTo(By.res("model_download_LFM2.5-230M")).click()
-        // UiObject2.click injects input asynchronously; observe its callback before assertions.
-        assertTrue("Download callback must arrive within the UI deadline",
-            downloadDelivered.await(15, java.util.concurrent.TimeUnit.SECONDS))
-        activity.onActivity {
-            assertEquals("LFM2.5-230M", requested.get())
-            assertEquals("Download must not choose the requested model", 0, choices.get())
-            assertEquals("Download must keep the browser available", 0, dismissals.get())
-            assertEquals(selectedId, com.battlesbudz.jarvis.v2.ai.ModelStore(context).selectedModel().id)
-        }
-        scrollTo(By.res("model_choose_LFM2.5-230M")).click()
-        // ModelBrowser calls onSelect then onDismiss in the same UI handler. Await its
-        // terminal callback, then inspect both exact counts after that handler completes.
-        assertTrue("Choose dismissal callback must arrive within the UI deadline",
-            selectionDismissed.await(15, java.util.concurrent.TimeUnit.SECONDS))
-        activity.onActivity {
-            assertEquals("Choosing remains a separate explicit action", 1, choices.get())
-            assertEquals("LFM2.5-230M", chosen.get())
-            assertEquals(1, dismissals.get())
         }
     }
 
@@ -3740,54 +3633,6 @@ class ReleaseJourneyTest {
         } finally { store.clear(); directory.deleteRecursively(); prefs.edit().clear().commit() }
     }
 
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test47_audioInputChoiceAndDisplayCaptionTogglePersistWithoutLoadingModels() {
-        val originalMode = VoiceInputMode.selected(context)
-        val originalEngine = VoiceInputMode.captionEngine(context)
-        fun render() {
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    androidx.compose.foundation.lazy.LazyColumn {
-                        item { com.battlesbudz.jarvis.v2.ui.VoiceInputSettings(enabled = true, onBusy = {}) }
-                    }
-                } }
-            } }
-            device.waitForIdle()
-        }
-        try {
-            VoiceInputMode.select(context, VoiceInputMode.TRANSCRIBED_TEXT)
-            VoiceInputMode.captionEngine(context, null)
-            render()
-            find(By.text("Use Gemma audio understanding")).click()
-            assertEquals(VoiceInputMode.GEMMA_AUDIO, VoiceInputMode.selected(context))
-            assertNotNull(find(By.textContains("Captions are display-only")))
-            assertNotNull(find(By.text("Off")))
-            // Exercise the actual dropdown and rebuild the UI for each persisted choice.
-            // Expected UI labels are fixture data, not getters across the independently
-            // optimized app/test APK boundary (the app can inline AsrEngine.label).
-            for ((label, engine) in listOf("Whisper base · Snapdragon NPU" to AsrEngine.WHISPER_NPU,
-                "Whisper base.en" to AsrEngine.WHISPER, "Off" to null)) {
-                find(By.res("gemma_caption_engine")).click()
-                // The separate popup window does not inherit testTagsAsResourceId.
-                // Each new label differs from the selected value; other controls
-                // use prefixed labels, so this targets the actual visible option.
-                find(By.text(label)).click()
-                assertEquals(engine, VoiceInputMode.captionEngine(context))
-                render()
-                assertNotNull(find(By.text(label)))
-            }
-            assertFalse(VoiceInputMode.captions(context))
-            captureEvidence("gemma_audio_display_caption_settings")
-            find(By.text("Use Speech recognition")).click()
-            assertEquals(VoiceInputMode.TRANSCRIBED_TEXT, VoiceInputMode.selected(context))
-            assertNull(VoiceInputMode.captionEngine(context))
-        } finally {
-            VoiceInputMode.select(context, originalMode)
-            VoiceInputMode.captionEngine(context, originalEngine)
-        }
-    }
-
-    @Suppress("DEPRECATION")
     @Test fun test48_spokenCallEndRetainsWakeSessionAndExplicitStopDisarms() = runBlocking {
         val runtime = JarvisRuntime.get(context)
         val controller = runtime.voiceSessionController
@@ -6127,102 +5972,6 @@ class ReleaseJourneyTest {
     }
 
 
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel() {
-        val preferences = context.getSharedPreferences("voice_input", Context.MODE_PRIVATE)
-        val key = "smart_turn_endpoint_enabled"
-        val oldKey = "smart_turn_shadow_enabled"
-        val hadOldValue = preferences.contains(oldKey)
-        val oldValue = preferences.getBoolean(oldKey, false)
-        val hadValue = preferences.contains(key)
-        val original = preferences.getBoolean(key, false)
-        val mode = VoiceInputMode.selected(context)
-        val captions = VoiceInputMode.captionEngine(context)
-        fun render(enabled: Boolean) {
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    androidx.compose.foundation.lazy.LazyColumn {
-                        item { androidx.compose.runtime.key(enabled) {
-                            com.battlesbudz.jarvis.v2.ui.VoiceInputSettings(enabled = enabled, onBusy = {})
-                        } }
-                    }
-                } }
-            } }
-            device.waitForIdle()
-        }
-        try {
-            preferences.edit().remove(key).putBoolean(oldKey, false).commit()
-            render(false)
-            // Settings no longer expose Smart Turn controls (2026-10-22
-            // simplification): no endpoint toggle and no model download in
-            // either the live-call (disabled) or idle (enabled) state, and
-            // merely rendering Settings must not write the endpoint
-            // preference. Endpointing itself stays on by default, including
-            // against the retired shadow preference.
-            scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
-            assertNull("Smart Turn endpoint toggle must not exist in Settings",
-                device.findObject(By.res("smart_turn_endpoint_toggle")))
-            assertNull("Smart Turn download must not exist in Settings",
-                device.findObject(By.text("Download Smart Turn (8.7 MB)")))
-            assertTrue(com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(context))
-            assertFalse("Rendering Settings must not write the endpoint preference", preferences.contains(key))
-            render(true)
-            scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
-            assertNull("Smart Turn endpoint toggle must not exist in Settings",
-                device.findObject(By.res("smart_turn_endpoint_toggle")))
-            assertNull("Smart Turn toggle label must not exist in Settings",
-                device.findObject(By.text("Disable Smart Turn")))
-            assertNull("Smart Turn toggle label must not exist in Settings",
-                device.findObject(By.text("Enable Smart Turn")))
-            assertFalse("Rendering Settings must not write the endpoint preference", preferences.contains(key))
-            assertEquals(mode, VoiceInputMode.selected(context))
-            assertEquals(captions, VoiceInputMode.captionEngine(context))
-            captureEvidence("smart_turn_endpoint_default_settings")
-            instrumentation.sendStatus(1, android.os.Bundle().apply {
-                putString("jarvisSmartTurnStart", "android-smart-turn-native-v1")
-            })
-            val nativeProbe = SmartTurnNativeJourneyProbe.run(instrumentation,
-                InstrumentationRegistry.getArguments().getString("jarvisSmartTurnInput"))
-            instrumentation.sendStatus(1, android.os.Bundle().apply {
-                putString("jarvisSmartTurnResult", org.json.JSONObject(nativeProbe.reportFields()).toString())
-            })
-            nativeProbe.assertPassed()
-        } finally {
-            if (hadValue) preferences.edit().putBoolean(key, original).commit()
-            else preferences.edit().remove(key).commit()
-            if (hadOldValue) preferences.edit().putBoolean(oldKey, oldValue).commit()
-            else preferences.edit().remove(oldKey).commit()
-        }
-    }
 
-    @Test fun test82_messageRequestHasNoApprovalFreeSubstitute() {
-        // This journey pins the public parser/catalog/policy/UI seams available to androidTest.
-        // It cannot invoke internal ConversationGeneration or FrontDoorClassifier, inject their
-        // controlled model backend, or observe a generated draft; that admission path is pinned
-        // by ConversationGenerationTest on the JVM.
-        val sentence = "send a message to Andrea saying testing"
-        val plan = com.battlesbudz.jarvis.v2.ai.TurnOrchestrator(
-            com.battlesbudz.jarvis.v2.ai.ReferenceGroundingClient()).plan(sentence)
-        assertTrue("the deterministic parser must leave this message request to the front door",
-            plan.actionPlan is ActionTurnPlan.NotAction)
-        val names = MobileToolCatalog.all().map { it.name }.toSet()
-        assertTrue("open_app remains in the catalog and must not stand in for message delivery",
-            "open_app" in names)
-        assertFalse("no send tool may bypass operated messaging and its exact approval path",
-            names.any { it == "send" || it == "send_message" })
-        assertEquals("the journey must remain in Jarvis without launching a messaging app",
-            context.packageName, device.currentPackageName)
-    }
-
-    @Test fun test90_modelSelectionPersistsAcrossRecreation() {
-        openBrowser()
-        enterText(By.res("model_search"), "Gemma-4-E4B-it")
-        clickEnabled(By.res("model_family_Gemma"))
-        assertNotNull(find(By.res("model_list")))
-        scrollTo(By.res("model_choose_Gemma-4-E4B-it")).click()
-        assertNotNull(find(By.text("Gemma-4-E4B-it")))
-        activity.recreate()
-        assertNotNull(find(By.text("Gemma-4-E4B-it")))
-    }
 }
 

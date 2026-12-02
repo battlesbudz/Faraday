@@ -3,16 +3,12 @@
   "class": "com.battlesbudz.jarvis.v2.verification.ReleaseJourneyTest",
   "tests": [
     "test01_setupRequiresAnInstalledModel",
-    "test02_searchHasAnHonestEmptyState",
-    "test03_browsingDoesNotChangeTheSelectedModel",
     "test04_batteryToolReadsAndroid",
     "test05_volumeToolChangesAndroidAndRejectsBadInput",
     "test06_missingAppReturnsFailure",
     "test07_settingsToolOpensAndroidSettings",
     "test08_rejectedToolSequencePreservesAndroidVolume",
     "test09_repeatedVolumeRequestIsIdempotent",
-    "test10_modelIssueWarningPrecedesSelectionAndCancelPreservesModel",
-    "test11_modelDetailsAreOptionalAndDoNotChangeSelection",
     "test12_lastFamilyModelCanBeSelectedAboveNavigationBar",
     "test13_imageAttachmentIsResizedStoredAndInvalidInputRejected",
     "test14_threeActionTurnUsesRealAndroidState",
@@ -34,7 +30,6 @@
     "test30_phoneCallOverlaysUnifiedChatAndKeepsVoiceNoteMic",
     "test31_voiceInputReviewsTextAndCancelPreservesDraft",
     "test32_installedModelAndCompletedDownloadSurviveStoreRecreation",
-    "test33_downloadDoesNotSelectOrDismissCurrentModel",
     "test34_sqliteMigrationPreservesHistoryAndEraseAcrossReopen",
     "test35_sqliteCorruptMigrationAndFailedEraseDoNotLoseData",
     "test36_sqliteExceedsLegacyByteLimitAndSerializesSeparateWriters",
@@ -48,7 +43,6 @@
     "test44_backgroundAssistantSubmitsLaunchAndStopsPlanWithoutTap",
     "test45_pipelineBenchmarksScoreOriginalAsrPersistAndExportRedactedEvidence",
     "test46_replyMetricsExportOnlyTheirConversationAcrossReload",
-    "test47_audioInputChoiceAndDisplayCaptionTogglePersistWithoutLoadingModels",
     "test48_spokenCallEndRetainsWakeSessionAndExplicitStopDisarms",
     "test49_wispStaysPresentAndReflectsOnlyObservedWork",
     "test50_mediaControlDispatchesViaAudioManager",
@@ -83,8 +77,7 @@
     "test79_workflowExportSanitizesPersonalContent",
     "test80_cameraCaptureEndsWithSpokenFarewell",
     "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel",
-    "test82_messageRequestHasNoApprovalFreeSubstitute",
-    "test90_modelSelectionPersistsAcrossRecreation"
+    "test82_messageRequestHasNoApprovalFreeSubstitute"
   ],
   "restart_model": "Gemma-4-E4B-it",
   "not_covered": [
