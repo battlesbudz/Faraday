@@ -511,14 +511,34 @@ internal class ConversationGeneration(
         val invocation = draft.answer.invocation
         if (!invocation.directVoiceAudio || draft.generated.toolCalls.isEmpty()) return null
         val steps = draft.generated.toolCalls.mapNotNull { call ->
-            val request = NativeActionDecoder.decodeStrict(call) ?: return@mapNotNull null
-            if (!AudioToolGuard.allows(request)) return@mapNotNull null
-            if (!nativeToolIntentAllows(invocation, request)) {
-                diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
-                    "reason=does_not_match_current_intent")
+            val request = NativeActionDecoder.decodeStrict(call) ?: run {
+                recordToolRejection(draft, call.name, call.arguments,
+                    "the tool call could not be read")
                 return@mapNotNull null
             }
-            ActionTurnPlan.Step(request, "[audio input]")
+            if (!AudioToolGuard.allows(request)) {
+                recordToolRejection(draft, call.name, call.arguments,
+                    "the voice action policy did not admit this call")
+                return@mapNotNull null
+            }
+            val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() }
+            if (recognized != null && request.name != "run_in_sandbox") {
+                when (val decision = FinalVoiceToolGuard.evaluate(recognized, request.name, request.arguments)) {
+                    is FinalVoiceToolGuard.Decision.Rejected -> {
+                        val target = request.arguments["app"].orEmpty()
+                        diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
+                            "reason=does_not_match_current_intent basis=${decision.basis} target=$target transcript=$recognized")
+                        recordToolRejection(draft, call.name, call.arguments, decision.basis)
+                        return@mapNotNull null
+                    }
+                    is FinalVoiceToolGuard.Decision.Allowed -> {
+                        val sanitized = if (decision.dropPackageArgument) request.copy(arguments = request.arguments - "package") else request
+                        ActionTurnPlan.Step(sanitized, "[audio input]")
+                    }
+                }
+            } else {
+                ActionTurnPlan.Step(request, "[audio input]")
+            }
         }.take(3)
         if (steps.isEmpty()) return null
         diagnostics.summary("Audio-native tool plan steps=${steps.map { it.request.name }}")
@@ -574,6 +594,12 @@ internal class ConversationGeneration(
         if (request.name == "run_in_sandbox") return true
         val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() } ?: return true
         return FinalVoiceToolGuard.allows(recognized, request.name, request.arguments)
+    }
+
+    private fun recordToolRejection(draft: ConversationDraft, name: String, arguments: String, basis: String) {
+        val rejection = ToolCallRejection(name, arguments.take(180), basis)
+        draft.toolRejections = draft.toolRejections + rejection
+        draft.answer.telemetry.rejectedTool(name, basis)
     }
 
     /**
@@ -749,7 +775,8 @@ internal class ConversationGeneration(
         modelSession.reset()
         answer.engine.setToolsEnabled(false)
         diagnostics.summary("Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=false")
-        val prompt = fullPrompt + "\nThe previous output contained an invalid tool call. Answer the user's current message directly as normal text. Do not call a tool."
+        val rejectionRecord = toolRejectionPromptBlock(draft.toolRejections)
+        val prompt = fullPrompt + "\nThe previous output contained an invalid tool call. Answer the user's current message directly as normal text. Do not call a tool." + rejectionRecord
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         draft.generated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
         answer.telemetry.record("invalid tool retry", draft.generated, fullPrompt.length)
@@ -843,16 +870,17 @@ internal class ConversationGeneration(
         executedActions: ExecutedActions,
     ) {
         draft.answer.turnOwnership?.checkCurrent()
-        if (draft.actionResultMessage != null || executedActions.receipts.isNotEmpty()) return
+        val hasRejections = draft.toolRejections.isNotEmpty()
+        if (!hasRejections && (draft.actionResultMessage != null || executedActions.receipts.isNotEmpty())) return
         val routed = draft.answer.routed
         val actionIntended = routed.frontDoor?.actIntended == true ||
             routed.actionPlan is ActionTurnPlan.Ready || draft.answer.invocation.directVoiceAudio
-        if (!actionIntended || !ActionCompletionClaim.isClaim(AssistantText.forDisplay(draft.generated.text))) return
+        if ((!hasRejections && !actionIntended) || !ActionCompletionClaim.isClaim(AssistantText.forDisplay(draft.generated.text))) return
         val answer = draft.answer
         modelSession.reset()
         answer.engine.setToolsEnabled(false)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
-        val prompt = fullPrompt + ActionCompletionClaim.CORRECTION
+        val prompt = fullPrompt + ActionCompletionClaim.CORRECTION + toolRejectionPromptBlock(draft.toolRejections)
         val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
         answer.telemetry.record("action completion claim retry", regenerated, fullPrompt.length)
         draft.generated = if (ActionCompletionClaim.isClaim(AssistantText.forDisplay(regenerated.text))) {
@@ -862,6 +890,15 @@ internal class ConversationGeneration(
             diagnostics.summary("Action completion claim guard outcome=regenerated stage=generation")
             regenerated
         }
+    }
+
+    private fun toolRejectionPromptBlock(rejections: List<ToolCallRejection>): String {
+        if (rejections.isEmpty()) return ""
+        val records = rejections.joinToString("\n") { rejection ->
+            "- ${rejection.name} (${rejection.argumentsSummary}): ${rejection.basis}"
+        }
+        return "\nRejected tool call record (these actions were not executed):\n$records\n" +
+            "Answer in line with this record: state what happened factually and do not claim a rejected action happened."
     }
 
     /**

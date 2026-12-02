@@ -70,5 +70,8 @@ internal class ConversationInferenceTelemetry(
     fun terminal(result: GenerationResult) {
         callbacks.onLiveInference(null, null, result.decodeTokensPerSecond ?: lastLiveRate, true)
     }
+    fun rejectedTool(name: String, basis: String) {
+        callbacks.onActionResult(name, "Not executed: $basis", false)
+    }
     fun finishProgress() { lastLiveRate?.let { callbacks.onLiveInference(null, null, it, true) } }
 }

@@ -7462,3 +7462,16 @@ the build, open a conversation and load the model with a chat,
 then go to the model browser and switch E2B to E4B — the exact
 case that failed on build 1823 — and confirm it switches; then
 run a short voice call and one code-mode round on the new model.
+
+## Launch outcomes and spoken-tool rejection records
+
+Assistant-routed app launches now use the existing launch verifier after an
+unknown handoff result; verified openings become SUCCEEDED, unconfirmed
+openings retain the assistant receipt, and failed handoffs skip verification.
+Direct-audio tool drops retain a factual rejection record for retries, claim
+correction and voice action history. A spoken app name can discard model-only
+package metadata before execution. Memory packets state that records describe
+the user only and do not answer questions about Jarvis. Unit coverage lives in
+`AssistantLaunchVerificationTest`, `ToolIntentHardBlockTest`,
+`FinalVoiceToolGuardTest`, `ConversationGenerationTest`, and memory packet tests.
+Physical device, real-model and acoustic coverage is not established here.

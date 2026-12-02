@@ -52,6 +52,9 @@ internal class ConversationDraft(
     var actionResultMessage: String? = null,
     var runawayLoopStopped: Boolean = false
 ) {
+    var toolRejections: List<ToolCallRejection> = emptyList()
     var rawControlOutput = false
     var cleanedResponse = ""
 }
+
+internal data class ToolCallRejection(val name: String, val argumentsSummary: String, val basis: String)

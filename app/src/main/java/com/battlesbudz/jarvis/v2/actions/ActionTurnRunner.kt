@@ -96,9 +96,17 @@ class ActionTurnRunner(
         val reported = mutableListOf<ActionRequest>()
         var next = 0
         for (request in requests) {
-            val expected = remaining.getOrNull(next)?.request
-            if (expected != null && same(request, expected)) {
-                accepted += request; reported += request; next++ // explicit repeated user steps take precedence
+            val expectedStep = remaining.getOrNull(next)
+            val expected = expectedStep?.request
+            val audioAppPackageMetadata = expectedStep?.sourceClause == "[audio input]" &&
+                audioOpenAppPackageMetadataMatch(request, expected)
+            if (expected != null && (same(request, expected) || audioAppPackageMetadata)) {
+                // The direct-audio open_app plan may deliberately remove a
+                // model-invented package after the spoken app name matched.
+                // Dispatch the sanitized plan request, never the raw call's
+                // package metadata, while retaining the call for reporting.
+                accepted += if (audioAppPackageMetadata) expected else request
+                reported += request; next++ // explicit repeated user steps take precedence
             } else if ((completed.map { it.request } + accepted).any { same(request, it) }) {
                 // Replay is acknowledged with its existing receipt but never dispatched again.
                 reported += request
@@ -133,6 +141,11 @@ class ActionTurnRunner(
             left.arguments["text"] == right.arguments["text"]
         else -> false
     }
+
+    private fun audioOpenAppPackageMetadataMatch(left: ActionRequest, right: ActionRequest?): Boolean =
+        right != null && left.name == "open_app" && right.name == "open_app" &&
+            left.arguments.keys == setOf("app", "package") && right.arguments.keys == setOf("app") &&
+            left.arguments["app"]?.trim()?.equals(right.arguments["app"]?.trim(), ignoreCase = true) == true
 }
 
 /** Complete explicit phone plans already have exact authority; no model acknowledgements are needed. */
