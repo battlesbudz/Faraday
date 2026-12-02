@@ -183,8 +183,10 @@ class NativeCaptionCaptureTest {
             fixture.emit(1600, speech = false)
             assertTrue(fixture.capture.awaitTurnCompletion())
             assertEquals("pending_endpoint", fixture.capture.captionFinalizationReason)
+            assertEquals("finalized", fixture.capture.finalAsrStatus)
+            assertEquals("Verified final request", fixture.capture.finalTranscript)
             assertEquals(0, decoder.retireAttempts)
-            assertEquals(2, decoder.finishes) // First proposal and guarded endpoint both finalize.
+            assertEquals(1, decoder.finishes) // The sealed segmented final remains the record through drain.
         } finally { fixture.capture.stop() }
     }
 
@@ -195,7 +197,10 @@ class NativeCaptionCaptureTest {
             fixture = Fixture(this, factory = {
                 CaptionDecoder().also { decoder ->
                     decoders += decoder
-                    decoder.onFinish = { fixture.bufferedMs = 100 }
+                    // Only the proposal's decode creates the simulated drain.
+                    // A continuation segment's final decode must not invent a
+                    // second hardware backlog after the test has drained it.
+                    if (decoders.size == 1) decoder.onFinish = { fixture.bufferedMs = 100 }
                 }
             })
             try {
@@ -211,12 +216,13 @@ class NativeCaptionCaptureTest {
                 }
                 fixture.emit(if (quietTail) 3300 else 3000, speech = false)
                 assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
-                assertEquals("The invalidated caption proposal must not manufacture a segment", 1, decoders.size)
+                assertEquals("Resumed speech continues through a fresh sealed-segment boundary", 2, decoders.size)
                 assertEquals(null, fixture.capture.recognitionIssue)
                 assertEquals(if (quietTail) "quiet_asr_evidence" else "clean_native_idle_finalized", fixture.capture.captionFinalizationReason)
-                assertEquals(2, decoders.single().finishes)
+                assertEquals(1, decoders.first().finishes)
+                assertEquals(1, decoders.last().finishes)
                 val pcm = fixture.capture.stop().drop(44).toByteArray()
-                assertArrayEquals(pcm, decoders.single().received.toByteArray())
+                assertArrayEquals(pcm, decoders.flatMap { it.received.toByteArray().asIterable() }.toByteArray())
             } finally { fixture.capture.stop() }
         }
     }
@@ -231,7 +237,7 @@ class NativeCaptionCaptureTest {
             assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
             assertEquals("finalized", fixture.capture.finalAsrStatus)
             assertEquals("Verified final request", fixture.capture.finalTranscript)
-            assertEquals(2, decoder.finishes)
+            assertEquals(1, decoder.finishes)
         } finally { fixture.capture.stop() }
     }
 
@@ -246,7 +252,7 @@ class NativeCaptionCaptureTest {
             assertEquals("finalized", fixture.capture.finalAsrStatus)
             assertEquals("endpoint_explicit_stop", fixture.capture.captionFinalizationReason)
             assertEquals("Verified final request", fixture.capture.finalTranscript)
-            assertEquals(2, decoder.finishes)
+            assertEquals(1, decoder.finishes)
             assertArrayEquals(fixture.capture.stop().drop(44).toByteArray(), decoder.received.toByteArray())
             assertFalse(decoder.partialPermissions.last())
         } finally { fixture.capture.stop() }
@@ -265,7 +271,7 @@ class NativeCaptionCaptureTest {
             assertEquals("gemma_audio_request_exceeds_limit", fixture.capture.recognitionIssue)
             assertEquals("endpoint_audio_input_limit", fixture.capture.captionFinalizationReason)
             assertEquals("finalized", fixture.capture.finalAsrStatus)
-            assertEquals(2, decoder.finishes)
+            assertEquals(1, decoder.finishes)
             assertEquals(700 * 32, decoder.received.size())
             assertArrayEquals(fixture.capture.stop().drop(44).toByteArray(), decoder.received.toByteArray())
             assertFalse(decoder.partialPermissions.last())

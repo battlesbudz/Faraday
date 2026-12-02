@@ -285,7 +285,12 @@ class SmartTurnAudioEndpointTest {
     @Test fun completeNativeAudioFinalDecodesWithoutLettingCaptionTextVetoAndClosesSameOwner() = runBlocking<Unit> {
         val r = Rig(this, captions = true)
         try {
-            r.startPause(); r.result(.9f, 765); r.completeWav()
+            r.startPause(); r.result(.9f, 765)
+            // Smart Turn wakes the endpoint owner; native caption endpoint
+            // authority still consumes a classified PCM boundary before it
+            // can finalize the request.
+            r.emit(.01f)
+            r.completeWav()
             assertEquals(1, r.finalCalls); assertTrue(r.captionClosed)
             assertEquals("finalized", r.capture.finalAsrStatus)
             assertEquals("what is the", r.capture.finalTranscript)

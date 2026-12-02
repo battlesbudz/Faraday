@@ -577,17 +577,18 @@ class AudioTurnCapture(
                             val finishAt = nowMs()
                             // Smart Turn COMPLETE remains the stop authority. Every available
                             // transcriber still produces the transcript of record here.
-                            val smartCaptionComplete = captionOnly && unsegmented && smartComplete && smartRouteAllowed &&
+                            val smartCaptionComplete = captionOnly && unsegmented && smartComplete &&
                                 reason == "trailing_silence"
                             captionFinalizationReason = when {
+                                reason != "trailing_silence" -> "endpoint_$reason"
                                 smartCaptionComplete -> "smart_turn_complete_native_audio_finalized"
                                 captionOnly && pendingEndpoint -> "pending_endpoint"
                                 !captionOnly -> "authoritative_asr"
-                                reason != "trailing_silence" -> "endpoint_$reason"
                                 !audioIsComplete -> "incomplete_audio"
                                 quietEvidenceUsed -> "quiet_asr_evidence"
                                 followupEvidence.strongMs < 240 -> "short_strong_audio"
                                 needsFinalTranscript(firstSpeechCaptureAtMs) -> "route_or_playback_guard"
+                                captionOnly && !unsegmented -> "worker_busy_or_unsupported"
                                 captionOnly -> "clean_native_idle_finalized"
                                 else -> "worker_busy_or_unsupported"
                             }
