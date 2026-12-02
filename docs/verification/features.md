@@ -7475,5 +7475,8 @@ batches 1–3. The migrated suite is in `ReleaseJourneyActionShadowTest`,
 `ReleaseJourneyProviderLogicTest`. Twenty-two journeys remain instrumented for
 real audio, LiteRT, GPU, telephony, accessibility, virtual-display,
 process-death, upgrade and layout contracts, plus the test01 setup anchor and
-test45 benchmark host. Lint runs on every build in evidence mode; the timing
-report is non-gating, and nightly monkey fuzz remains scheduled.
+test45 benchmark host. Lint runs on every build (evidence run triaged in
+docs/lint-burndown.md; abortOnError on with a shrink-only baseline); the
+memory and memory-store journey-scope areas were removed once their journeys
+moved (their paths now fail safe to the full gate). The timing report is
+non-gating, and nightly monkey fuzz remains scheduled.

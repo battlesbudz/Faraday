@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w480dp-h900dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ReleaseJourneyApprovalUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context get() = ApplicationProvider.getApplicationContext<Context>()

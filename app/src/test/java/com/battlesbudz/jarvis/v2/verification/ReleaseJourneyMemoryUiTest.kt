@@ -33,7 +33,11 @@ import com.battlesbudz.jarvis.v2.ui.ChatHeaderBand
 import com.battlesbudz.jarvis.v2.ui.MemoryScreen
 import com.battlesbudz.jarvis.v2.ai.LocalModelSpec
 import com.battlesbudz.jarvis.v2.voice.VoiceSessionState
+import com.battlesbudz.jarvis.v2.voice.VoiceCallRecord
+import com.battlesbudz.jarvis.v2.voice.TranscriptEntry
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -47,12 +51,17 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w480dp-h900dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ReleaseJourneyMemoryUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private fun mount(content: @androidx.compose.runtime.Composable () -> Unit) = compose.setContent { MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) { content() } } }
     private fun tag(name: String) = compose.onNodeWithTag(name, useUnmergedTree = true)
-    private fun txt(value: String, substring: Boolean = false) = compose.onNodeWithText(value, substring = substring, useUnmergedTree = true)
+    private fun txt(value: String, substring: Boolean = false) = if (substring) {
+        compose.onNodeWithText(value, substring = true, useUnmergedTree = true)
+    } else {
+        compose.onNodeWithText(value, useUnmergedTree = true)
+    }
     private fun clickTag(name: String) { tag(name).performScrollTo().performClick() }
     private fun clickText(value: String) { txt(value).performScrollTo().performClick() }
     private fun input(name: String, value: String) { tag(name).performScrollTo().performTextInput(value) }
@@ -158,8 +167,8 @@ class ReleaseJourneyMemoryUiTest {
         tag("reply_metrics_one").assertTextContains("TTFT 0.12s")
         tag("reply_metrics_two").assertTextContains("TTFT 0.36s")
         val reloaded = ConversationHistory(prefs)
-        assertEquals(12.5, reloaded.current.value.messages.first { it.id == "one" }.metrics?.estimatedTokensPerSecond, 0.0)
-        assertEquals(5.0, reloaded.current.value.messages.first { it.id == "two" }.metrics?.estimatedTokensPerSecond, 0.0)
+        assertEquals(12.5, checkNotNull(reloaded.current.value.messages.first { it.id == "one" }.metrics?.estimatedTokensPerSecond), 0.0)
+        assertEquals(5.0, checkNotNull(reloaded.current.value.messages.first { it.id == "two" }.metrics?.estimatedTokensPerSecond), 0.0)
     }
     @Test fun test46_replyMetricsExportOnlyTheirConversationAcrossReload() {
         val directory = File(context.cacheDir, "release-conversation-benchmarks").apply { deleteRecursively(); mkdirs() }
@@ -179,7 +188,7 @@ class ReleaseJourneyMemoryUiTest {
             for (conversation in listOf(thread, "other-conversation")) store.append(PipelineBenchmarkTurn(
                 turnId = "attempt-$conversation", channel = "text", capturedAtEpochMs = System.currentTimeMillis(), provenance = provenance,
                 outcome = PipelineBenchmarkOutcome.COMPLETE, clock = "controlled_fixture", stageOffsetsMs = mapOf("turn_started" to 0, "turn_finished" to 200), conversationId = conversation))
-            store.flush(); val restored = AndroidPipelineBenchmarkStore(fixtureContext)
+            runBlocking { store.flush() }; val restored = AndroidPipelineBenchmarkStore(fixtureContext)
             assertEquals(1, restored.report(conversationId = thread).turns.size)
             compose.setContent {
                 MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
@@ -209,6 +218,6 @@ class ReleaseJourneyMemoryUiTest {
             assertEquals(thread, report.getJSONArray("turns").getJSONObject(0).getString("conversationId"))
             assertFalse(clipboard.contains("other-conversation")); assertFalse(clipboard.contains("Measured reply"))
             tag("pipeline_benchmark_close").performClick(); tag("chat_composer").assertExists()
-        } finally { store.clear(); directory.deleteRecursively(); prefs.edit().clear().commit() }
+        } finally { runBlocking { store.clear() }; directory.deleteRecursively(); prefs.edit().clear().commit() }
     }
 }

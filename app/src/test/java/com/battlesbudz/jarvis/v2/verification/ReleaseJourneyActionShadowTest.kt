@@ -25,6 +25,50 @@ import kotlin.math.roundToInt
 class ReleaseJourneyActionShadowTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
+    private class FakeScreenBridge(
+        var observation: ScreenObservation? = null,
+        var available: Boolean = true
+    ) : ScreenBridge {
+        val tapped = mutableListOf<ScreenNode>()
+        val scrolled = mutableListOf<Pair<ScreenNode, ScreenScrollDirection>>()
+        val typed = mutableListOf<Pair<ScreenNode, String>>()
+        var overlayShown = false
+
+        override fun isAvailable(): Boolean = available
+        override fun observe(): ScreenObservation? = observation
+        override fun currentWindowIdentity(): String? = observation?.windowIdentity
+        override fun currentContentFingerprint(): String? =
+            observation?.let { contentFingerprintOf(it.nodes) }
+        override fun tap(node: ScreenNode): Boolean {
+            tapped += node
+            return true
+        }
+        override fun scroll(node: ScreenNode, direction: ScreenScrollDirection): Boolean {
+            scrolled += node to direction
+            return true
+        }
+        override fun type(node: ScreenNode, text: String): Boolean {
+            typed += node to text
+            return true
+        }
+        override fun showStopOverlay(taskLabel: String): Boolean {
+            overlayShown = true
+            return true
+        }
+        override fun hideStopOverlay() {
+            overlayShown = false
+        }
+    }
+
+    private fun screenFixtureNodes() = listOf(
+        ScreenNode("n0", "Search", "button", "10,20-100,80", clickable = true,
+            viewId = "com.example.app:id/search", windowIdentity = "com.example.app#1"),
+        ScreenNode("n1", "Name", "field", "10,100-400,160", editable = true,
+            viewId = "com.example.app:id/name", windowIdentity = "com.example.app#1"),
+        ScreenNode("n2", "Results", "list", "0,200-1080,1800", scrollable = true,
+            viewId = "com.example.app:id/results", windowIdentity = "com.example.app#1")
+    )
+
     @Test fun test04_batteryToolReadsAndroid() {
         val percent = context.getSystemService(BatteryManager::class.java)
             .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)

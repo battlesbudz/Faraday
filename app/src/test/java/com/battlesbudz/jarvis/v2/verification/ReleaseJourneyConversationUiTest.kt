@@ -21,17 +21,18 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.fetchSemanticsNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.battlesbudz.jarvis.v2.ai.*
 import com.battlesbudz.jarvis.v2.actions.*
 import com.battlesbudz.jarvis.v2.chat.ConversationHistory
-import com.battlesbudz.jarvis.v2.chat.ChatDictation
 import com.battlesbudz.jarvis.v2.chat.ChatAttachment
 import com.battlesbudz.jarvis.v2.memory.MemoryOs
 import com.battlesbudz.jarvis.v2.ui.*
 import com.battlesbudz.jarvis.v2.voice.*
+import com.battlesbudz.jarvis.v2.voice.ChatDictation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
@@ -49,6 +50,7 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w480dp-h900dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ReleaseJourneyConversationUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
@@ -73,7 +75,11 @@ class ReleaseJourneyConversationUiTest {
                     selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false), onSelectConversation = { null },
                     onEndVoice = { done -> ends.incrementAndGet(); done("Voice Call ended.") }, onOpenVoiceCalls = {}, resumedVoice = false,
                     forceChatDestination = forceChat.value, onForceChatConsumed = { forceChatConsumed.incrementAndGet(); forceChat.value = false; forceChatAck.countDown() },
-                    voiceContent = { visible, _, _, _ -> if (visible) VoiceCallOverlay.Bubble("Listening", VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" }, .2f, true, false, false, false, {}, {}, {}, { ends.incrementAndGet() }, "", "") })
+                    voiceContent = { visible, _, _, _ -> if (visible) VoiceCallOverlay.Bubble(
+                        phase = "Listening", status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
+                        level = .2f, active = true, microphonePaused = false, canStart = false,
+                        stopReplyAvailable = false, onStart = {}, onStopReply = {}, onToggleMicrophone = {},
+                        onEndCall = { ends.incrementAndGet() }, transcriptSpeaker = "", transcript = "") })
             }
             VoiceSessionUi.status.value = "Voice Call is listening — controlled fixture with a deliberately long status that must not hide End call on a narrow screen."
             VoiceSessionUi.armed.value = true
@@ -81,7 +87,8 @@ class ReleaseJourneyConversationUiTest {
             assertEquals("Back must not end the active call", 0, ends.get())
             tag("voice_call_overlay").assertExists(); tag("voice_call_status").assertExists()
             val endBounds = tag("voice_call_end").getUnclippedBoundsInRoot()
-            assertTrue("End call must remain visible beside a long status", endBounds.width > 0f && endBounds.right <= compose.activity.window.decorView.width.toFloat())
+            val rootBounds = compose.onRoot().getUnclippedBoundsInRoot()
+            assertTrue("End call must remain visible beside a long status", endBounds.right > endBounds.left && endBounds.right <= rootBounds.right)
             tag("voice_tab").assertDoesNotExist(); tag("chat_tab").assertDoesNotExist()
             click("voice_call_open"); tag("voice_call_overlay").assertExists(); back()
             assertEquals("Back leaves the call bubble open without ending the call", 0, ends.get()); tag("voice_call_overlay").assertExists()
@@ -141,7 +148,8 @@ class ReleaseJourneyConversationUiTest {
             mount { androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) { androidx.compose.material3.Text("Underlying call surface"); MemoryScreen(memoryOs = MemoryOs(memoryFile), onBack = { memoryBacks.incrementAndGet() }, callActive = true, callStatus = "A deliberately long controlled call status that must keep the End call action visible on a narrow screen.", onEndCall = { done -> ends.incrementAndGet(); done("Voice Call ended.") }) } }
             text("Memory").assertExists(); tag("memory_back").performClick()
             val memoryEnd = tag("voice_call_end").getUnclippedBoundsInRoot()
-            assertTrue("Memory must keep End call visible beside a long status", memoryEnd.width > 0f && memoryEnd.right <= compose.activity.window.decorView.width.toFloat())
+            val memoryRootBounds = compose.onRoot().getUnclippedBoundsInRoot()
+            assertTrue("Memory must keep End call visible beside a long status", memoryEnd.right > memoryEnd.left && memoryEnd.right <= memoryRootBounds.right)
             back(); assertEquals("Memory overlay must consume system Back before its underlying call surface", 1, memoryBacks.get())
         } finally { VoiceSessionUi.armed.value = false; VoiceSessionUi.status.value = ""; memoryFile.delete() }
     }
@@ -159,7 +167,14 @@ class ReleaseJourneyConversationUiTest {
                     ConversationScreen(history, busy, MutableStateFlow(VoiceSessionState.ACTIVELY_LISTENING), onSend = { _, _ -> null },
                         selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false), onSelectConversation = { null },
                         onEndVoice = { done -> ends.incrementAndGet(); done("") }, onOpenVoiceCalls = {}, resumedVoice = false,
-                        voiceContent = { visible, _, _, _ -> if (visible) VoiceCallOverlay.Bubble("Listening", VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" }, "You", liveCaption, VoiceSessionUi.level.value, callArmed, VoiceSessionUi.paused.value, !callArmed, false, {}, {}, {}, { ends.incrementAndGet() }) })
+                        voiceContent = { visible, _, _, _ -> if (visible) VoiceCallOverlay.Bubble(
+                            phase = "Listening", status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
+                            level = VoiceSessionUi.level.value, active = callArmed,
+                            microphonePaused = VoiceSessionUi.paused.value, canStart = !callArmed,
+                            stopReplyAvailable = false, onStart = {}, onStopReply = {},
+                            onToggleMicrophone = {}, onEndCall = { ends.incrementAndGet() },
+                            videoEnabled = false, onToggleVideo = {},
+                            transcriptSpeaker = "You", transcript = liveCaption) })
                 } }
             }
             type("chat_composer", "Keep my draft"); tag("chat_voice_input").assertExists()
@@ -170,12 +185,16 @@ class ReleaseJourneyConversationUiTest {
             tag("voice_call_live_transcript").assertTextContains(liveCaption); tag("voice_call_status").assertExists(); tag("voice_call_orb").assertDoesNotExist()
             tag("voice_call_end").assertExists(); tag("voice_call_pause").assertExists(); tag("voice_call_minimize").assertDoesNotExist()
             val overlay = tag("voice_call_overlay").getUnclippedBoundsInRoot(); val transcript = tag("conversation_transcript").getUnclippedBoundsInRoot()
-            assertTrue("Call controls must be visible in the chat window", overlay.width > 0f && overlay.height > 0f)
-            assertTrue("The call controls must leave most chat width clear", overlay.width < transcript.width / 2)
-            assertFalse("Live text must remain outside the floating controls", overlay.overlaps(tag("voice_call_live_transcript").getUnclippedBoundsInRoot()))
-            assertTrue("The conversation viewport remains on screen under the bubble", transcript.width > 0f && transcript.height > 0f)
-            assertTrue("The live chat transcript remains visible with the bubble", text("Transcript is updating while I speak").getUnclippedBoundsInRoot().width > 0f)
-            assertTrue("The existing draft survives opening the bubble", tag("chat_composer").fetchSemanticsNode().config.toString().contains("Keep my draft"))
+            val overlayWidth = overlay.right - overlay.left; val overlayHeight = overlay.bottom - overlay.top
+            val transcriptWidth = transcript.right - transcript.left; val transcriptHeight = transcript.bottom - transcript.top
+            assertTrue("Call controls must be visible in the chat window", overlayWidth > 0.dp && overlayHeight > 0.dp)
+            assertTrue("The call controls must leave most chat width clear", overlayWidth < transcriptWidth / 2)
+            val liveBounds = tag("voice_call_live_transcript").getUnclippedBoundsInRoot()
+            assertFalse("Live text must remain outside the floating controls", overlay.left < liveBounds.right && overlay.right > liveBounds.left && overlay.top < liveBounds.bottom && overlay.bottom > liveBounds.top)
+            assertTrue("The conversation viewport remains on screen under the bubble", transcriptWidth > 0.dp && transcriptHeight > 0.dp)
+            val liveTextBounds = text("Transcript is updating while I speak").getUnclippedBoundsInRoot()
+            assertTrue("The live chat transcript remains visible with the bubble", liveTextBounds.right > liveTextBounds.left)
+            tag("chat_composer").assertTextContains("Keep my draft", substring = true)
             assertEquals("Keeping the bubble open must not end the call", 0, ends.get()); click("voice_call_open"); tag("voice_call_overlay").assertExists(); assertEquals(0, ends.get())
         } finally { VoiceSessionUi.armed.value = false; VoiceSessionUi.status.value = ""; VoiceSessionUi.phase.value = VoicePhase.IDLE; VoiceSessionUi.liveTranscript.value = "" }
     }
