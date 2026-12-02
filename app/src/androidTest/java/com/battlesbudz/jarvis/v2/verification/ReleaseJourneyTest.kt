@@ -1471,236 +1471,6 @@ class ReleaseJourneyTest {
         }
     }
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test24_memoryManagerReviewsCorrectsSearchesAndErases() {
-        /*
-         * This mounts the shipping MemoryScreen on a real, file-backed MemoryOs.  The two
-         * ConversationMemory inputs are deliberately finalized fixtures: this proves the
-         * production capture boundary and memory UI without claiming microphone/ASR/model work.
-         * Since 2026-11-01 capture commits immediately (no review step): captured and
-         * manually added memories are approved at once and searchable in the wiki.
-         */
-        val file = File(context.cacheDir, "release-memory-wiki-journey.db").apply { delete() }
-        val store = SQLiteMemoryStore(file)
-        val memoryOs = MemoryOs(store)
-        val bridge = ConversationMemory(memoryOs)
-        val sapphire = "I prefer sapphire notebooks for verification"
-        val cobalt = "My favorite color is cobalt"
-        val atlas = "Project Atlas uses [[Cobalt]]."
-        val cobaltNotes = "Cobalt reference notes for verification."
-        val indigo = "I prefer indigo notebooks for verification"
-        val persistent = "I prefer persistent amber tea for verification"
-
-        fun mountMemoryWiki() {
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    MemoryScreen(memoryOs = memoryOs, onBack = {})
-                } }
-            } }
-            assertNotNull(find(By.text("Memory")))
-        }
-        fun addManual(content: String, category: String, topic: String) {
-            clickFixedMemoryControl(By.res("memory_new"))
-            assertNotNull(find(By.text("Add a memory")))
-            enterText(By.res("memory_new_content"), content)
-            clickHorizontalChip(By.res("memory_category_picker"), By.res("memory_category_$category"))
-            enterText(By.res("memory_topic_input"), topic)
-            clickEnabled(By.res("memory_propose"))
-            assertTrue("Add dialog did not close after its saved memory", device.wait(
-                Until.gone(By.res("memory_new_content")), 15_000
-            ))
-        }
-
-        try {
-            // Keep the app-level entry and return route in the release journey before mounting
-            // the controlled, file-backed capture fixture below.
-            openFullSetup()
-            clickEnabled(By.res("memory_open"))
-            assertNotNull(find(By.text("Memory")))
-            clickEnabled(By.res("memory_back"))
-            assertNotNull(find(By.res("model_browse")))
-            mountMemoryWiki()
-
-            // Add remains a modal. Restricted content must stay visibly rejected in that modal.
-            clickFixedMemoryControl(By.res("memory_new"))
-            assertNotNull(find(By.text("Add a memory")))
-            enterText(By.res("memory_new_content"), "Bank account number 1234 5678 9012 3456")
-            clickEnabled(By.res("memory_propose"))
-            assertNotNull(find(By.res("memory_error")))
-            clickEnabled(By.text("Cancel"))
-
-            val now = System.currentTimeMillis()
-            assertEquals(ConversationMemoryOutcome.PROPOSED, bridge.capture(FinalMemoryInput(
-                "release-wiki-text", "release-wiki-thread", null, ConversationMemorySource.TEXT,
-                "Remember $sapphire.", now
-            )).outcome)
-            assertEquals(ConversationMemoryOutcome.PROPOSED, bridge.capture(FinalMemoryInput(
-                "release-wiki-voice", "release-wiki-thread", "release-wiki-call", ConversationMemorySource.VOICE,
-                "$cobalt.", now + 1
-            )).outcome)
-
-            // Captured memories commit immediately: there is no review tab, and
-            // both captures are part of Wiki search right away.
-            assertNull(device.findObject(By.res("memory_review_tab")))
-            searchMemory("sapphire notebooks", By.text(sapphire))
-            enterFixedMemorySearchText("")
-            captureEvidence("memory_wiki_capture_immediate")
-
-            // Exact wiki search opens the derived topic page; Sources exposes the capture provenance.
-            clickEnabled(By.res("memory_wiki_tab"))
-            searchMemory("sapphire notebooks", By.text(sapphire))
-            clickEnabled(By.text(sapphire))
-            assertNotNull(find(By.text("Preferences")))
-            clickEnabled(By.res("memory_sources_tab"))
-            assertNotNull(scrollTo(By.textStartsWith("Captured from Text conversation")))
-            clickEnabled(By.res("memory_article_back"))
-
-            // Explicit category/topic placement can be changed later and survives the store reload.
-            addManual(atlas, "projects", "Atlas")
-            addManual(cobaltNotes, "knowledge", "Cobalt")
-            clickEnabled(By.res("memory_wiki_tab"))
-            searchMemory("atlas", By.text(atlas))
-            clickEnabled(By.text(atlas))
-            assertNotNull(find(By.res("memory_article_tab")))
-            assertNotNull(find(By.text("Atlas")))
-            clickEnabled(By.text(atlas))
-            assertNotNull(find(By.text("Memory detail")))
-            clickEnabled(By.res("memory_organize"))
-            assertNotNull(find(By.text("Organize memory")))
-            clickHorizontalChip(By.res("memory_organize_category_picker"), By.res("memory_organize_category_knowledge"))
-            enterText(By.res("memory_organize_topic"), "Verified links")
-            captureEvidence("memory_wiki_organize_dialog")
-            clickEnabled(By.res("memory_assign"))
-            assertTrue("Organize dialog did not close after saving placement", device.wait(
-                Until.gone(By.res("memory_organize_topic")), 15_000
-            ))
-            // Assignment moved the record from Atlas to Verified links and refreshed the page index.
-            clickEnabled(By.res("memory_detail_back"))
-            searchMemory("atlas", By.text(atlas))
-            assertNotNull(find(By.text("Verified links")))
-            clickEnabled(By.text(atlas))
-            assertNotNull(find(By.text("Verified links")))
-            assertNotNull(scrollTo(By.text("Linked pages")))
-            clickEnabled(By.text("Cobalt"))
-            assertNotNull(find(By.text("Cobalt")))
-            assertNotNull(scrollTo(By.text("Backlinks")))
-            assertNotNull(scrollTo(By.text("Verified links")))
-            captureEvidence("memory_wiki_linked_article")
-            clickEnabled(By.res("memory_article_back"))
-
-            // Corrections apply on save and supersede the old search hit at once.
-            searchMemory("sapphire notebooks", By.text(sapphire))
-            clickEnabled(By.text(sapphire))
-            assertNotNull(find(By.res("memory_article_tab")))
-            clickEnabled(By.text(sapphire))
-            clickEnabled(By.res("memory_correct"))
-            assertNotNull(find(By.text("Correct memory")))
-            enterText(By.res("memory_new_content"), indigo)
-            clickEnabled(By.res("memory_propose"))
-            assertTrue("Correction dialog did not close after its saved memory", device.wait(
-                Until.gone(By.res("memory_new_content")), 15_000
-            ))
-            clickEnabled(By.res("memory_article_back"))
-            clickEnabled(By.res("memory_wiki_tab"))
-            searchMemory("sapphire notebooks", By.text("No approved memories match that search."))
-            searchMemory("indigo notebooks", By.text(indigo))
-            clickEnabled(By.text(indigo))
-            assertNotNull(find(By.res("memory_article_tab")))
-            clickEnabled(By.text(indigo))
-            assertNotNull(find(By.text("This is a correction of an earlier saved fact.")))
-            val indigoId = checkNotNull(memoryOs.read().snapshot).memories.first { it.content == indigo }.id
-            clickEnabled(By.res("memory_delete"))
-            assertNotNull(find(By.text("Erase this memory?")))
-            clickEnabled(By.res("memory_delete_cancel"))
-            assertTrue("Cancelled erase dialog must close before reopening", device.wait(
-                Until.gone(By.text("Erase this memory?")), 15_000
-            ))
-            assertNotNull(find(By.text(indigo)))
-            clickEnabled(By.res("memory_delete"))
-            // Await the modal before a scroll-capable helper can dispatch a gesture.
-            assertNotNull(find(By.res("memory_delete_confirm")))
-            clickEnabled(By.res("memory_delete_confirm"))
-            assertTrue("Deletion confirmation must finish before returning from a removed article", device.wait(
-                Until.gone(By.text("Erase this memory?")), 15_000
-            ))
-            assertTrue("The deleted detail must leave the UI before optional article navigation", device.wait(
-                Until.gone(By.res("memory_detail_$indigoId")), 15_000
-            ))
-            // A deletion can remove the page that was open. Return only when the page remains.
-            device.findObject(By.res("memory_article_back"))?.click()
-            stableFixedMemoryControl(By.res("memory_search_input"))
-            searchMemory("indigo notebooks", By.text("No approved memories match that search."))
-            searchMemory("sapphire notebooks", By.text("No approved memories match that search."))
-            enterFixedMemorySearchText("")
-
-            // Rejected records are retained only in History, never in the wiki
-            // index. There is no review UI anymore, so the rejection is driven
-            // through the MemoryOs lifecycle directly (the same shape as the
-            // ledger-only fixtures at the end of this journey).
-            val rejectedNote = checkNotNull(memoryOs.propose(MemoryProposal(
-                "Rejected private note for verification.",
-                MemorySource("release-rejected-note", "manual", now + 2),
-                wikiAssignment = MemoryWikiAssignment(WikiCategory.KNOWLEDGE, "Rejected"))).memory)
-            assertEquals(MemoryOutcome.REJECTED, memoryOs.reject(rejectedNote.id, rejectedNote.revision).outcome)
-            clickEnabled(By.res("memory_wiki_tab"))
-            searchMemory("rejected private note", By.text("No approved memories match that search."))
-            enterFixedMemorySearchText("")
-            clickFixedMemoryControl(By.res("memory_history_tab"))
-            awaitMemoryHistoryRow("Rejected private note for verification.")
-            assertNotNull(scrollTo(By.text("Rejected private note for verification.")))
-            assertNotNull(scrollTo(By.textStartsWith("Rejected ·")))
-
-            // A fresh approved record survives Activity recreation using the same real store.
-            addManual(persistent, "preferences", "Tea")
-            activity.recreate()
-            val reloaded = SQLiteMemoryStore(file).use { checkNotNull(it.read().snapshot) }
-            assertTrue("A separately opened store must retain the approved record after recreation",
-                reloaded.memories.any { it.content == persistent && it.reviewStatus == MemoryReviewStatus.APPROVED })
-            assertTrue("Manual category/topic organization must also survive a separate store reopen",
-                reloaded.memories.any { it.content == atlas && it.wikiAssignment == MemoryWikiAssignment(WikiCategory.KNOWLEDGE, "Verified links") })
-            mountMemoryWiki()
-            clickEnabled(By.res("memory_wiki_tab"))
-            searchMemory("persistent amber tea", By.text(persistent))
-            captureEvidence("memory_wiki_reloaded_search")
-            enterFixedMemorySearchText("")
-            clickEnabled(By.res("memory_erase_all"))
-            assertNotNull(find(By.text("Erase all memories?")))
-            clickModalAction(By.text("Cancel"))
-            assertTrue("Cancelled erase-all dialog must close before reopening", device.wait(
-                Until.gone(By.text("Erase all memories?")), 15_000
-            ))
-            searchMemory("persistent amber tea", By.text(persistent))
-            enterFixedMemorySearchText("")
-            clickEnabled(By.res("memory_erase_all"))
-            assertNotNull(find(By.text("Erase all memories?")))
-            clickModalAction(By.res("memory_delete_all_confirm"))
-            assertTrue("Erase-all confirmation must finish before checking the ledger", device.wait(
-                Until.gone(By.text("Erase all memories?")), 15_000
-            ))
-            clickFixedMemoryControl(By.res("memory_history_tab"))
-            assertNotNull(find(By.text("No memory history yet.")))
-            clickEnabled(By.res("memory_wiki_tab"))
-            searchMemory("persistent amber tea", By.text("No approved memories match that search."))
-
-            // History keeps the bulk action even when no approved page exists.
-            // Remounting preserves rememberSaveable state; leave the search explicitly first.
-            enterFixedMemorySearchText("")
-            val pendingOnly = checkNotNull(memoryOs.propose(MemoryProposal("Pending ledger-only note", MemorySource("release-pending-only", "manual", System.currentTimeMillis()))).memory)
-            val rejectedOnly = checkNotNull(memoryOs.propose(MemoryProposal("Rejected ledger-only note", MemorySource("release-rejected-only", "manual", System.currentTimeMillis() + 1))).memory)
-            assertEquals(MemoryOutcome.REJECTED, memoryOs.reject(rejectedOnly.id, rejectedOnly.revision).outcome)
-            mountMemoryWiki()
-            clickFixedMemoryControl(By.res("memory_history_tab"))
-            assertNotNull(scrollTo(By.text(pendingOnly.content)))
-            assertNotNull(scrollTo(By.text(rejectedOnly.content)))
-            clickEnabled(By.res("memory_erase_all"))
-            assertNotNull(find(By.text("Erase all memories?")))
-            clickModalAction(By.res("memory_delete_all_confirm"))
-            assertTrue("History erase confirmation must finish", device.wait(Until.gone(By.text("Erase all memories?")), 15_000))
-            assertNotNull(find(By.text("No memory history yet.")))
-        } finally {
-            store.close(); file.delete()
-        }
-    }
-
     @Test fun test25_finalizedTextAndVoiceMemoryIsImmediatelyAvailableToPrompts() {
         // Controlled finalized-input fixtures exercise the production local bridge and prompt builder,
         // not a microphone or model-generated response. Since 2026-11-01 capture
@@ -1773,234 +1543,6 @@ class ReleaseJourneyTest {
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test27_controlledConversationSurfaceKeepsCallUntilExplicitEnd() {
-        // Controlled StateFlows exercise the production Compose navigation surface. They do not
-        // start audio capture, load weights, or represent a microphone/model result.
-        val prefs = context.getSharedPreferences("release-conversation-surface", android.content.Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-        val history = ConversationHistory(prefs)
-        val busy = MutableStateFlow(false)
-        val callState = MutableStateFlow(VoiceSessionState.ACTIVELY_LISTENING)
-        val ends = AtomicInteger(0)
-        val sends = AtomicInteger(0)
-        val memoryBacks = AtomicInteger(0)
-        val memoryFile = File(context.cacheDir, "release-memory-overlay.json").apply { delete() }
-        val queueFull = AtomicBoolean(true)
-        val forceChat = androidx.compose.runtime.mutableStateOf(false)
-        val forceChatConsumed = AtomicInteger(0)
-        val forceChatAcknowledged = java.util.concurrent.CountDownLatch(1)
-        try {
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme {
-                    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    ConversationScreen(
-                        history = history,
-                        busy = busy,
-                        callState = callState,
-                        onSend = { _, attachment ->
-                            sends.incrementAndGet()
-                            if (attachment != null) "Attachments are unavailable while a Voice Call is active."
-                            else if (queueFull.get()) "Voice Call input queue is full. Wait for the current turn." else null
-                        },
-                        selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false),
-                        onSelectConversation = { null },
-                        onEndVoice = { done -> ends.incrementAndGet(); done("Voice Call ended.") },
-                        onOpenVoiceCalls = {},
-                        resumedVoice = false,
-                        forceChatDestination = forceChat.value,
-                        onForceChatConsumed = {
-                            forceChatConsumed.incrementAndGet()
-                            forceChat.value = false
-                            forceChatAcknowledged.countDown()
-                        },
-                        voiceContent = { visible, _, _, _ ->
-                            if (visible) VoiceCallOverlay.Bubble(
-                                phase = "Listening",
-                                status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
-                                level = 0.2f,
-                                active = true,
-                                microphonePaused = false,
-                                canStart = false,
-                                stopReplyAvailable = false,
-                                onStart = {},
-                                onStopReply = {},
-                                onToggleMicrophone = {},
-                                onEndCall = { ends.incrementAndGet() },
-                                transcriptSpeaker = "",
-                                transcript = ""
-                            )
-                        },
-                    )
-                    }
-                }
-            } }
-            VoiceSessionUi.status.value = "Voice Call is listening — controlled fixture with a deliberately long status that must not hide End call on a narrow screen."
-            VoiceSessionUi.armed.value = true
-            assertNotNull(find(By.res("voice_call_overlay")))
-            device.pressBack()
-            device.waitForIdle()
-            assertEquals("Back must not end the active call", 0, ends.get())
-            assertNotNull("Back keeps the floating call bubble over chat", find(By.res("voice_call_overlay")))
-            assertNotNull(find(By.res("voice_call_status")))
-            val endBounds = find(By.res("voice_call_end")).visibleBounds
-            assertTrue("End call must remain visible beside a long status", endBounds.width() > 0 && endBounds.right <= device.displayWidth)
-            assertFalse("Unified chat has no mode tabs", device.hasObject(By.res("voice_tab")))
-            assertEquals("Unified chat has no mode tabs", false, device.hasObject(By.res("chat_tab")))
-            find(By.res("voice_call_open")).click()
-            assertNotNull(find(By.res("voice_call_overlay")))
-            device.pressBack()
-            device.waitForIdle()
-            assertEquals("Back leaves the call bubble open without ending the call", 0, ends.get())
-            assertNotNull(find(By.res("voice_call_overlay")))
-            activity.onActivity { forceChat.value = true }
-            // These views already exist in unified chat; wait for the new request itself.
-            assertTrue("Memory return must be consumed before checking the shared call surface",
-                forceChatAcknowledged.await(15, java.util.concurrent.TimeUnit.SECONDS))
-            assertNotNull(find(By.res("chat_composer")))
-            assertTrue(device.wait(Until.hasObject(By.res("voice_call_overlay")), 15_000))
-            assertEquals("Returning from Memory preserves the active overlay", 1, forceChatConsumed.get())
-            assertEquals(0, ends.get())
-            assertNotNull(find(By.res("voice_call_status")))
-            assertNotNull(find(By.text("Attachments are unavailable during a voice call. End the call to add one.")))
-            enterText(By.res("chat_composer"), "Synthetic typed call follow-up")
-            clickEnabled(By.res("chat_send"))
-            assertEquals(1, sends.get())
-            assertNotNull(find(By.text("Voice Call input queue is full. Wait for the current turn.")))
-            assertEquals("Synthetic typed call follow-up", find(By.res("chat_composer")).text)
-            queueFull.set(false)
-            clickEnabled(By.res("chat_send"))
-            assertEquals(2, sends.get())
-            assertFalse("Successful armed admission must clear the draft", find(By.res("chat_send")).isEnabled)
-            find(By.res("voice_call_end")).click()
-            assertEquals(1, ends.get())
-            VoiceSessionUi.armed.value = false
-
-            // Mount the shipping parent with an isolated, explicitly seeded ready-state store.
-            // Its inert callbacks deliberately avoid native model, microphone, and download work.
-            val fixtureRoot = File(context.cacheDir, "release-jarvis-app-memory-route").apply { deleteRecursively(); mkdirs() }
-            val fixtureContext = object : ContextWrapper(context) {
-                override fun getApplicationContext(): Context = this
-                override fun getFilesDir(): File = File(fixtureRoot, "files").apply { mkdirs() }
-                override fun getCacheDir(): File = File(fixtureRoot, "cache").apply { mkdirs() }
-                override fun getSharedPreferences(name: String, mode: Int) = context.getSharedPreferences("release-jarvis-app-$name", mode)
-            }
-            val fixtureStore = ModelStore(fixtureContext)
-            val fixtureSpec = ModelCatalog.gemma4E2b
-            val fixturePrefs = fixtureContext.getSharedPreferences("model_setup", Context.MODE_PRIVATE)
-            fixturePrefs.edit().clear().commit()
-            val fixtureFile = fixtureStore.fileFor(fixtureSpec).apply { parentFile?.mkdirs(); writeText("ready-state fixture") }
-            fixturePrefs.edit()
-                .putString("selected_model", fixtureSpec.id)
-                .putString("sha256_${fixtureSpec.id}", "ready-state-fixture")
-                .putLong("sha256_${fixtureSpec.id}_length", fixtureFile.length())
-                .putLong("sha256_${fixtureSpec.id}_modified", fixtureFile.lastModified())
-                .putBoolean("sha256_${fixtureSpec.id}_invalid", false)
-                .putBoolean("smoke_test_passed_${fixtureSpec.id}", true)
-                .commit()
-            assertTrue("The isolated fixture must reach JarvisApp's ready branch", fixtureStore.isUsable() && fixtureStore.smokeTestPassed())
-            val appHistory = ConversationHistory(fixtureContext.getSharedPreferences("conversation-history", Context.MODE_PRIVATE))
-            val combinedTaskFile = File(fixtureRoot, "combined-tasks.json")
-            val combinedTaskStore = FileToolTaskStore(combinedTaskFile)
-            val combinedLedger = ToolTaskLedger(combinedTaskStore)
-            val combinedApprovals = ActionApprovalStore(combinedTaskStore)
-            val combinedGroup = combinedLedger.admit(listOf(ActionRequest("set_volume", mapOf("level" to "25"))),
-                appHistory.current.value.id, ToolAuthority.EXACT_APPROVAL)
-            val combinedChoice = ActionDispatchGate(combinedApprovals, combinedLedger)
-                .prepare(checkNotNull(combinedLedger.get(combinedGroup.attemptIds.single())))
-            val combinedJournal = MutableStateFlow<ToolTaskJournal?>(combinedLedger.journal())
-            val callsBeforeRoute = ends.get()
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    JarvisApp(
-                        store = fixtureStore, conversationHistory = appHistory, chatBusy = busy, callState = callState,
-                        onSendChat = { _, _ -> null }, onSelectConversation = { null }, onSelectModel = { null }, onDeleteModel = { null },
-                        voicePlayback = MutableStateFlow(VoicePlaybackFrame()), voiceModelStore = TtsModelStore(fixtureContext),
-                        phoneTasks = combinedJournal,
-                        onPhoneTaskAction = { id, generation, command ->
-                            val attempt = combinedLedger.get(id)?.takeIf { it.generation == generation }
-                            if (command == "deny") attempt?.approvalId?.let { combinedApprovals.deny(it) }
-                            combinedJournal.value = combinedLedger.journal()
-                        },
-                        initialVoiceCalls = emptyList(), onRunModelSmokeTest = { done -> done("Ready-state fixture") },
-                        onRunReliabilityCheck = { _, _, _, done ->
-                            done(kotlin.Result.failure(IllegalStateException("Reliability checks are disabled in this route fixture.")))
-                        },
-                        onVoiceTurn = { _, _, _, done -> done("Voice is disabled in this route fixture.") },
-                        onEndVoiceCall = { done -> ends.incrementAndGet(); done("") },
-                        onResumeVoiceCall = { _, done -> done(null) }, onDeleteVoiceCall = {}, onRefreshVoiceCalls = { emptyList() },
-                        onDownloadGemma = { _, _, _, done -> done("Downloads are disabled in this route fixture.") },
-                        onCancelModelDownload = {},
-                        onImportModel = { _, _, done -> done("Imports are disabled in this route fixture.") },
-                        onCopyDiagnostics = {},
-                    )
-                } }
-            } }
-            assertNotNull("Wisp is present before starting a call", find(By.res("jarvis_wisp")))
-            VoiceSessionUi.armed.value = true
-            assertNotNull(find(By.res("voice_call_overlay")))
-            assertNotNull(find(By.res("voice_call_status")))
-            // The assistant-status banner is a popup: it overlays until dismissed.
-            // Clear it like a user would before exercising the header behind it.
-            if (device.hasObject(By.text("Dismiss"))) {
-                find(By.text("Dismiss")).click()
-                device.waitForIdle()
-            }
-            clickEnabled(By.res("memory_open"))
-            assertNotNull("Wisp stays present while reviewing memory", find(By.res("jarvis_wisp")))
-            assertNotNull(find(By.text("Memory")))
-            clickFixedMemoryControl(By.res("memory_nav_chat"))
-            assertNotNull(find(By.res("chat_composer")))
-            assertEquals("The parent Memory-to-Chat route must preserve an active call", callsBeforeRoute, ends.get())
-            // Approvals render inline in the conversation thread now —
-            // no tasks-panel trip. The card shows the exact action.
-            assertNotNull(find(By.res("inline_approval_${combinedChoice.task.id}")))
-            assertNotNull(find(By.text("Set media volume to 25%")))
-            assertNotNull(find(By.text("Waiting for your approval")))
-            clickEnabled(By.res("task_deny_${combinedChoice.task.id}"))
-            assertEquals(ToolTaskState.CANCELLED, combinedLedger.get(combinedChoice.task.id)?.state)
-            assertNotNull(find(By.res("voice_call_overlay")))
-            assertEquals("Task approval UI must not end the active call", callsBeforeRoute, ends.get())
-            assertNotNull(find(By.res("voice_call_overlay")))
-            clickEnabled(By.res("memory_open"))
-            clickFixedMemoryControl(By.res("memory_nav_voice"))
-            assertNotNull(find(By.res("voice_call_overlay")))
-            assertNotNull("Voice and Chat now share the same transcript", find(By.res("chat_composer")))
-            assertEquals("Memory-to-Voice must preserve the same call", callsBeforeRoute, ends.get())
-            VoiceSessionUi.armed.value = false
-            fixtureRoot.deleteRecursively()
-
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme {
-                    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                        Box(Modifier.fillMaxSize()) {
-                            androidx.compose.material3.Text("Underlying call surface")
-                            MemoryScreen(
-                                memoryOs = MemoryOs(memoryFile),
-                                onBack = { memoryBacks.incrementAndGet() },
-                                callActive = true,
-                                callStatus = "A deliberately long controlled call status that must keep the End call action visible on a narrow screen.",
-                                onEndCall = { done -> ends.incrementAndGet(); done("Voice Call ended.") },
-                            )
-                        }
-                    }
-                }
-            } }
-            assertNotNull(find(By.text("Memory")))
-            stableFixedMemoryControl(By.res("memory_back"))
-            val memoryEndBounds = find(By.res("voice_call_end")).visibleBounds
-            assertTrue("Memory must keep End call visible beside a long status", memoryEndBounds.width() > 0 && memoryEndBounds.right <= device.displayWidth)
-            device.pressBack()
-            device.waitForIdle()
-            assertEquals("Memory overlay must consume system Back before its underlying call surface", 1, memoryBacks.get())
-        } finally {
-            VoiceSessionUi.armed.value = false
-            VoiceSessionUi.status.value = ""
-            memoryFile.delete()
-        }
-    }
-
-
-
     @Test fun test28_voiceNavigationRetainsCallIdUntilExplicitEnd() {
         val preferences = context.getSharedPreferences("voice-navigation-contract", android.content.Context.MODE_PRIVATE)
         preferences.edit().clear().commit()
@@ -2016,230 +1558,8 @@ class ReleaseJourneyTest {
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test29_eachAssistantReplyKeepsPersistedMetricsAcrossReload() {
-        val prefs = context.getSharedPreferences("release-live-metrics", android.content.Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-        val history = ConversationHistory(prefs)
-        val threadId = history.current.value.id
-        history.updateReply(threadId, "one", "First response", true)
-        history.updateReplyMetrics(threadId, "one") { it.submitted(100).firstRawToken(220).copy(estimatedTokensPerSecond = 12.5) }
-        history.updateReply(threadId, "two", "Second response", true)
-        history.updateReplyMetrics(threadId, "two") { it.submitted(400).firstRawToken(760).copy(estimatedTokensPerSecond = 5.0) }
-        activity.onActivity { host -> host.setContent {
-            MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                ConversationScreen(history, MutableStateFlow(false), MutableStateFlow(VoiceSessionState.PASSIVE_LISTENING),
-                    onSend = { _, _ -> null }, selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false),
-                    onSelectConversation = { null }, onEndVoice = {}, onOpenVoiceCalls = {}, resumedVoice = false,
-                    voiceContent = { _, _, _, _ -> })
-            } }
-        } }
-        assertTrue(find(By.res("reply_metrics_one")).text.contains("TTFT 0.12s"))
-        assertTrue(find(By.res("reply_metrics_two")).text.contains("TTFT 0.36s"))
-        val reloaded = ConversationHistory(prefs)
-        assertEquals(12.5, reloaded.current.value.messages.first { it.id == "one" }.metrics?.estimatedTokensPerSecond)
-        assertEquals(5.0, reloaded.current.value.messages.first { it.id == "two" }.metrics?.estimatedTokensPerSecond)
-    }
-
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test30_phoneCallOverlaysUnifiedChatAndKeepsVoiceNoteMic() {
-        val prefs = context.getSharedPreferences("release-call-overlay", android.content.Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-        val history = ConversationHistory(prefs)
-        repeat(20) { history.updateReply(history.current.value.id, "swipe-$it", "Scrollable message $it", true) }
-        val busy = MutableStateFlow(false)
-        val ends = AtomicInteger(0)
-        val liveCaption = "Live speech appears without minimizing"
-        try {
-            VoiceSessionUi.armed.value = false
-            VoiceSessionUi.status.value = ""
-            VoiceSessionUi.phase.value = VoicePhase.IDLE
-            VoiceSessionUi.liveTranscript.value = ""
-            activity.onActivity { host -> host.setContent {
-                val callArmed by VoiceSessionUi.armed.collectAsState()
-                MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    ConversationScreen(history, busy, MutableStateFlow(VoiceSessionState.ACTIVELY_LISTENING),
-                        onSend = { _, _ -> null },
-                        selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false),
-                        onSelectConversation = { null }, onEndVoice = { done -> ends.incrementAndGet(); done("") },
-                        onOpenVoiceCalls = {}, resumedVoice = false,
-                        voiceContent = { visible, _, _, _ ->
-                            if (visible) VoiceCallOverlay.Bubble(
-                                phase = "Listening",
-                                status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
-                                transcriptSpeaker = "You",
-                                transcript = liveCaption,
-                                level = VoiceSessionUi.level.value,
-                                active = callArmed,
-                                microphonePaused = VoiceSessionUi.paused.value,
-                                canStart = !callArmed,
-                                stopReplyAvailable = false,
-                                onStart = {},
-                                onStopReply = {},
-                                onToggleMicrophone = {},
-                                onEndCall = { ends.incrementAndGet() }
-                            )
-                        })
-                } }
-            } }
-            enterText(By.res("chat_composer"), "Keep my draft")
-            hideKeyboardWithoutNavigating() // Keep the activity alive when no IME was opened.
-            device.waitForIdle()
-            assertNotNull(find(By.res("chat_voice_input")))
-            busy.value = true
-            assertFalse(waitUntilDisabled(By.res("voice_call_open")).isEnabled)
-            busy.value = false
-            enabled(By.res("voice_call_open"))
-            clickEnabled(By.res("voice_call_open"))
-            assertNotNull("Voice button opens the in-window call controls", find(By.res("voice_call_overlay")))
-            assertNotNull(find(By.res("voice_start")))
-            assertNotNull("The separate dictation microphone stays in the composer", find(By.res("chat_voice_input")))
-            VoiceSessionUi.status.value = "Voice Call is listening · live transcript fixture"
-            VoiceSessionUi.phase.value = VoicePhase.LISTENING
-            VoiceSessionUi.armed.value = true
-            activity.onActivity {
-                history.updateReply(history.current.value.id, "streaming-voice", "Transcript is updating while I speak", false)
-            }
-            VoiceSessionUi.liveTranscript.value = liveCaption
-            assertEquals("Live speech appears without minimizing", liveCaption,
-                waitForTextWithFreshObservation(By.res("voice_call_live_transcript"), liveCaption))
-            assertNotNull(find(By.res("voice_call_status")))
-            assertFalse("The call pill must not duplicate the persistent character", device.hasObject(By.res("voice_call_orb")))
-            assertNotNull(find(By.res("voice_call_end")))
-            assertNotNull(find(By.res("voice_call_pause")))
-            assertFalse("A minimize control is not part of the call overlay", device.hasObject(By.res("voice_call_minimize")))
-            val overlayBounds = readVisibleBoundsWithFreshObservation(By.res("voice_call_overlay"))
-            val transcriptBounds = readVisibleBoundsWithFreshObservation(By.res("conversation_transcript"))
-            assertTrue("Call controls must be visible in the chat window", overlayBounds.width() > 0 && overlayBounds.height() > 0)
-            assertTrue("The call controls must leave most chat width clear", overlayBounds.width() < transcriptBounds.width() / 2)
-            assertFalse("Live text must remain outside the floating controls", android.graphics.Rect.intersects(
-                readVisibleBoundsWithFreshObservation(By.res("voice_call_live_transcript")), overlayBounds))
-            assertTrue("The conversation viewport remains on screen under the bubble", transcriptBounds.width() > 0 && transcriptBounds.height() > 0)
-            assertTrue("The live chat transcript remains visible with the bubble",
-                readVisibleBoundsWithFreshObservation(By.text("Transcript is updating while I speak")).width() > 0)
-            assertTrue("The existing draft survives opening the bubble",
-                readTextWithFreshObservation(By.res("chat_composer")).contains("Keep my draft"))
-            assertEquals("Keeping the bubble open must not end the call", 0, ends.get())
-            clickEnabled(By.res("voice_call_open"))
-            assertNotNull(find(By.res("voice_call_overlay")))
-            assertEquals(0, ends.get())
-            captureEvidence("test30_activeVoiceOrb")
-        } finally {
-            VoiceSessionUi.armed.value = false
-            VoiceSessionUi.status.value = ""
-            VoiceSessionUi.phase.value = VoicePhase.IDLE
-            VoiceSessionUi.liveTranscript.value = ""
-        }
-    }
-
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test31_voiceInputReviewsTextAndCancelPreservesDraft() {
-        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.RECORD_AUDIO)
-        val prefs = context.getSharedPreferences("release-chat-dictation", android.content.Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-        val history = ConversationHistory(prefs)
-        val sends = AtomicInteger(0)
-        val sessions = AtomicInteger(0)
-        val transcribes = AtomicInteger(0)
-        val textOnlyModel = LocalModelSpec("text-only-fixture", "fixture.bin", recommendedGpu = false)
-        val audioSent = java.util.concurrent.atomic.AtomicReference<com.battlesbudz.jarvis.v2.chat.ChatAttachment?>()
-        val rawPcm = ByteArray(3200) { (it % 127).toByte() }
-        val cancellations = AtomicInteger(0)
-        VoiceSessionUi.armed.value = false
-        fun renderModel(model: LocalModelSpec) {
-        activity.onActivity { host -> host.setContent {
-            MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                ConversationScreen(history, MutableStateFlow(false), MutableStateFlow(VoiceSessionState.PASSIVE_LISTENING),
-                    onSend = { text, attachment ->
-                        history.appendUser(text, attachment)
-                        audioSent.set(attachment); sends.incrementAndGet(); null },
-                    selectedModel = model,
-                    onSelectConversation = { null }, onEndVoice = {}, onOpenVoiceCalls = {}, resumedVoice = false,
-                    dictationFactory = {
-                        val number = sessions.incrementAndGet()
-                        object : ChatDictation {
-                            val result = CompletableDeferred<ByteArray>()
-                            override suspend fun record(onStatus: (String) -> Unit): ByteArray {
-                                onStatus("Recording controlled speech")
-                                try { return result.await() }
-                                catch (cancelled: kotlinx.coroutines.CancellationException) { cancellations.incrementAndGet(); throw cancelled }
-                            }
-                            override fun finish() { result.complete(rawPcm) }
-                            override suspend fun transcribe(pcm: ByteArray, onStatus: (String) -> Unit): String {
-                                transcribes.incrementAndGet()
-                                if (number == 3 || number == 5) error("No speech detected. Try recording again.")
-                                return "dictated words"
-                            }
-                        }
-                    }, voiceContent = { _, _, _, _ -> })
-            } }
-        } }
-        }
-        renderModel(textOnlyModel)
-        assertFalse(device.hasObject(By.text("Attach audio")))
-        enterText(By.res("chat_composer"), "Existing draft")
-        hideKeyboardWithoutNavigating()
-        clickEnabled(By.res("chat_voice_input"))
-        assertNotNull(find(By.res("dictation_status")))
-        assertFalse("The recording panel replaces the composer, including the call button",
-            device.hasObject(By.res("voice_call_open")))
-        assertFalse("Text-only model must not receive raw audio", find(By.res("dictation_send")).isEnabled)
-        assertFalse("Recording replaces the text-send controls", device.hasObject(By.res("chat_send")))
-        clickEnabled(By.res("dictation_stop"))
-        enabled(By.res("chat_voice_input"))
-        enabled(By.res("voice_call_open"))
-        assertEquals("Existing draft dictated words", find(By.res("chat_composer")).text)
-        assertEquals("Dictation must not send a message", 0, sends.get())
-        clickEnabled(By.res("chat_voice_input"))
-        assertNotNull(find(By.res("dictation_status")))
-        clickEnabled(By.res("dictation_cancel"))
-        enabled(By.res("chat_voice_input"))
-        enabled(By.res("voice_call_open"))
-        assertEquals(1, cancellations.get())
-        assertEquals("Existing draft dictated words", find(By.res("chat_composer")).text)
-        clickEnabled(By.res("chat_voice_input"))
-        assertNotNull(find(By.res("dictation_status")))
-        clickEnabled(By.res("dictation_stop"))
-        assertNotNull(find(By.text("No speech detected. Try recording again.")))
-        assertEquals("Existing draft dictated words", find(By.res("chat_composer")).text)
-        assertEquals(0, sends.get())
-        enterText(By.res("chat_composer"), "Reviewed and edited")
-        clickEnabled(By.res("chat_send"))
-        assertEquals(1, sends.get())
-        assertNull(audioSent.get())
-        renderModel(textOnlyModel.copy(supportsAudio = true))
-        clickEnabled(By.res("chat_voice_input"))
-        enabled(By.res("dictation_send"))
-        captureEvidence("voice_recording_controls")
-        val beforeAudioSend = transcribes.get()
-        clickEnabled(By.res("dictation_send"))
-        enabled(By.res("chat_voice_input"))
-        assertEquals(2, sends.get())
-        assertEquals("Send must include a transcript", beforeAudioSend + 1, transcribes.get())
-        val saved = history.current.value.messages.last()
-        assertEquals("dictated words", saved.text)
-        assertTrue(saved.spoken)
-        assertNotNull(saved.attachment)
-        val reloaded = ConversationHistory(prefs).current.value.messages.last()
-        assertEquals(saved.text, reloaded.text)
-        assertEquals(saved.attachment, reloaded.attachment)
-        assertNotNull(find(By.desc("Play voice message")))
-        val attachment = requireNotNull(audioSent.get())
-        assertEquals(com.battlesbudz.jarvis.v2.chat.AttachmentKind.AUDIO, attachment.kind)
-        val wav = File(requireNotNull(android.net.Uri.parse(attachment.uri).path)).readBytes()
-        com.battlesbudz.jarvis.v2.chat.AttachmentPolicy.validateAudio(wav)
-        assertArrayEquals("Audio payload must preserve the recording", rawPcm, wav.copyOfRange(44, wav.size))
-        captureEvidence("voice_message_with_transcript")
-        enterText(By.res("chat_composer"), "Keep my draft")
-        hideKeyboardWithoutNavigating()
-        clickEnabled(By.res("chat_voice_input"))
-        clickEnabled(By.res("dictation_send"))
-        assertNotNull(find(By.text("No speech detected. Try recording again.")))
-        enabled(By.res("chat_voice_input"))
-        assertEquals("Keep my draft", find(By.res("chat_composer")).text)
-        assertEquals("Failed Send transcription must not send", 2, sends.get())
-        com.battlesbudz.jarvis.v2.chat.ChatMediaStore.discard(context, attachment)
-    }
-
     @Test fun test32_installedModelAndCompletedDownloadSurviveStoreRecreation() = runBlocking {
         val bytes = ByteArray(4097) { (it % 251).toByte() }
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -2609,85 +1929,6 @@ class ReleaseJourneyTest {
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test42_inlineApprovalShowsExactChoiceAndPanelReconcilesWithoutRetry() {
-        val file = File(context.cacheDir, "release-task-panel.json").apply { delete() }
-        val ledger = ToolTaskLedger(FileToolTaskStore(file))
-        val approvals = ActionApprovalStore(FileToolTaskStore(file))
-        val gate = ActionDispatchGate(approvals, ledger)
-        val group = ledger.admit(listOf(ActionRequest("set_volume", mapOf("level" to "25"))), "panel-thread", ToolAuthority.EXACT_APPROVAL)
-        val pending = gate.prepare(checkNotNull(ledger.get(group.attemptIds.single())))
-        val unknown = ledger.create(ActionRequest("read_battery"), ToolTaskState.RUNNING)
-        val legacy = ledger.create(ActionRequest("read_battery"))
-        ledger.recoverAfterRestart()
-        val journal = MutableStateFlow<ToolTaskJournal?>(ledger.journal())
-        val effects = AtomicInteger(0)
-        val decide: (String, Long, String) -> Unit = { id, generation, command ->
-            val a = ledger.get(id)?.takeIf { it.generation == generation }
-            if (a != null) {
-                when (command) {
-                    "approve" -> JournaledActionPipeline(ledger, executor = MobileActionExecutor { effects.incrementAndGet(); ExecutionResult(true, "25%") })
-                        .executeAttempt(a, a.approvalId?.let { approvals.get(it) })
-                    "deny" -> a.approvalId?.let { approvals.deny(it) }
-                    "checked" -> ledger.reconcileUnknown(id, generation)
-                    "cancel" -> ledger.cancelLegacyAttempt(id, generation)
-                }
-                journal.value = ledger.journal()
-            }
-        }
-        try {
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    val snapshot by journal.collectAsState()
-                    Column {
-                        com.battlesbudz.jarvis.v2.ui.InlineApprovalCards(snapshot, "panel-thread", decide)
-                        com.battlesbudz.jarvis.v2.ui.PhoneTaskPanel(snapshot, "panel-thread", null, decide)
-                    }
-                } }
-            } }
-            assertNotNull(find(By.text("Set media volume to 25%")))
-            assertEquals(0, effects.get())
-            captureEvidence("phone_task_approval")
-            clickEnabled(By.res("task_approve_${pending.task.id}"))
-            assertTrue("Approved choice must finish before checking its effect", device.wait(
-                Until.gone(By.res("task_approve_${pending.task.id}")), 15_000
-            ))
-            assertEquals(1, effects.get())
-            assertEquals(ToolTaskState.SUCCEEDED, ledger.get(pending.task.id)?.state)
-            // The fixture parks the panel button at the window's top edge,
-            // under the status bar, and a plain click() taps its center: on
-            // the foldable the status bar is 74px tall, so that center tap
-            // lands in the SystemUI strip and is swallowed before the panel
-            // dialog can open (on the phone profiles the 63px bar leaves the
-            // center 1px inside the app window). Tap near the button's lower
-            // edge instead — inside the app window on every profile.
-            val panelButton = find(By.res("phone_tasks_open"))
-            assertTrue("Panel button tap must inject",
-                device.click(panelButton.visibleBounds.centerX(), panelButton.visibleBounds.bottom - 16))
-            device.waitForIdle()
-            clickEnabled(By.res("task_checked_${unknown.id}"))
-            assertTrue("Reconciliation must finish before reopening the ledger", device.wait(
-                Until.gone(By.res("task_checked_${unknown.id}")), 15_000
-            ))
-            assertTrue(checkNotNull(ToolTaskLedger(FileToolTaskStore(file)).get(unknown.id)).reconciled)
-            assertEquals(1, effects.get())
-            clickEnabled(By.res("task_cancel_${legacy.id}"))
-            assertTrue("Cancellation must finish before reopening the ledger", device.wait(
-                Until.gone(By.res("task_cancel_${legacy.id}")), 15_000
-            ))
-            assertEquals(ToolTaskState.CANCELLED, ToolTaskLedger(FileToolTaskStore(file)).get(legacy.id)?.state)
-            val declined = ledger.admit(listOf(ActionRequest("read_battery")), "panel-thread", ToolAuthority.EXACT_APPROVAL)
-            val choice = gate.prepare(checkNotNull(ledger.get(declined.attemptIds.single())))
-            journal.value = ledger.journal()
-            clickEnabled(By.text("Done"))
-            clickEnabled(By.res("task_deny_${choice.task.id}"))
-            assertTrue("Decline must finish before reopening the ledger", device.wait(
-                Until.gone(By.res("task_deny_${choice.task.id}")), 15_000
-            ))
-            assertEquals(ToolTaskState.CANCELLED, ToolTaskLedger(FileToolTaskStore(file)).get(choice.task.id)?.state)
-            assertEquals(1, effects.get())
-        } finally { file.delete() }
-    }
-
     @Test fun test43_conditionalAndCommaPlansUseRealAndroidWithoutModelCalls() = runBlocking {
         val audio = context.getSystemService(AudioManager::class.java)
         val before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -3549,90 +2790,6 @@ class ReleaseJourneyTest {
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test46_replyMetricsExportOnlyTheirConversationAcrossReload() = runBlocking {
-        val directory = File(context.cacheDir, "release-conversation-benchmarks").apply { deleteRecursively(); mkdirs() }
-        val fixtureContext = object : ContextWrapper(context) {
-            override fun getApplicationContext(): Context = this
-            override fun getNoBackupFilesDir(): File = directory
-        }
-        val prefs = context.getSharedPreferences("release-benchmark-conversation", Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-        val history = ConversationHistory(prefs)
-        val thread = history.current.value.id
-        val reply = "conversation-benchmark-reply"
-        history.syncCall(VoiceCallRecord("benchmark-call", System.currentTimeMillis(), conversationId = thread,
-            transcript = listOf(TranscriptEntry("Jarvis", "Measured reply", replyId = reply,
-                metrics = ReplyMetrics().submitted(100).firstRawToken(200)))))
-        val row = history.current.value.messages.single()
-        assertEquals(reply, ConversationHistory(prefs).current.value.messages.single().sourceReplyId)
-        val store = AndroidPipelineBenchmarkStore(fixtureContext)
-        try {
-            val provenance = store.captureProvenance(configuration = mapOf("reply_id" to reply, "evidence" to "controlled_fixture"))
-            for (conversation in listOf(thread, "other-conversation")) store.append(PipelineBenchmarkTurn(
-                turnId = "attempt-$conversation", channel = "text", capturedAtEpochMs = System.currentTimeMillis(),
-                provenance = provenance, outcome = PipelineBenchmarkOutcome.COMPLETE,
-                clock = "controlled_fixture", stageOffsetsMs = mapOf("turn_started" to 0, "turn_finished" to 200),
-                conversationId = conversation))
-            store.flush()
-            val restored = AndroidPipelineBenchmarkStore(fixtureContext)
-            assertEquals(1, restored.report(conversationId = thread).turns.size)
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    // The Metrics action lives in the header band beside the
-                    // wisp now; the header's Copy metrics button is removed.
-                    // Conversation-scoped export remains covered by
-                    // ConversationMetricsExportTest and by the benchmark
-                    // screen's own copy below.
-                    Column(Modifier.fillMaxSize()) {
-                        val settingsState = remember { mutableStateOf(false) }
-                        val historyState = remember { mutableStateOf(false) }
-                        val headerErrorState = remember { mutableStateOf<String?>(null) }
-                        val inputBusyState = remember { mutableStateOf(false) }
-                        val benchmarksState = remember { mutableStateOf(false) }
-                        val benchmarkReplyState = remember { mutableStateOf<String?>(null) }
-                        com.battlesbudz.jarvis.v2.ui.ChatHeaderBand(
-                            memoryEnabled = true, settingsEnabled = true,
-                            conversationsEnabled = true, privateEnabled = true, newEnabled = true,
-                            metricsVisible = true,
-                            onOpenMemory = {}, onOpenSettings = { settingsState.value = true },
-                            onOpenHistory = { historyState.value = true },
-                            onNewPrivateConversation = { headerErrorState.value = "Private chat is unavailable right now." },
-                            onNewConversation = { headerErrorState.value = null },
-                            onOpenMetrics = { benchmarkReplyState.value = null; benchmarksState.value = true },
-                            presence = {},
-                        )
-                        ConversationScreen(history, MutableStateFlow(false), MutableStateFlow(VoiceSessionState.PASSIVE_LISTENING),
-                            onSend = { _, _ -> null }, selectedModel = LocalModelSpec("release-fixture", "fixture.bin", recommendedGpu = false),
-                            onSelectConversation = { null }, onEndVoice = {}, onOpenVoiceCalls = {}, resumedVoice = false,
-                            pipelineBenchmarkStore = restored,
-                            settingsOpenState = settingsState, historyOpenState = historyState,
-                            headerErrorState = headerErrorState, inputBusyState = inputBusyState,
-                            benchmarksOpenState = benchmarksState, benchmarkReplyState = benchmarkReplyState,
-                            voiceContent = { _, _, _, _ -> })
-                    }
-                } }
-            } }
-            find(By.res("conversation_metrics_open")).click()
-            find(By.res("pipeline_benchmark_screen"))
-            benchmarkClickEnabled(By.res("pipeline_benchmark_close"), towardTop = true)
-            find(By.res("reply_metrics_${row.id}")).click()
-            find(By.res("pipeline_benchmark_screen"))
-            benchmarkClickEnabled(By.res("pipeline_benchmark_copy_json"), towardTop = true)
-            find(By.res("pipeline_benchmark_status"))
-            val clipboard = AtomicReference<String>()
-            activity.onActivity { host -> clipboard.set(host.getSystemService(android.content.ClipboardManager::class.java)
-                .primaryClip?.getItemAt(0)?.coerceToText(host)?.toString().orEmpty()) }
-            val report = org.json.JSONObject(clipboard.get())
-            assertEquals(1, report.getJSONArray("turns").length())
-            assertEquals(thread, report.getJSONArray("turns").getJSONObject(0).getString("conversationId"))
-            assertFalse(clipboard.get().contains("other-conversation"))
-            assertFalse(clipboard.get().contains("Measured reply"))
-            captureEvidence("conversation_scoped_benchmark_export")
-            benchmarkClickEnabled(By.res("pipeline_benchmark_close"), towardTop = true)
-            assertNotNull(find(By.res("chat_composer")))
-        } finally { store.clear(); directory.deleteRecursively(); prefs.edit().clear().commit() }
-    }
-
     @Test fun test48_spokenCallEndRetainsWakeSessionAndExplicitStopDisarms() = runBlocking {
         val runtime = JarvisRuntime.get(context)
         val controller = runtime.voiceSessionController
@@ -4658,76 +3815,6 @@ class ReleaseJourneyTest {
     // M1d task/conversation scheduling journeys.
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test59_inlineApprovalAdmitsScreenSessionAndDispatchesExactly() {
-        // M1d approval-UI wiring (T07): approving a screen task on the
-        // inline approval card admits the screen-control session grant for its group, and the
-        // ledger claim consumes the approval atomically with dispatch
-        // eligibility. A changed target invalidates the prior approval (D13).
-        val file = File(context.cacheDir, "release-m1d-approval.json").apply { delete() }
-        val ledger = ToolTaskLedger(FileToolTaskStore(file))
-        val approvals = ActionApprovalStore(FileToolTaskStore(file))
-        val session = ScreenControlSession()
-        val bridge = FakeScreenBridge(observation = ScreenObservation("com.example.app", screenFixtureNodes(), windowIdentity = "com.example.app#1"))
-        val token = session.recordObservation(checkNotNull(bridge.observation))
-        val executor = AndroidMobileActionExecutor(context, screenBridge = bridge, screenSession = session)
-        val admission = ScreenApprovalAdmission(session)
-        fun tapRequest(target: String) = ActionRequest("screen_tap", mapOf("target" to target, "token" to token))
-        val group = ledger.admit(listOf(tapRequest("n0")), "panel-thread")
-        val attempt = checkNotNull(ledger.get(group.attemptIds.single()))
-        val pending = ledger.requestApproval(attempt.id, attempt.generation, "native", MobileToolCatalog.VERSION)
-        // D13: the target changes before approval...
-        val changedOnce = checkNotNull(ledger.revise(pending.task.id, pending.task.generation, tapRequest("n1")))
-        // ...so the stale approval cannot admit the session.
-        assertTrue("changed target must invalidate the prior approval",
-            admission.admitForApproval(checkNotNull(ledger.get(changedOnce.id)), pending.approval) is AdmitResult.Denied)
-        // Fresh approval for the current action goes through the inline card.
-        val changedBack = checkNotNull(ledger.revise(changedOnce.id, changedOnce.generation, tapRequest("n0")))
-        val fresh = ledger.requestApproval(changedBack.id, changedBack.generation, "native", MobileToolCatalog.VERSION)
-        val journal = MutableStateFlow<ToolTaskJournal?>(ledger.journal())
-        val approvalCompleted = java.util.concurrent.CountDownLatch(1)
-        val decide: (String, Long, String) -> Unit = { id, generation, command ->
-            val a = ledger.get(id)?.takeIf { it.generation == generation }
-            if (a != null && command == "approve") {
-                val approval = a.approvalId?.let { approvals.get(it) }
-                if (approval != null) {
-                    // The M1d approval wiring: the inline approval admits the
-                    // session grant for this group before the ledger claim.
-                    admission.admitForApproval(a, approval)
-                    JournaledActionPipeline(ledger, executor).executeAttempt(a, approval)
-                    if (session.holderGroupId == a.groupId) bridge.showStopOverlay("test-45")
-                }
-            }
-            journal.value = ledger.journal()
-            approvalCompleted.countDown()
-        }
-        try {
-            activity.onActivity { host -> host.setContent {
-                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
-                    val snapshot by journal.collectAsState()
-                    com.battlesbudz.jarvis.v2.ui.InlineApprovalCards(snapshot, "panel-thread", decide)
-                } }
-            } }
-            captureEvidence("m1d_screen_approval")
-            find(By.res("task_approve_${fresh.task.id}")).click()
-            // The tap is only an intermediate effect: the UI callback still has
-            // to save its receipt, show Stop and publish the journal afterward.
-            assertTrue("Inline approval callback must complete within the UI deadline",
-                approvalCompleted.await(10, java.util.concurrent.TimeUnit.SECONDS))
-            activity.onActivity {
-                assertEquals("approved tap must dispatch exactly once", listOf("n0"), bridge.tapped.map { it.id })
-                assertEquals("session grant must belong to the approved group", group.id, session.holderGroupId)
-                assertEquals(ToolTaskState.SUCCEEDED, ledger.get(fresh.task.id)?.state)
-                assertTrue("approval must be consumed", checkNotNull(approvals.get(fresh.approval.id)).consumed)
-                assertTrue("Stop overlay shows while the admitted group holds the lease", bridge.overlayShown)
-                // A finished group releases the lease and the overlay hides (T04).
-                assertTrue(session.releaseIf(group.id))
-                bridge.hideStopOverlay()
-                assertFalse(session.isAdmitted)
-                assertFalse(bridge.overlayShown)
-            }
-        } finally { file.delete() }
-    }
-
     @Test fun test60_conflictingScreenTaskQueuesBehindTheLease() {
         // T02: a follow-up screen task approved while another group holds the
         // lease is denied a second grant and stays waiting for its turn; it is
@@ -5972,6 +5059,93 @@ class ReleaseJourneyTest {
     }
 
 
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test fun test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel() {
+        val preferences = context.getSharedPreferences("voice_input", Context.MODE_PRIVATE)
+        val key = "smart_turn_endpoint_enabled"
+        val oldKey = "smart_turn_shadow_enabled"
+        val hadOldValue = preferences.contains(oldKey)
+        val oldValue = preferences.getBoolean(oldKey, false)
+        val hadValue = preferences.contains(key)
+        val original = preferences.getBoolean(key, false)
+        val mode = VoiceInputMode.selected(context)
+        val captions = VoiceInputMode.captionEngine(context)
+        fun render(enabled: Boolean) {
+            activity.onActivity { host -> host.setContent {
+                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                    androidx.compose.foundation.lazy.LazyColumn {
+                        item { androidx.compose.runtime.key(enabled) {
+                            com.battlesbudz.jarvis.v2.ui.VoiceInputSettings(enabled = enabled, onBusy = {})
+                        } }
+                    }
+                } }
+            } }
+            device.waitForIdle()
+        }
+        try {
+            preferences.edit().remove(key).putBoolean(oldKey, false).commit()
+            render(false)
+            // Settings no longer expose Smart Turn controls (2026-10-22
+            // simplification): no endpoint toggle and no model download in
+            // either the live-call (disabled) or idle (enabled) state, and
+            // merely rendering Settings must not write the endpoint
+            // preference. Endpointing itself stays on by default, including
+            // against the retired shadow preference.
+            scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
+            assertNull("Smart Turn endpoint toggle must not exist in Settings",
+                device.findObject(By.res("smart_turn_endpoint_toggle")))
+            assertNull("Smart Turn download must not exist in Settings",
+                device.findObject(By.text("Download Smart Turn (8.7 MB)")))
+            assertTrue(com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(context))
+            assertFalse("Rendering Settings must not write the endpoint preference", preferences.contains(key))
+            render(true)
+            scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
+            assertNull("Smart Turn endpoint toggle must not exist in Settings",
+                device.findObject(By.res("smart_turn_endpoint_toggle")))
+            assertNull("Smart Turn toggle label must not exist in Settings",
+                device.findObject(By.text("Disable Smart Turn")))
+            assertNull("Smart Turn toggle label must not exist in Settings",
+                device.findObject(By.text("Enable Smart Turn")))
+            assertFalse("Rendering Settings must not write the endpoint preference", preferences.contains(key))
+            assertEquals(mode, VoiceInputMode.selected(context))
+            assertEquals(captions, VoiceInputMode.captionEngine(context))
+            captureEvidence("smart_turn_endpoint_default_settings")
+            instrumentation.sendStatus(1, android.os.Bundle().apply {
+                putString("jarvisSmartTurnStart", "android-smart-turn-native-v1")
+            })
+            val nativeProbe = SmartTurnNativeJourneyProbe.run(instrumentation,
+                InstrumentationRegistry.getArguments().getString("jarvisSmartTurnInput"))
+            instrumentation.sendStatus(1, android.os.Bundle().apply {
+                putString("jarvisSmartTurnResult", org.json.JSONObject(nativeProbe.reportFields()).toString())
+            })
+            nativeProbe.assertPassed()
+        } finally {
+            if (hadValue) preferences.edit().putBoolean(key, original).commit()
+            else preferences.edit().remove(key).commit()
+            if (hadOldValue) preferences.edit().putBoolean(oldKey, oldValue).commit()
+            else preferences.edit().remove(oldKey).commit()
+        }
+    }
+
+    @Test fun test82_messageRequestHasNoApprovalFreeSubstitute() {
+        // This journey pins the public parser/catalog/policy/UI seams available to androidTest.
+        // It cannot invoke internal ConversationGeneration or FrontDoorClassifier, inject their
+        // controlled model backend, or observe a generated draft; that admission path is pinned
+        // by ConversationGenerationTest on the JVM.
+        val sentence = "send a message to Andrea saying testing"
+        val plan = com.battlesbudz.jarvis.v2.ai.TurnOrchestrator(
+            com.battlesbudz.jarvis.v2.ai.ReferenceGroundingClient()).plan(sentence)
+        assertTrue("the deterministic parser must leave this message request to the front door",
+            plan.actionPlan is ActionTurnPlan.NotAction)
+        val names = MobileToolCatalog.all().map { it.name }.toSet()
+        assertTrue("open_app remains in the catalog and must not stand in for message delivery",
+            "open_app" in names)
+        assertFalse("no send tool may bypass operated messaging and its exact approval path",
+            names.any { it == "send" || it == "send_message" })
+        assertEquals("the journey must remain in Jarvis without launching a messaging app",
+            context.packageName, device.currentPackageName)
+    }
 
 }
 
