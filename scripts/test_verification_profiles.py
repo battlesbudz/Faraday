@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import subprocess
+import sys
 from verification.artifacts import ArtifactError
 from verification.profiles import (artifact_name, artifact_requirements, load_profiles, PROFILES,
                                    select_artifacts)
@@ -18,6 +21,37 @@ class ProfileContractTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / 'profiles.json'
+
+    def test_matrix_only_filters_in_contract_order_and_rejects_unknown_or_empty_ids(self):
+        script = Path(__file__).parent / 'verification' / 'profiles.py'
+        result = subprocess.run([sys.executable, str(script), 'matrix', '--only', '36-16k-normal,30-phone-normal'],
+                                capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        matrix = json.loads(result.stdout)
+        self.assertEqual(['30-phone-normal', '36-16k-normal'], [p['id'] for p in matrix['include']])
+        for value in ('', 'unknown-profile', '30-phone-normal,'):
+            with self.subTest(value=value):
+                failed = subprocess.run([sys.executable, str(script), 'matrix', '--only', value],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(0, failed.returncode)
+
+    def test_select_scope_file_filters_profile_requirements(self):
+        import verification.profiles as profiles_module
+        scope_path = Path(self.temp.name) / 'scope.json'
+        scope_path.write_text(json.dumps({'schema': 1, 'mode': 'scoped', 'profiles': ['36-16k-normal']}))
+        manifest_path = Path(self.temp.name) / 'manifest.json'
+        manifest_path.write_text('{}')
+        requirements_seen = []
+        def selected(*args, **kwargs):
+            requirements_seen.extend(kwargs['requirements'])
+            return [{'id': 456}]
+        with patch.object(profiles_module, 'select_artifacts', side_effect=selected), \
+             patch.object(sys, 'argv', ['profiles.py', 'select', '--manifest', str(manifest_path), '--run-id', '1',
+                                        '--head-sha', 'a' * 40, '--scope-file', str(scope_path)]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, profiles_module.main())
+        self.assertEqual(1, len(requirements_seen))
+        self.assertIn('36-16k-normal', requirements_seen[0][0])
 
     def test_all_declared_profiles_have_unique_required_artifacts_and_producers(self):
         profiles = load_profiles()

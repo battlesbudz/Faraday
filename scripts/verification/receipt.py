@@ -207,6 +207,8 @@ def acoustic_results(root, source_commit):
 
 def consolidate(root, source_commit, pr_head, run_url, needs):
     scenarios = json.loads(SCENARIOS.read_text())
+    scope_path = root / 'jarvis-journey-scope' / 'scope.json'
+    scope = None
     result = {'schema': 2, 'passed': False, 'source_commit': source_commit,
               'pr_head': pr_head, 'run_url': run_url, 'errors': [], 'variants': [],
               'release_approved': False,
@@ -216,6 +218,7 @@ def consolidate(root, source_commit, pr_head, run_url, needs):
                               for item in scenarios['not_covered']],
               'provenance': 'Same-run GitHub Actions artifacts; APK bytes rehashed. Not an external attestation.'}
     errors = result['errors']
+    result['journey_scope'] = {'mode': 'full'}
     if not re.fullmatch('[0-9a-f]{40}', source_commit) or (pr_head and not re.fullmatch('[0-9a-f]{40}', pr_head)):
         errors.append('Invalid source revision')
     for job in ('build-release', 'prepare-upgrade-baseline', 'verify-release', 'verify-native-pages', 'verify-recorded-audio'):
@@ -239,6 +242,28 @@ def consolidate(root, source_commit, pr_head, run_url, needs):
         errors.append(f'Recorded audio evidence: {error}')
     try:
         profiles = load_profiles()
+        if scope_path.exists():
+            scope = json.loads(scope_path.read_text())
+            known_profiles = {item['id'] for item in profiles}
+            if (not isinstance(scope, dict) or scope.get('schema') != 1 or
+                    scope.get('mode') not in ('full', 'scoped') or
+                    not isinstance(scope.get('profiles'), list) or not scope['profiles'] or
+                    len(set(scope['profiles'])) != len(scope['profiles']) or
+                    not set(scope['profiles']) <= known_profiles):
+                raise ValueError('Invalid journey scope manifest')
+            if scope['mode'] == 'scoped':
+                tests = scope.get('tests')
+                if (not isinstance(tests, list) or not tests or len(set(tests)) != len(tests) or
+                        not set(tests) <= set(scenarios['tests'])):
+                    raise ValueError('Invalid scoped journey tests')
+            profiles = [item for item in profiles if item['id'] in set(scope['profiles'])]
+            result['journey_scope'] = scope
+            if scope['mode'] == 'scoped':
+                result['not_covered'].append(
+                    f"Journey gate scoped to this change (areas: {', '.join(scope.get('areas', []))}): "
+                    f"{len(scope['tests'])} of {len(scenarios['tests'])} journey tests on "
+                    f"{len(profiles)} of {len(known_profiles)} profiles; full gate runs at the merge-back cadence.")
+        expected_tests = scope.get('tests') if scope and scope['mode'] == 'scoped' else scenarios['tests']
         result['required_profiles'] = profiles
     except (OSError, ValueError, TypeError) as error:
         errors.append(f'Emulator profile contract: {error}')
@@ -262,11 +287,14 @@ def consolidate(root, source_commit, pr_head, run_url, needs):
                 raise ValueError('Wrong emulator API')
             if str(report.get('device', {}).get('page_size')) != str(profile['page_size']):
                 raise ValueError('Wrong emulator page size')
-            raw = instrumentation_results((folder / 'instrumentation.txt').read_text(), scenarios['tests'], scenarios['class'])
+            raw = instrumentation_results((folder / 'instrumentation.txt').read_text(), expected_tests, scenarios['class'])
+            expected_report_scope = {'mode': scope['mode'] if scope else 'full', 'tests': expected_tests}
+            if scope is not None and report.get('journey_scope') != expected_report_scope:
+                raise ValueError('Journey scope report disagrees with manifest')
             if not raw['passed'] or raw != report.get('instrumentation'):
                 raise ValueError('Raw instrumentation is incomplete or disagrees with report')
-            for name in ['first-launch', 'final', 'after-process-restart', *scenarios['tests']]:
-                base = folder / 'tests' if name in scenarios['tests'] else folder
+            for name in ['first-launch', 'final', 'after-process-restart', *expected_tests]:
+                base = folder / 'tests' if name in expected_tests else folder
                 tree = snapshot_result(base, name)
                 if name == 'after-process-restart' and scenarios['restart_model'] not in [n.get('text') for n in tree.iter('node')]:
                     raise ValueError('Selection did not persist across process restart')

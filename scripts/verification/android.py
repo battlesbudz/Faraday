@@ -196,7 +196,7 @@ class Device:
 
     def instrument(self, test_class, tests, evidence_folder, timeout=600, boundary=None, foldable=False, expected_page_size=4096, smart_turn_input=None):
         """Stream explicit test handshakes so adb can interrupt/change the real target."""
-        selector = test_class if len(tests) != 1 else f"{test_class}#{tests[0]}"
+        selector = ",".join(f"{test_class}#{test}" for test in tests)
         args = ["am", "instrument", "-w", "-r", "-e", "class", selector,
                 "-e", "jarvisEvidenceDir", evidence_folder, "-e", "jarvisFoldable", str(foldable).lower(),
                 "-e", "jarvisExpectedPageSize", str(expected_page_size)]
@@ -429,7 +429,23 @@ def verify(args):
     report["profile"] = profile
     gc_setup = None
     smart_turn_input = None
-    evidence_tests = (list(scenarios["tests"]) + list(layout["tests"]) +
+    scope = None
+    main_tests = list(scenarios["tests"])
+    if getattr(args, "journey_scope", None):
+        scope = json.loads(Path(getattr(args, "journey_scope", None)).read_text())
+        if not isinstance(scope, dict) or scope.get("schema") != 1 or scope.get("mode") not in ("full", "scoped"):
+            raise RuntimeError("Invalid journey scope manifest")
+        if scope["mode"] == "scoped":
+            candidate = scope.get("tests")
+            required = {"test01_setupRequiresAnInstalledModel", "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel"}
+            if (not isinstance(candidate, list) or not candidate or
+                    not all(isinstance(name, str) for name in candidate) or
+                    len(set(candidate)) != len(candidate) or
+                    not set(candidate) <= set(scenarios["tests"]) or not required <= set(candidate)):
+                raise RuntimeError("Scoped journey tests violate the release invariants")
+            main_tests = candidate
+    report["journey_scope"] = {"mode": scope["mode"] if scope else "full", "tests": main_tests}
+    evidence_tests = (list(main_tests) + list(layout["tests"]) +
                       [phase["test"] for phase in lifecycle["upgrade"].values()] +
                       [phase["test"] for phase in lifecycle["phases"].values()])
 
@@ -558,7 +574,8 @@ def verify(args):
         if gc_setup is not None:
             gc_setup.verify_app(PACKAGE)
         device.snapshot("first-launch")
-        report["instrumentation"], _ = instrument_phase(scenarios, "instrumentation.txt",
+        main_contract = dict(scenarios, tests=main_tests)
+        report["instrumentation"], _ = instrument_phase(main_contract, "instrumentation.txt",
                                                        timeout=profile["instrumentation_timeout"],
                                                        model_input=smart_turn_input.remote_model)
         report["smart_turn_native"] = smart_turn_result((out / "instrumentation.txt").read_text())
@@ -675,6 +692,7 @@ def main():
     run.add_argument("--out", required=True, help="New evidence directory; existing evidence is never overwritten")
     run.add_argument("--source-commit", required=True)
     run.add_argument("--pr-head", default="")
+    run.add_argument("--journey-scope")
     run.add_argument("--allow-emulator-reset", action="store_true")
     control = sub.add_parser("control", help="Interactive controls for a running emulator; never resets app data")
     control.add_argument("action", choices=["snapshot", "launch", "tap", "swipe", "text", "back"])
