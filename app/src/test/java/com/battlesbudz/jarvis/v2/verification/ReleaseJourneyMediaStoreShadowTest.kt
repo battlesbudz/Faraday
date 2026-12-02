@@ -1,6 +1,12 @@
 package com.battlesbudz.jarvis.v2.verification
 
 import android.content.Context
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import com.battlesbudz.jarvis.v2.ai.LocalModelSpec
 import com.battlesbudz.jarvis.v2.ai.ModelStore
@@ -11,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -30,11 +37,13 @@ class ReleaseJourneyMediaStoreShadowTest {
         val file = store.fileFor(spec)
         val preferences = context.getSharedPreferences("model_setup", android.content.Context.MODE_PRIVATE)
         val key = "sha256_${spec.id}"
-        // Robolectric's Downloads provider does not retain inserted MediaStore
-        // bytes for subsequent openInputStream calls. Feed ModelStore the same
-        // selected bytes through a file URI; the device journey covers Downloads.
+        // ModelStore imports through ContentResolver, so expose the fixture as
+        // a provider-backed content URI as OpenDocument does on device.
         val source = File(context.cacheDir, spec.fileName).apply { writeBytes(bytes) }
-        val uri = android.net.Uri.fromFile(source)
+        val provider = ModelImportFixtureProvider(source)
+        provider.attachInfo(context, ProviderInfo().apply { authority = "release-model-import"; packageName = context.packageName })
+        ShadowContentResolver.registerProviderInternal("release-model-import", provider)
+        val uri = Uri.parse("content://release-model-import/${spec.fileName}")
         try {
             assertTrue(store.importModel(uri, spec).isSuccess)
             assertTrue(store.hasModel(spec))
@@ -79,3 +88,14 @@ class ReleaseJourneyMediaStoreShadowTest {
             edit.commit()
         }
     }}
+
+private class ModelImportFixtureProvider(private val source: File) : ContentProvider() {
+    override fun onCreate() = true
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = "application/octet-stream"
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
+        ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
+}

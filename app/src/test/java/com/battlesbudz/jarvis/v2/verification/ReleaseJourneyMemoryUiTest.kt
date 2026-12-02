@@ -86,7 +86,9 @@ class ReleaseJourneyMemoryUiTest {
         val indigo = "I prefer indigo notebooks for verification"
         val persistent = "I prefer persistent amber tea for verification"
         fun addManual(content: String, category: String, topic: String) {
-            clickTag("memory_new"); txt("Add a memory").assertExists()
+            // The harness composes this dialog trigger in the viewport; its
+            // parent is not a scroll container in this route.
+            tag("memory_new").performClick(); txt("Add a memory").assertExists()
             input("memory_new_content", content)
             tag("memory_category_$category").performScrollTo().performClick()
             input("memory_topic_input", topic)

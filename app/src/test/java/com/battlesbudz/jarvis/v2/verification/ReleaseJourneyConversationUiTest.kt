@@ -9,6 +9,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -69,18 +74,28 @@ class ReleaseJourneyConversationUiTest {
         val memoryFile = File(context.cacheDir, "release-memory-overlay.json").apply { delete() }
         val queueFull = AtomicBoolean(true); val forceChat = androidx.compose.runtime.mutableStateOf(false)
         val forceChatConsumed = AtomicInteger(); val forceChatAck = java.util.concurrent.CountDownLatch(1)
+        val activeScreen = mutableStateOf<(@androidx.compose.runtime.Composable () -> Unit)?>(null)
+        val screenRevision = mutableIntStateOf(0)
+        compose.setContent { MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) { key(screenRevision.intValue) { activeScreen.value?.invoke() } } } }
+        fun show(content: @androidx.compose.runtime.Composable () -> Unit) { compose.runOnIdle { activeScreen.value = content; screenRevision.intValue++ }; compose.waitForIdle() }
         try {
-            mount {
+            show {
+                var showingMemory by remember { mutableStateOf(false) }
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
                 ConversationScreen(history, busy, callState,
                     onSend = { _, attachment -> sends.incrementAndGet(); if (attachment != null) "Attachments are unavailable while a Voice Call is active." else if (queueFull.get()) "Voice Call input queue is full. Wait for the current turn." else null },
                     selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false), onSelectConversation = { null },
                     onEndVoice = { done -> ends.incrementAndGet(); done("Voice Call ended.") }, onOpenVoiceCalls = {}, resumedVoice = false,
+                    onOpenMemory = { showingMemory = true },
                     forceChatDestination = forceChat.value, onForceChatConsumed = { forceChatConsumed.incrementAndGet(); forceChat.value = false; forceChatAck.countDown() },
                     voiceContent = { visible, _, _, _ -> if (visible) VoiceCallOverlay.Bubble(
                         phase = "Listening", status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
                         level = .2f, active = true, microphonePaused = false, canStart = false,
                         stopReplyAvailable = false, onStart = {}, onStopReply = {}, onToggleMicrophone = {},
                         onEndCall = { ends.incrementAndGet() }, transcriptSpeaker = "", transcript = "") })
+                if (showingMemory) MemoryScreen(memoryOs = MemoryOs(memoryFile), onBack = { showingMemory = false }, callActive = true,
+                    onOpenChat = { forceChat.value = true; showingMemory = false })
+                }
             }
             VoiceSessionUi.status.value = "Voice Call is listening — controlled fixture with a deliberately long status that must not hide End call on a narrow screen."
             VoiceSessionUi.armed.value = true
@@ -93,7 +108,7 @@ class ReleaseJourneyConversationUiTest {
             tag("voice_tab").assertDoesNotExist(); tag("chat_tab").assertDoesNotExist()
             click("voice_call_open"); tag("voice_call_overlay").assertExists(); back()
             assertEquals("Back leaves the call bubble open without ending the call", 0, ends.get()); tag("voice_call_overlay").assertExists()
-            compose.runOnIdle { forceChat.value = true }
+            click("memory_open"); text("Memory").assertExists(); click("memory_nav_chat")
             compose.waitUntil(15_000) { forceChatAck.count == 0L }
             assertTrue("Memory return must be consumed before checking the shared call surface", forceChatAck.count == 0L)
             tag("chat_composer").assertExists(); tag("voice_call_overlay").assertExists()
@@ -124,7 +139,7 @@ class ReleaseJourneyConversationUiTest {
             val combinedGroup = combinedLedger.admit(listOf(ActionRequest("set_volume", mapOf("level" to "25"))), appHistory.current.value.id, ToolAuthority.EXACT_APPROVAL)
             val combinedChoice = ActionDispatchGate(combinedApprovals, combinedLedger).prepare(checkNotNull(combinedLedger.get(combinedGroup.attemptIds.single())))
             val combinedJournal = MutableStateFlow<ToolTaskJournal?>(combinedLedger.journal()); val callsBeforeRoute = ends.get()
-            mount {
+            show {
                 JarvisApp(store = fixtureStore, conversationHistory = appHistory, chatBusy = busy, callState = callState,
                     onSendChat = { _, _ -> null }, onSelectConversation = { null }, onSelectModel = { null }, onDeleteModel = { null },
                     voicePlayback = MutableStateFlow(VoicePlaybackFrame()), voiceModelStore = TtsModelStore(fixtureContext), phoneTasks = combinedJournal,
@@ -147,7 +162,7 @@ class ReleaseJourneyConversationUiTest {
             click("memory_open"); click("memory_nav_voice"); tag("voice_call_overlay").assertExists(); tag("chat_composer").assertExists()
             assertEquals("Memory-to-Voice must preserve the same call", callsBeforeRoute, ends.get()); VoiceSessionUi.armed.value = false; fixtureRoot.deleteRecursively()
 
-            mount { androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) { androidx.compose.material3.Text("Underlying call surface"); MemoryScreen(memoryOs = MemoryOs(memoryFile), onBack = { memoryBacks.incrementAndGet() }, callActive = true, callStatus = "A deliberately long controlled call status that must keep the End call action visible on a narrow screen.", onEndCall = { done -> ends.incrementAndGet(); done("Voice Call ended.") }) } }
+            show { androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) { androidx.compose.material3.Text("Underlying call surface"); MemoryScreen(memoryOs = MemoryOs(memoryFile), onBack = { memoryBacks.incrementAndGet() }, callActive = true, callStatus = "A deliberately long controlled call status that must keep the End call action visible on a narrow screen.", onEndCall = { done -> ends.incrementAndGet(); done("Voice Call ended.") }) } }
             text("Memory").assertExists(); tag("memory_back").performClick()
             val memoryEnd = tag("voice_call_end").getUnclippedBoundsInRoot()
             val memoryRootBounds = compose.onRoot().getUnclippedBoundsInRoot()
@@ -209,9 +224,13 @@ class ReleaseJourneyConversationUiTest {
         val textOnlyModel = LocalModelSpec("text-only-fixture", "fixture.bin", recommendedGpu = false)
         val audioSent = AtomicReference<ChatAttachment?>(); val rawPcm = ByteArray(3200) { (it % 127).toByte() }; val cancellations = AtomicInteger()
         VoiceSessionUi.armed.value = false
-        fun renderModel(model: LocalModelSpec) = mount {
+        val selectedModel = mutableStateOf(textOnlyModel)
+        val renderRevision = mutableIntStateOf(0)
+        compose.setContent {
+            MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                key(renderRevision.intValue) {
             ConversationScreen(history, MutableStateFlow(false), MutableStateFlow(VoiceSessionState.PASSIVE_LISTENING),
-                onSend = { text, attachment -> history.appendUser(text, attachment); audioSent.set(attachment); sends.incrementAndGet(); null }, selectedModel = model,
+                onSend = { text, attachment -> history.appendUser(text, attachment); audioSent.set(attachment); sends.incrementAndGet(); null }, selectedModel = selectedModel.value,
                 onSelectConversation = { null }, onEndVoice = {}, onOpenVoiceCalls = {}, resumedVoice = false,
                 dictationFactory = { val number = sessions.incrementAndGet(); object : ChatDictation {
                     val result = CompletableDeferred<ByteArray>()
@@ -219,8 +238,11 @@ class ReleaseJourneyConversationUiTest {
                     override fun finish() { result.complete(rawPcm) }
                     override suspend fun transcribe(pcm: ByteArray, onStatus: (String) -> Unit): String { transcribes.incrementAndGet(); if (number == 3 || number == 5) error("No speech detected. Try recording again."); return "dictated words" }
                 } }, voiceContent = { _, _, _, _ -> })
+                }
+            } }
         }
-        renderModel(textOnlyModel); tag("chat_attach_audio").assertDoesNotExist()
+        fun renderModel(model: LocalModelSpec) { compose.runOnIdle { selectedModel.value = model; renderRevision.intValue++ }; compose.waitForIdle() }
+        tag("chat_attach_audio").assertDoesNotExist()
         type("chat_composer", "Existing draft"); click("chat_voice_input"); compose.waitForIdle(); tag("dictation_status").assertExists()
         tag("voice_call_open").assertDoesNotExist(); tag("dictation_send").assertIsNotEnabled(); tag("chat_send").assertDoesNotExist()
         click("dictation_stop"); tag("chat_composer").assertTextContains("Existing draft dictated words"); assertEquals("Dictation must not send a message", 0, sends.get())
