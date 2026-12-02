@@ -124,7 +124,11 @@ class AppControlPairingSectionTest {
     private fun simulateAccessibilityRunning() {
         val serviceController = Robolectric.buildService(ScreenControlService::class.java).create()
         simulatedAccessibilityService = serviceController
-        serviceController.get().onServiceConnected()
+        val service = serviceController.get()
+        val method = android.accessibilityservice.AccessibilityService::class.java
+            .getDeclaredMethod("onServiceConnected")
+        method.isAccessible = true
+        method.invoke(service)
     }
 
     @Test fun realVoiceCallSettingsDialogContainsThePairingEntryPoint() {
