@@ -202,7 +202,11 @@ internal class VoiceTurnRecognition(
             "engine=${request.asrEngine.id} transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete\n" +
                 "asr=$asrTranscript\nresolved=$transcript")
         if (asrTranscript.isBlank()) diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_decode",
-            prepared.activeCapture.finalRecognitionEvidence ?: "attempted=0 decoded=0 emptyReason=no_segments noSpeechMeasure=unavailable")
+            (prepared.activeCapture.finalRecognitionEvidence ?: "attempted=0 decoded=0 emptyReason=no_segments noSpeechMeasure=unavailable") +
+                " finalAsrStatus=${prepared.correction?.finalAsrStatus ?: prepared.activeCapture.finalAsrStatus}" +
+                " captionFinalizationReason=${prepared.correction?.captionFinalizationReason ?: prepared.activeCapture.captionFinalizationReason}")
+        if (prepared.correction == null) diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "caption_finalization",
+            "finalAsrStatus=${prepared.activeCapture.finalAsrStatus} captionFinalizationReason=${prepared.activeCapture.captionFinalizationReason}")
         if (asrTranscript.isBlank()) {
             diagnosticRecorder.recordImportant("Voice audio fallback finished: chars=${transcript.length} source=gemma")
         }

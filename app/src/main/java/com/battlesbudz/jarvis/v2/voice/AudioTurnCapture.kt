@@ -66,8 +66,6 @@ class AudioTurnCapture(
     /** Pure verdict over already-final evidence; rejection reuses this capture's existing reset path. */
     private val rejectFinalCandidate: (String, Long?) -> Boolean = { _, _ -> false },
     private val nowNs: () -> Long = System::nanoTime,
-    /** Ordinary native audio only; caller checks playback-tail risk using the actual onset. */
-    private val canRetireIdleCaption: (Long?) -> Boolean = { false },
     private val nativePauseObserver: NativePauseObserver? = null,
     private val nativePauseTurnId: String = "",
     private val nativePauseGeneration: Long = 0,
@@ -104,7 +102,7 @@ class AudioTurnCapture(
         private set
     @Volatile var finalRecognitionEvidence: String? = null
         private set
-    /** Observational only: a skipped caption is never reported as final ASR. */
+    /** Records whether the endpoint transcriber produced a final recognition result. */
     @Volatile var finalAsrStatus: String = "pending"
         private set
     @Volatile var captionFinalizationReason: String = "not_attempted"
@@ -200,8 +198,6 @@ class AudioTurnCapture(
         var lastLevelLogAt = startedAt
         var pendingEndpoint = false
         var finalNativeEndpointGuard: AdaptiveTurnEnd.Decision? = null
-        var retiredCaptionAtPendingEndpoint = false
-        var skippedSmartCaptionAtPendingEndpoint = false
         var quietEvidenceUsed = false
         var unconfirmedOnsetAt: Long? = null
         val followupEvidence = FollowupSpeechEvidence()
@@ -260,12 +256,10 @@ class AudioTurnCapture(
                         // (build 1697, call ee63fa69). A genuine onset still invalidates
                         // once the detector confirms it (96 ms confirmation window).
                         if (pendingEndpoint && decision.isSpeech) {
-                            if (!skippedSmartCaptionAtPendingEndpoint) (transcriber as? SegmentedTranscriber)?.resumeAfterEndpoint()
-                            skippedSmartCaptionAtPendingEndpoint = false
+                            (transcriber as? SegmentedTranscriber)?.resumeAfterEndpoint()
                             pendingEndpoint = false
                             asrRecoveryAttempts = 0
                             finalNativeEndpointGuard = null
-                            retiredCaptionAtPendingEndpoint = false
                             resumedAudio = pendingAudio.snapshot(); pendingAudio.clear()
                             onSpeechResumed()
                             endpointDeferrals += "resumed_speech"
@@ -560,7 +554,7 @@ class AudioTurnCapture(
                             retainedPreRollSampleCount = null
                             followupEvidence.reset(); followupAdmittedWithoutLiveWords = false; initialEvidenceAvailable = false; recoveryAudio.clear(); asrRecoveryAttempts = 0
                             lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
-                            pendingEndpoint = false; finalNativeEndpointGuard = null; retiredCaptionAtPendingEndpoint = false; skippedSmartCaptionAtPendingEndpoint = false
+                            pendingEndpoint = false; finalNativeEndpointGuard = null
                             pendingAudio.clear(); recognitionIssue = null
                             firstSpeechCaptureAtMs = null; firstSpeechAt = null; firstPartialAfterSpeechMs = null; lastPartial = ""
                             quietEvidence.reset(); quietEvidenceUsed = false; turnEnd.reset()
@@ -581,60 +575,28 @@ class AudioTurnCapture(
                         }
                         if (hasSpeech) {
                             val finishAt = nowMs()
-                            if ((retiredCaptionAtPendingEndpoint || skippedSmartCaptionAtPendingEndpoint) && reason != "trailing_silence") {
-                                // Explicit stop/capacity are guarded endpoints even if an earlier
-                                // silence proposal retired captions before hardware drain.
-                                if (!skippedSmartCaptionAtPendingEndpoint) (transcriber as? SegmentedTranscriber)?.resumeAfterEndpoint()
-                                skippedSmartCaptionAtPendingEndpoint = false
-                                retiredCaptionAtPendingEndpoint = false
-                                pendingEndpoint = false
-                                // Every pending frame was retained acoustically but skipped by
-                                // ASR. Replay that exact tail once before guarded finalization.
-                                transcriber?.observeSpeech(decision.isSpeech)
-                                val guardedTail = pendingAudio.snapshot()
-                                pendingAudio.clear()
-                                if (guardedTail.isNotEmpty()) transcriber?.accept(guardedTail, allowPartial = false)
-                            }
-                            // Whisper text is the authoritative request and must be finalized.
-                            // Segmented native captions also retain their finalization/recovery.
-                            // The caption omission is the one consumer of a binding
-                            // COMPLETE that still honors the Smart Turn route gate.
-                            // The gate is closed exactly when the final transcript is
-                            // required evidence (the factory closes it when a follow-up
-                            // transcript is needed for playback-echo rejection), and a
-                            // skipped caption would leave acceptance with no transcript
-                            // to reject the echo against, submitting the echo audio as
-                            // the request. The verdict itself still binds under
-                            // DEADLINE; only the omission is gated.
-                            val skipSmartCaption = captionOnly && unsegmented && smartComplete && smartRouteAllowed &&
+                            // Smart Turn COMPLETE remains the stop authority. Every available
+                            // transcriber still produces the transcript of record here.
+                            val smartCaptionComplete = captionOnly && unsegmented && smartComplete && smartRouteAllowed &&
                                 reason == "trailing_silence"
                             captionFinalizationReason = when {
-                                skipSmartCaption -> "smart_turn_complete_native_audio"
-                                retiredCaptionAtPendingEndpoint -> "clean_native_idle_pending_drain"
+                                smartCaptionComplete -> "smart_turn_complete_native_audio_finalized"
+                                captionOnly && pendingEndpoint -> "pending_endpoint"
                                 !captionOnly -> "authoritative_asr"
                                 reason != "trailing_silence" -> "endpoint_$reason"
                                 !audioIsComplete -> "incomplete_audio"
-                                pendingEndpoint -> "pending_endpoint"
                                 quietEvidenceUsed -> "quiet_asr_evidence"
                                 followupEvidence.strongMs < 240 -> "short_strong_audio"
-                                !canRetireIdleCaption(firstSpeechCaptureAtMs) -> "route_or_playback_guard"
-                                transcriber?.retireIdleCaption() == true -> "clean_native_idle"
+                                needsFinalTranscript(firstSpeechCaptureAtMs) -> "route_or_playback_guard"
+                                captionOnly -> "clean_native_idle_finalized"
                                 else -> "worker_busy_or_unsupported"
                             }
-                            val idleCaptionRetired = retiredCaptionAtPendingEndpoint || captionFinalizationReason == "clean_native_idle"
-                            retiredCaptionAtPendingEndpoint = idleCaptionRetired
                             // Provisional display words never become final request/echo/control
                             // evidence. Native PCM is already the request on this eligible path.
-                            val rawFinal = if (idleCaptionRetired || skipSmartCaption) "" else transcriber?.finish().orEmpty().trim()
-                            skippedSmartCaptionAtPendingEndpoint = skipSmartCaption
-                            finalAsrStatus = when {
-                                skipSmartCaption -> "skipped_smart_turn_caption"
-                                idleCaptionRetired -> "skipped_idle_caption"
-                                transcriber == null -> "unavailable"
-                                else -> "finalized"
-                            }
+                            val rawFinal = transcriber?.finish().orEmpty().trim()
+                            finalAsrStatus = if (transcriber == null) "unavailable" else "finalized"
                             if (captionOnly) log("caption_finalization reason=$captionFinalizationReason " +
-                                "newFinalDecodeSkipped=${idleCaptionRetired || skipSmartCaption} finalAsrStatus=$finalAsrStatus " +
+                                "newFinalDecodeSkipped=false finalAsrStatus=$finalAsrStatus " +
                                 "strongAudioMs=${followupEvidence.strongMs}")
                             finalDecodeMs += nowMs() - finishAt
                             currentCoroutineContext().ensureActive()
@@ -792,8 +754,6 @@ class AudioTurnCapture(
                                 lastPartial = ""
                                 pendingEndpoint = false
                                 finalNativeEndpointGuard = null
-                                retiredCaptionAtPendingEndpoint = false
-                                skippedSmartCaptionAtPendingEndpoint = false
                                 lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
                                 asrRecoveryAttempts = 0
                                 turnEnd.reset()

@@ -95,10 +95,6 @@ internal class VoiceTurnCaptureFactory(
             canUseNativePause = { onset ->
                 plan.directAudioTurn && comparison == null && retainedPcmObserver != null && !needsFollowupTranscript(onset)
             },
-            canRetireIdleCaption = { onset ->
-                plan.directAudioTurn && plan.captionAsrEnabled && plan.asrEngine == AsrEngine.WHISPER &&
-                    comparison == null && retainedPcmObserver != null && !needsFollowupTranscript(onset)
-            }
         )
     }
 }

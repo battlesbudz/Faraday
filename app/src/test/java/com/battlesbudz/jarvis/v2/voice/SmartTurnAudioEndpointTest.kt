@@ -282,13 +282,13 @@ class SmartTurnAudioEndpointTest {
         }
     }
 
-    @Test fun completeNativeAudioDoesNotDecodeOrLetCaptionTextVetoButClosesSameOwner() = runBlocking<Unit> {
+    @Test fun completeNativeAudioFinalDecodesWithoutLettingCaptionTextVetoAndClosesSameOwner() = runBlocking<Unit> {
         val r = Rig(this, captions = true)
         try {
             r.startPause(); r.result(.9f, 765); r.completeWav()
-            assertEquals(0, r.finalCalls); assertTrue(r.captionClosed)
-            assertEquals("skipped_smart_turn_caption", r.capture.finalAsrStatus)
-            assertEquals("", r.capture.finalTranscript)
+            assertEquals(1, r.finalCalls); assertTrue(r.captionClosed)
+            assertEquals("finalized", r.capture.finalAsrStatus)
+            assertEquals("what is the", r.capture.finalTranscript)
         } finally { r.close() }
     }
 
@@ -983,8 +983,8 @@ class SmartTurnAudioEndpointTest {
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals(800_000_000L, r.capture.endpointDecisionAtNs)
             r.completeWav()
-            assertEquals("skipped_smart_turn_caption", r.capture.finalAsrStatus)
-            assertEquals("", r.capture.finalTranscript)
+            assertEquals("finalized", r.capture.finalAsrStatus)
+            assertEquals("what is the", r.capture.finalTranscript)
         } finally { r.close() }
     }
 
@@ -1007,7 +1007,7 @@ class SmartTurnAudioEndpointTest {
             r.completeWav()
             assertEquals(1, r.finalCalls)
             assertEquals("finalized", r.capture.finalAsrStatus)
-            assertNotEquals("smart_turn_complete_native_audio", r.capture.captionFinalizationReason)
+            assertEquals("smart_turn_complete_native_audio_finalized", r.capture.captionFinalizationReason)
             assertEquals("what is the", r.capture.finalTranscript)
         } finally { r.close() }
     }

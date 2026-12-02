@@ -14,6 +14,7 @@ import com.battlesbudz.jarvis.v2.runtime.AcceptedActionConversation
 import com.battlesbudz.jarvis.v2.runtime.AcceptedVoiceActionCoordinator
 import com.battlesbudz.jarvis.v2.runtime.RuntimeVoiceResources
 import com.battlesbudz.jarvis.v2.voice.*
+import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.UUID
@@ -131,6 +132,63 @@ class VoiceTurnRunnerTest {
             override suspend fun stop() { microphoneStops++; order += "microphone stopped" }
         }
 
+        /** Drives the production recognition stage and reads its real recorder evidence export. */
+        suspend fun recognizeForEvidence(transcript: String, status: String, reason: String,
+                                         correction: CapturedVoiceTurn? = null): org.json.JSONArray {
+            val callId = controller.beginCall(history.current.value.id).id
+            val request = VoiceTurnRequest(null, null, false, false, AsrEngine.WHISPER,
+                TtsEngine.PIPER_NORTHERN, UUID.randomUUID().toString(), false)
+            observation = VoiceTurnObservation(context, request, history.current.value.id,
+                benchmarkStore, benchmarks, recorder, asr, tts, store)
+            val lifetime = VoiceTurnLifetime(scope, createLease(), false).also { it.expectedResourceCall = callId }
+            val captureInput = object : AudioInput {
+                override val sampleRateHz = 16_000
+                override val channelCount = 1
+                override fun chunks() = emptyFlow<ByteArray>()
+                override suspend fun start() = Unit
+                override suspend fun stop() = Unit
+            }
+            val capture = AudioTurnCapture(captureInput, scope, createDetector = {
+                object : SpeechDetector {
+                    override fun accept(pcm: ByteArray) = SpeechDecision(false, 0f)
+                    override fun close() = Unit
+                }
+            })
+            setPrivate(capture, "finalTranscript", transcript)
+            setPrivate(capture, "finalAsrStatus", status)
+            setPrivate(capture, "captionFinalizationReason", reason)
+            setPrivate(capture, "hasSpeech", true)
+            setPrivate(capture, "recognitionIssue", correction?.recognitionIssue)
+            if (correction == null) {
+                val completed = AudioTurnCapture::class.java.getDeclaredField("turnCompleted")
+                    .apply { isAccessible = true }.get(capture) as CompletableDeferred<Boolean>
+                completed.complete(true)
+            }
+            val incremental = IncrementalVoiceInput(scope, "", { error("No prefill is expected") })
+            val engine = allocateWithoutNativeEngine()
+            val prepared = PreparedVoiceTurn(engine,
+                LocalModelSpec("test", "test.litertlm", recommendedGpu = false), null, File("."), captureInput,
+                callId, allocateWithoutConstructor(VoiceModelSession::class.java), emptyList(),
+                allocateWithoutConstructor(PiperVoiceOutput::class.java), incremental, capture,
+                correction, false, false, false)
+            VoiceTurnRecognition(call, conversation, resources, history, memory, orchestrator, recorder, asr)
+                .recognize(request, prepared, observation, lifetime)
+            return recorder.snapshotJson().getJSONArray("turnEvidence")
+        }
+
+        private fun setPrivate(target: Any, fieldName: String, value: Any?) {
+            target.javaClass.getDeclaredField(fieldName).apply { isAccessible = true }.set(target, value)
+        }
+
+        private fun allocateWithoutNativeEngine(): LiteRtLmEngine = allocateWithoutConstructor(LiteRtLmEngine::class.java)
+
+        private fun <T> allocateWithoutConstructor(type: Class<T>): T {
+            val unsafeClass = Class.forName("sun.misc.Unsafe")
+            val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+            return type.cast(unsafeClass.getMethod("allocateInstance", Class::class.java)
+                .invoke(unsafe, type))
+        }
+
         suspend fun acquireStartupResources(lifetime: VoiceTurnLifetime) {
             check(lifetime.modelLease.acquireWhenIdle(true))
             lifetime.microphone = microphone
@@ -207,6 +265,34 @@ class VoiceTurnRunnerTest {
             assertEquals(listOf("microphone stopped", "lease released", "failure published", "finished", "service stopped"), f.order)
             VoiceSessionUi.report("Jarvis session stopped — microphone off.")
             assertEquals(failure, VoiceSessionUi.failure.value)
+        }
+    }
+
+    @Test fun blankRecognitionEvidenceIncludesFinalAsrAndCaptionFinalizationFromCorrection() = runBlocking {
+        Fixture().use { f ->
+            val status = "fixup1_final_asr_sentinel"
+            val reason = "fixup1_caption_finalization_reason_sentinel"
+            val evidence = f.recognizeForEvidence("", status, reason,
+                CapturedVoiceTurn("", byteArrayOf(), recognitionIssue = "test_issue",
+                    finalAsrStatus = status, captionFinalizationReason = reason))
+            val decode = (0 until evidence.length()).map(evidence::getString)
+                .single { it.contains(" recognition_decode ") }
+            assertTrue(decode.contains("finalAsrStatus=$status"))
+            assertTrue(decode.contains("captionFinalizationReason=$reason"))
+            assertFalse((0 until evidence.length()).map(evidence::getString)
+                .any { it.contains(" caption_finalization ") })
+        }
+    }
+
+    @Test fun nonBlankRecognitionRecordsCaptureCaptionFinalizationEvidence() = runBlocking {
+        Fixture().use { f ->
+            val status = "fixup1_capture_status_sentinel"
+            val reason = "fixup1_capture_finalization_reason_sentinel"
+            val evidence = f.recognizeForEvidence("Please check the weather.", status, reason)
+            val finalization = (0 until evidence.length()).map(evidence::getString)
+                .single { it.contains(" caption_finalization ") }
+            assertTrue(finalization.contains("finalAsrStatus=$status"))
+            assertTrue(finalization.contains("captionFinalizationReason=$reason"))
         }
     }
 

@@ -31,6 +31,26 @@ class AsyncWhisperSessionTest {
         assertTrue(evidence.contains("noSpeechMeasure=unavailable"))
         session.close()
     }
+    @Test fun emptyLastPartialForcesFreshFinalDecodeWhileNonEmptyPartialIsReused() {
+        for ((partialText, expectedFinalReused) in listOf("" to false, "recognized words" to true)) {
+            val calls = AtomicInteger()
+            val partialDone = CountDownLatch(1)
+            val session = AsyncWhisperSession(
+                decode = { calls.incrementAndGet(); partialText },
+                release = {},
+                log = { if (it.startsWith("whisper_partial")) partialDone.countDown() }
+            )
+            try {
+                session.observeSpeech(true)
+                session.accept(ByteArray(48_000))
+                assertTrue(partialDone.await(2, TimeUnit.SECONDS))
+                assertEquals(partialText, session.finish())
+                assertEquals(if (expectedFinalReused) 1 else 2, calls.get())
+                assertTrue(session.recognitionEvidence.contains("finalReused=$expectedFinalReused"))
+                assertEquals(expectedFinalReused, session.recognitionEvidence.contains("final:"))
+            } finally { session.close() }
+        }
+    }
     @Test fun deferredPartialsKeepEveryAudioByteForFinalDecode() {
         val clips = mutableListOf<ByteArray>()
         val s = AsyncWhisperSession({ pcm -> clips.add(pcm); "Complete question." }, {})
