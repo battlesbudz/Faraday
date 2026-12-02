@@ -274,9 +274,25 @@ class AudioAccessRefusalTest {
         assertEquals(REFUSAL_ONE, draft.generated.text)
     }
 
+    @Test fun recoveryRefusalRetryDeliversAndCleansOnlyTheReplacement() = runBlocking {
+        val fixture = RecoveryFixture(directAudio = true, voiceAudio = byteArrayOf(9, 8, 7))
+        val replacement = "Your name is not Justin Lee, as you have just stated. I apologize."
+        fixture.backend.outputs.add(GenerationResult(replacement, 1L, null))
+        fixture.gate.accept(REFUSAL_TWO)
+        val draft = fixture.draft(REFUSAL_TWO).also { it.cleanedResponse = REFUSAL_TWO }
+
+        fixture.recovery.recover(draft)
+
+        assertEquals(replacement, draft.cleanedResponse)
+        assertEquals(replacement, fixture.delivered.joinToString(""))
+        assertFalse(AudioAccessRefusal.isRefusal(fixture.delivered.joinToString("")))
+    }
+
     /** Recovery fixture, modeled on ConversationRecoveryTest's. */
     private class RecoveryFixture(directAudio: Boolean, voiceAudio: ByteArray?) {
         val backend = ScriptedRecoveryBackend()
+        val delivered = mutableListOf<String>()
+        val gate = AudioRefusalStreamGate(delivered::add)
         var resets = 0
         val diagnostics = ConversationDiagnostics({}, {}, {}, {})
         val invocation = ConversationInvocation("Tell me something useful.", emptyList(), voiceAudio = voiceAudio)
@@ -291,8 +307,9 @@ class AudioAccessRefusalTest {
             emptyList(), ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()),
                 voice = voiceAudio != null, contextTokens = { null }, memoryContext = { null }),
             backend, reply, "original submitted prompt", null, directAudio,
-            AssistantStreamFilter { }, null,
+            AssistantStreamFilter(gate::accept), null,
             ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics))
+        answer.audioRefusalStreamGate = gate
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String): String? = null
             override fun isInsufficientAnswer(answer: String) = answer.isBlank()

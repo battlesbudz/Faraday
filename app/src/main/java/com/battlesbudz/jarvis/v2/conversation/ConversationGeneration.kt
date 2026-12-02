@@ -99,11 +99,15 @@ internal class ConversationGeneration(
         }
         val groundedVoice = invocation.voiceAudio != null && !prepared.referenceContext.isNullOrBlank()
         val guard = repetitionGuard(invocation, routed, prepared, reply, groundedVoice)
+        val audioRefusalStreamGate = if (invocation.directVoiceAudio || invocation.voiceAudio != null)
+            AudioRefusalStreamGate { safe -> if (guard != null) guard.accept(safe) else reply.postToken(safe) }
+        else null
         if (invocation.voiceAudio != null) diagnostics.record("Voice sentence streaming: " +
             "suppliedReference=$groundedVoice actionGuard=$allowTools")
         val stream = AssistantStreamFilter { safe ->
             if ((routed.plan.kind == TurnKind.NORMAL_CHAT || groundedVoice) && routed.actionPlan !is ActionTurnPlan.Ready) {
-                if (guard != null) guard.accept(safe) else reply.postToken(safe)
+                if (audioRefusalStreamGate != null) audioRefusalStreamGate.accept(safe)
+                else if (guard != null) guard.accept(safe) else reply.postToken(safe)
             }
         }
         val attachments = readConversationAttachments(invocation.imageUri, invocation.audioUri, reply.benchmark, openAttachment)
@@ -341,6 +345,7 @@ internal class ConversationGeneration(
             engine, reply, submission.text, attachments.image ?: snapshotAttachment?.bytes,
             directAudio, stream, guard, telemetry,
             visualContextInjected = promptContext != null, turnOwnership = turnOwnership)
+        answer.audioRefusalStreamGate = audioRefusalStreamGate
         val draft = ConversationDraft(answer, generated, input.nativeConversationContainsTurn,
             runawayLoopStopped = stoppedLoop)
         // M7: a superseded turn dispatches no actions and runs no
@@ -809,6 +814,7 @@ internal class ConversationGeneration(
         answer.engine.setToolsEnabled(false)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + AudioAccessRefusal.CORRECTION
+        answer.audioRefusalStreamGate?.beginReplacement()
         val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
         answer.telemetry.record("audio refusal retry", regenerated, fullPrompt.length)
         draft.generated = if (AudioAccessRefusal.isRefusal(AssistantText.forDisplay(regenerated.text))) {

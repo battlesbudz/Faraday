@@ -90,10 +90,11 @@ class ConversationContextPreparationTest {
             return finalPrompt.assemble(requestText, null, history, !models.hasContext,
                 routed.plan.activeSubject, routed.plan.resolvedQuestion, prepared.referenceContext, limit).text
         }
-        suspend fun prepare(text: String, plan: TurnPlan = TurnPlan(TurnKind.NORMAL_CHAT)) = stage.prepare(
+        suspend fun prepare(text: String, plan: TurnPlan = TurnPlan(TurnKind.NORMAL_CHAT),
+                            history: List<ChatEntry> = listOf(ChatEntry("You", "old retained context"))) = stage.prepare(
             ConversationTurnRequest(text, emptyList(), "conversation", false, false, false,
                 false, false, null, null, false),
-            RoutedConversation(listOf(ChatEntry("You", "old retained context")), plan, ActionTurnPlan.NotAction, null),
+            RoutedConversation(history, plan, ActionTurnPlan.NotAction, null),
             reply, prompt, 10_000, { ticket, _ -> bound.add(ticket) })
     }
 
@@ -141,6 +142,16 @@ class ConversationContextPreparationTest {
         assertEquals(1, f.bound.size)
         assertFalse(f.state.hasContext)
         assertTrue(f.prompt.build("A normal request", null, emptyList(), false).contains("approved packet"))
+    }
+
+    @Test fun explicitCorrectionMarksPreparedHistoryBeforeACompactedPromptCanCarryItForward() = runBlocking {
+        val f = Fixture()
+        val history = listOf(ChatEntry("You", "What's my name?"), ChatEntry("Jarvis", "Your name is Justin Lee."))
+        val prepared = f.prepare("That's not my name.", history = history)!!
+        assertEquals("You", prepared.history[0].role)
+        assertTrue(prepared.history[1].role.contains("superseded"))
+        val compacted = f.context.compactSnapshot(prepared.history.map { it.role to it.text })
+        assertTrue(compacted.contains("Jarvis (superseded by user's correction): Your name is Justin Lee."))
     }
 
     @Test fun personalRecallUsesApprovedLocalEvidenceWithoutExternalQuery() = runBlocking {

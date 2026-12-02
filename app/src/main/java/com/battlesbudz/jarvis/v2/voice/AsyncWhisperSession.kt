@@ -15,6 +15,24 @@ internal class AsyncWhisperSession(
 ) : StreamingTranscriber {
     private val work = AsrRecognitionWorkAccumulator("whisper_batch_decode_callback_wall", workClockNs)
     override val recognitionWorkMetrics get() = work.snapshot()
+    private val decodeOutcomes = mutableListOf<String>()
+    @Volatile private var finalReused: Boolean? = null
+    override val recognitionEvidence: String get() = synchronized(this) {
+        val reason = when {
+            decodeOutcomes.isEmpty() -> "no_segments"
+            decodeOutcomes.any { it.contains("error=") } -> "decode_error"
+            decodeOutcomes.all { it.contains("textChars=0") } -> "empty_text"
+            else -> "none"
+        }
+        "attempted=${decodeOutcomes.size} decoded=${decodeOutcomes.count { !it.contains("error=") }} finalReused=${finalReused ?: "unknown"} emptyReason=$reason " +
+            "noSpeechMeasure=unavailable outcomes=${decodeOutcomes.joinToString(";")}"
+    }
+    private fun decodeObserved(pcm: ByteArray, phase: String): String = try {
+        decode(pcm).also { text -> synchronized(this) { decodeOutcomes += "$phase:textChars=${text.length}" } }
+    } catch (error: Throwable) {
+        synchronized(this) { decodeOutcomes += "$phase:textChars=0,error=${error.javaClass.simpleName}" }
+        throw error
+    }
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "jarvis-whisper").apply { isDaemon = true } }
     private var audio = RollingAudioBuffer(AudioFormat(16000), maxDurationMs = 25000)
     private val speechGate = ExternalSpeechGate.completePhrase()
@@ -56,7 +74,7 @@ internal class AsyncWhisperSession(
             inFlight = worker.submit {
                 try {
                     val began = System.nanoTime()
-                    val text = work.measure(AsrRecognitionWorkAccumulator.Phase.PARTIAL, snapshot.size / 2) { decode(snapshot) }
+                    val text = work.measure(AsrRecognitionWorkAccumulator.Phase.PARTIAL, snapshot.size / 2) { decodeObserved(snapshot, "partial") }
                     synchronized(this@AsyncWhisperSession) {
                         if (closed) throw CancellationException("Whisper session closed")
                         stable = agreeingPrefix(latest.text, text)
@@ -94,8 +112,9 @@ internal class AsyncWhisperSession(
                 val queueWaitMs = (System.nanoTime() - queuedAt) / 1_000_000
                 failure?.let { throw IllegalStateException("Whisper background decoding failed", it) }
                 val reused = latest.end == end
+                finalReused = reused
                 val began = System.nanoTime()
-                val result = if (reused) latest.text else work.measure(AsrRecognitionWorkAccumulator.Phase.FINAL, snapshot.size / 2) { decode(snapshot) }
+                val result = if (reused) latest.text else work.measure(AsrRecognitionWorkAccumulator.Phase.FINAL, snapshot.size / 2) { decodeObserved(snapshot, "final") }
                 synchronized(this@AsyncWhisperSession) { if (closed) throw CancellationException("Whisper session closed") }
                 log("whisper_final recognition=committed reused=$reused queueWaitMs=$queueWaitMs audioMs=${snapshot.size / 32} decodeMs=${(System.nanoTime()-began)/1_000_000}")
                 result
@@ -110,7 +129,7 @@ internal class AsyncWhisperSession(
             check(!closed && !captionRetired)
             sealed = true
             worker.submit<String> {
-                work.measure(AsrRecognitionWorkAccumulator.Phase.RECOVERY, pcm.size / 2) { decode(pcm) }
+                work.measure(AsrRecognitionWorkAccumulator.Phase.RECOVERY, pcm.size / 2) { decodeObserved(pcm, "recovery") }
             }.also { inFlight = it }
         }
         val result = recovery.get()

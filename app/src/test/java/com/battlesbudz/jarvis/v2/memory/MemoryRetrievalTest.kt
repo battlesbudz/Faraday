@@ -60,6 +60,18 @@ class MemoryRetrievalTest {
         assertTrue(packet.text.contains("never claim no access to the user's history when records are listed here"))
     }
 
+    @Test fun packetHeaderAnswersOnlyTheQuestionAndPreservesUserFactWordingAndAttribution() {
+        val packet = MemoryRetrieval.packet(listOf(memory("1", "My name is Justin Lee Battles; I traveled to 27 countries")),
+            "What's my name?", 2_000, now)
+        assertTrue(packet.text.contains("Answer only what the current question asks, using only the records relevant to that question."))
+        assertTrue(packet.text.contains("Copy names, numbers, and dates exactly as written in a record"))
+        assertTrue(packet.text.contains("never spell out a recorded number differently or shorten a name"))
+        assertTrue(packet.text.contains("State user facts in second person and attribute them to the user"))
+        assertTrue(packet.text.contains("never state a user's fact in first person as your own"))
+        assertFalse(packet.text.contains("answer whole"))
+        assertFalse(packet.text.contains("at most five to ten"))
+    }
+
     @Test fun everydayQuestionRetainsMeaningfulTermsButStopwordOnlyQueriesDoNotMatch() {
         val rows = listOf(memory("home", "I live in Austin"), memory("noise", "This is a record with no relevant terms"))
         assertEquals(listOf("home"), MemoryRetrieval.retrieve(rows, "Where do I live?", 8, now).map { it.memory.id })

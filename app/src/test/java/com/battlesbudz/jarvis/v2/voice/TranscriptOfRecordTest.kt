@@ -49,6 +49,12 @@ class TranscriptOfRecordTest {
         assertEquals(FinalCaptionSessionPolicy.Session.ISOLATED, FinalCaptionSessionPolicy.choose(false))
     }
 
+    @Test fun postAnswerCaptionRunsOnlyWhenRecognizerDidNotCommitWords() {
+        assertFalse(FinalCaptionSessionPolicy.shouldRun("Turn on the light"))
+        assertTrue(FinalCaptionSessionPolicy.shouldRun(""))
+        assertTrue(FinalCaptionSessionPolicy.shouldRun("[NO_SPEECH]"))
+    }
+
     private fun resolve(
         asr: String,
         caption: String,

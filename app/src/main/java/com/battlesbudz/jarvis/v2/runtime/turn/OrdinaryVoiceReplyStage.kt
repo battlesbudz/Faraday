@@ -253,7 +253,8 @@ internal class OrdinaryVoiceReplyStage(
                         observation.benchmark.configuration("gemma_final_caption_result", "skipped_engine_closed")
                         diagnosticRecorder.recordImportant("Gemma final caption skipped; answer engine already closed")
                     }
-                    if (prepared.directAudioTurn && request.comparison == null && finalized.recognitionIssue == null && !captionEngineClosed) {
+                    if (prepared.directAudioTurn && request.comparison == null && finalized.recognitionIssue == null && !captionEngineClosed &&
+                        com.battlesbudz.jarvis.v2.voice.FinalCaptionSessionPolicy.shouldRun(finalized.asrTranscript)) {
                         observation.benchmark.mark("answer_generation_finished")
                         lifetime.speechChunks.close() // Caption inference must not hold answer EOF/audio drain.
                         observation.benchmark.configuration("gemma_final_caption_scope", "structured_backstop_capture_first")
@@ -374,6 +375,32 @@ internal class OrdinaryVoiceReplyStage(
                                 }
                                 committed?.let(call.controller::checkpointCaption)
                             }.onFailure { diagnosticRecorder.recordImportant("Gemma caption status could not be saved reason=${it.javaClass.simpleName}") }
+                        }
+                    }
+                    if (prepared.directAudioTurn && request.comparison == null && finalized.recognitionIssue == null &&
+                        com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(finalized.asrTranscript)) {
+                        // ASR already owns this turn's transcript. Publish that exact
+                        // committed text through the same pending-input fence without
+                        // submitting a redundant Gemma transcription request.
+                        val ticket = call.controller.captionTicket(prepared.expectedCallId, request.asrTurnId,
+                            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.PENDING_TRANSCRIPT)
+                        var committed: com.battlesbudz.jarvis.v2.voice.VoiceSessionController.CaptionCommit? = null
+                        val published = ticket != null && captionPublication.publishWhenResolved(::ownsCaption) { claim ->
+                            call.state.inputQueue.publishWithoutNextInput(captionInputBoundary) {
+                                committed = call.controller.commitCaption(ticket, finalized.asrTranscript, ::ownsCaption,
+                                    authorize = { captionPublication.commit(claim) })
+                                committed != null
+                            }
+                        }
+                        if (published) committed?.let { publication ->
+                            call.controller.checkpointCaption(publication)
+                            runCatching { memory.capture(request.asrTurnId, captionConversationId,
+                                prepared.expectedCallId, ConversationMemorySource.VOICE, finalized.asrTranscript,
+                                System.currentTimeMillis()) }
+                            runCatching { memory.autoCaptureTurn(request.asrTurnId, AutoMemorySource.VOICE,
+                                finalized.asrTranscript, text, System.currentTimeMillis()) }
+                            diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_transcript_commit",
+                                "source=recognizer chars=${finalized.asrTranscript.length} gemmaTranscription=submission_skipped")
                         }
                     }
                     call.events.post { publishBound { call.events.transcript("Jarvis", text, true) } }

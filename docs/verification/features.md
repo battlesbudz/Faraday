@@ -1,5 +1,83 @@
 # Feature and acceptance map
 
+## Whisper empty-result fallback and committed transcript caption gating — 2 December 2026
+
+When Whisper finishes a turn with empty text, capture no longer launches a
+second full Whisper recovery decode before handing the retained audio to the
+Gemma transcription fallback. Compact per-decode outcomes are retained in the
+turn evidence (`attempted`, `decoded`, text length, decode error and an explicit
+empty reason). The current CPU and QNN decoder interfaces expose no
+no-speech/confidence measure, so exports state that measure as unavailable.
+The post-answer Gemma caption is skipped when Whisper committed transcript
+text; empty ASR still uses transcription fallback and `[NO_SPEECH]` handling.
+
+Acceptance checks:
+
+- JVM logic: `AsyncWhisperSessionTest` pins empty-text evidence and
+  `VoiceTranscriptResolverTest` pins immediate resolver fallback on empty ASR.
+  `TranscriptOfRecordTest` pins that the post-answer caption runs only when
+  committed recognizer words are absent, preserving recognizer precedence.
+- Source path: `AudioTurnCapture` skips its post-empty-final Whisper recovery
+  for Whisper and transfers control to final input resolution; the resolver
+  invokes Gemma transcription directly for blank ASR. No cause for the observed
+  consecutive empty decodes is established by current code or exports.
+- Real model/device (not verified): no local Gradle build or physical-device
+  run was permitted for this snapshot. Decoder confidence, QNN behavior and
+  acoustic quality remain unverified; the next device export carries the new
+  decode outcomes.
+
+## Audio-access refusal streaming quarantine — 2 December 2026
+
+On audio turns, a refusal-shaped opening is held out of live delivery while
+the existing audio-access guard decides whether to regenerate. If it does
+regenerate, that generation is discarded by the stream gate and the
+replacement starts a fresh stream. Ordinary openings pass through as soon as
+they cannot match the refusal phrases, preserving normal first-audio streaming.
+The final saved response continues to come from the post-guard draft.
+
+Acceptance checks:
+
+- JVM logic: `AudioRefusalStreamGateTest` simulates a refusal draft followed
+  by a replacement and pins that delivered text equals the replacement with
+  no refusal; it also pins immediate pass-through for a normal opening.
+  `AudioAccessRefusalTest` continues to cover the detector and generation
+  guard behavior.
+- Guard scope: the stream filter is shared by invalid-tool, markup,
+  completion-claim and vision-claim retries. This quarantine is specifically
+  for audio-access refusal openings; other guard predicates and their stream
+  output behavior were not changed or independently demonstrated as leaks.
+- Real model/device (not verified): no local Gradle build or device run was
+  permitted for this snapshot. Exact first-audio latency and the spoken
+  refusal regression require the hosted release checks and device evidence.
+
+## Memory answer scope and corrected dialogue history — 2 December 2026
+
+Memory context now directs the model to answer only the current question,
+preserve recorded names/numbers/dates verbatim, and attribute user facts in
+second person. Explicit corrections to the immediately preceding Jarvis answer
+mark that answer as superseded in later assembled dialogue; ordinary follow-ups
+retain their existing history text. Correction prompts instruct the model never
+to repeat a corrected claim and to use only a provided corrected version.
+
+Acceptance checks:
+
+- JVM logic: `MemoryRetrievalTest` and `MemoryCompletenessTest` pin the memory
+  packet and retry prompts' question-scoped, verbatim and attribution
+  instructions and reject the former completeness wording.
+  `TurnContinuityTest` covers each supported explicit correction shape,
+  near-misses, persisted superseding and the correction rule.
+  `ConversationPromptBuilderTest` pins current and later prompt assembly and
+  byte-identical ordinary history rendering, plus the append-only voice prefix
+  and the post-message correction evidence. `ConversationContextPreparationTest`
+  verifies that compaction receives the superseded marker on the correction turn.
+- Failure cases: unrelated negative praise ("That's not bad"), a statement
+  correcting a third party, and ordinary follow-ups do not supersede history.
+  A correction does supersede only the immediately preceding assistant answer.
+- Real model/device (not verified): JVM tests establish prompt wording and
+  deterministic history marking only. Model obedience, actual device prompt
+  capture, and physical audio behavior remain unverified. This snapshot's brief
+  explicitly prohibits local Gradle builds; CI verification is pending.
+
 ## EmbeddingGemma front-door classifier — 22 November 2026
 
 `conversation/FrontDoorClassifier` scores the current message and, when present,

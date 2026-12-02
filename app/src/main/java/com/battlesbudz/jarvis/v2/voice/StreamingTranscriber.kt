@@ -4,6 +4,10 @@ package com.battlesbudz.jarvis.v2.voice
 interface StreamingTranscriber : AutoCloseable {
     /** Null means the backend has no measured recognizer-work instrumentation. */
     val recognitionWorkMetrics: AsrRecognitionWorkMetrics? get() = null
+    /** Compact per-turn decoder outcomes; confidence fields are explicit when a backend does not expose them. */
+    val recognitionEvidence: String? get() = null
+    /** Whether capture may launch another full decode after finish already returned blank. */
+    val retryEmptyFinal: Boolean get() = true
     /** Completed work uses this engine's ungated accept-input sample coordinates, never model-window size. */
     val completedEndpointCue: CompletedEndpointCue? get() = null
     val noTextSilenceMs: Long get() = 3000
@@ -28,3 +32,6 @@ interface StreamingTranscriber : AutoCloseable {
     /** One independent full-clip pass after an empty streaming result; PCM stays in memory. */
     fun recover(pcm: ByteArray): String = ""
 }
+
+internal fun mayRetryAfterEmptyFinal(transcriber: StreamingTranscriber, rawFinal: String): Boolean =
+    rawFinal.isNotBlank() || transcriber.retryEmptyFinal

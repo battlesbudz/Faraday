@@ -5,7 +5,8 @@ package com.battlesbudz.jarvis.v2.conversation
  * turn actually carried.
  *
  * Retrieval, injection and disregard are separate problems, each with its
- * own guard. This one is about wholeness: on build 1677, asked "What do you
+ * own guard. This one checks whether an answer covered the relevant part of
+ * the user's request: on build 1677, asked "What do you
  * know about me?" with five records in the prompt — his name and 27
  * countries and ice cream in one, his name restated in a second, ice cream
  * as his favorite food in a third, wakeboarding in Dubai and skateboarding
@@ -14,9 +15,8 @@ package com.battlesbudz.jarvis.v2.conversation
  * This information has been duly noted for future reference." Two facts of
  * five records, then a stop, and the tail of the answer parrots the second
  * record's restatement boilerplate without ever stating the name that
- * record holds. Battles's ruling: completeness applies to ALL memory
- * answers, broad and narrow — "all answers should be whole" — and the
- * packet header now says so (see
+ * record holds. Memory answers should cover the facts relevant to what the
+ * user asked, and the packet header sets that scope (see
  * [com.battlesbudz.jarvis.v2.memory.MemoryRetrieval.packetFromRetrieved]);
  * this guard is the deterministic backstop, mirroring [MemoryDisregard]:
  * it runs only when at least one record was actually injected and the
@@ -28,9 +28,9 @@ package com.battlesbudz.jarvis.v2.conversation
  * regeneration disregards the records, in which case the disregard
  * fallback governs as usual.
  *
- * One bound on "whole" (Battles, amending the ruling the same day): on a
- * broad question with a large packet — more than [TOP_FACTS_WINDOW]
- * records — wholeness is not a recital. The coverage set is the packet's
+ * On a broad question with a large packet — more than [TOP_FACTS_WINDOW]
+ * records — the answer stays within the user's broad request and is not a
+ * recital. The coverage set is the packet's
  * top [TOP_FACTS_WINDOW] records in packet order (the retrieval/profile
  * ranking; no new ranking signal is invented here), and a draft is whole
  * when it covers at least [MIN_TOP_FACTS_COVERED] of them including the
@@ -108,32 +108,30 @@ internal object MemoryCompleteness {
 
     /**
      * Appended to the submitted prompt for the one corrective regeneration.
-     * Names what the draft left out, in the records' own words, because the
-     * model cannot cover a fact it is not shown it dropped.
+     * Names relevant details the draft left out in the records' own words.
      */
     fun correction(uncovered: List<String>): String {
         val naming = naming(namedItems(uncovered, 5))
-        return "\nThe previous draft answered only part of what the memory records included with " +
-            "this message hold.$naming Answer the user's question again and cover everything in " +
-            "those records that the question touches, including what was left out, without " +
-            "dropping what the previous draft already stated correctly."
+        return "\nThe previous draft omitted relevant details from the memory records included with " +
+            "this message.$naming Answer only what the user's question asks, using only facts " +
+            "relevant to that question. Include the listed missing details, copy names, numbers, " +
+            "and dates exactly as recorded, and attribute user facts in second person. Keep any " +
+            "details the previous draft stated correctly; do not add unrelated facts."
     }
 
     /**
-     * The large-packet form of [correction]: names the most important
-     * uncovered records from the top of the packet, capped so the facts the
-     * draft already covered plus the named additions stay within the
-     * window, and instructs the model to answer with the most important
-     * facts — at most ten in total — woven naturally rather than recited.
+     * The large-packet form of [correction] for a broad user request. Names
+     * relevant uncovered records from the top of the packet, capped so the
+     * facts already covered plus the named additions stay within the window.
      */
     fun topFactsCorrection(uncovered: List<String>, alreadyCovered: Int): String {
         val room = (TOP_FACTS_WINDOW - alreadyCovered).coerceAtLeast(0)
         val naming = naming(namedItems(uncovered, room))
-        return "\nThe previous draft answered only part of what the memory records included with " +
-            "this message hold.$naming Answer the user's question again with the most important " +
-            "facts from those records, at most ten facts in total, woven naturally into the " +
-            "answer rather than recited as a list, and do not drop the important facts the " +
-            "previous draft already stated."
+        return "\nThe previous draft omitted relevant details from the records included with this " +
+            "message.$naming For this broad question, answer only from facts relevant to what " +
+            "the user asked, with at most ten facts total. Copy names, numbers, and dates exactly " +
+            "as recorded, attribute user facts in second person, and keep details the previous " +
+            "draft stated correctly."
     }
 
     private fun namedItems(uncovered: List<String>, cap: Int): List<String> =

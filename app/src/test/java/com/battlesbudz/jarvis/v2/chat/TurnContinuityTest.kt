@@ -13,7 +13,7 @@ class TurnContinuityTest {
     }
     @Test fun correctionMarksAssistantClaimAsDisputedAndKeepsTopic() {
         val section = TurnContinuity.section("No, I was asking you to debate that", listOf("You" to "I'm making nutrients using Korean Natural Farming", "Jarvis" to "FPJ is a politician."))
-        assertTrue(section.contains("claim is disputed"))
+        assertTrue(section.contains("claim is superseded"))
         assertTrue(section.contains("Korean Natural Farming"))
         assertTrue(TurnContinuity.isCorrection("no"))
         assertFalse(TurnContinuity.isCorrection("No problem, tell me a story"))
@@ -39,6 +39,39 @@ class TurnContinuityTest {
         assertTrue(TurnContinuity.isCorrection("I didn't say anything about a year."))
         val history = listOf("You" to "Where was the first one opened?", "You" to "Use Wikipedia.")
         assertEquals("Where was the first one opened?", TurnContinuity.precedingSubstantiveRequest("https://example.org/article", history))
+    }
+
+    @Test fun explicitCorrectionShapesAreNarrowAndMarkOnlyThePreviousAssistantAnswer() {
+        for (correction in listOf(
+            "That's not my name.",
+            "I only asked for my name.",
+            "No, I said I asked for my name.",
+            "I meant my name.",
+            "Not London, Paris."
+        )) assertTrue("Expected explicit correction: $correction", TurnContinuity.explicitlyCorrectsPreviousAnswer(correction))
+        assertTrue(TurnContinuity.isCorrection("That's not my name."))
+
+        for (nearMiss in listOf(
+            "That's not bad.",
+            "That's not his name; it's my brother's.",
+            "No, my brother said I meant the other one."
+        )) assertFalse("Unexpected correction: $nearMiss", TurnContinuity.explicitlyCorrectsPreviousAnswer(nearMiss))
+
+        val history = listOf("You" to "What's my name?", "Jarvis" to "Your name is Justin.")
+        val correctionHistory = TurnContinuity.historyWithSupersededAnswers("That's not my name", history)
+        assertTrue(correctionHistory[1].first.contains("superseded"))
+        assertEquals("Your name is Justin.", correctionHistory[1].second)
+        assertEquals(history, TurnContinuity.historyWithSupersededAnswers("Tell me more", history))
+    }
+
+    @Test fun correctionRuleIsIncludedForCurrentAndPersistedCorrections() {
+        val wrong = listOf("You" to "What's my name?", "Jarvis" to "Your name is Justin.")
+        val current = TurnContinuity.section("That's not my name", wrong)
+        assertTrue(current.contains("Never repeat a corrected claim."))
+        assertTrue(current.contains("When a corrected version is provided, use only that version."))
+
+        val persisted = wrong + listOf("You" to "That's not my name", "Jarvis" to "Your name is Justin Lee Battles.")
+        assertTrue(TurnContinuity.section("What is my name?", persisted).contains("Never repeat a corrected claim."))
     }
 
 }

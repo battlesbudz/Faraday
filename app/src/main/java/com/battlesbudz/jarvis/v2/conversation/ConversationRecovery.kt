@@ -34,6 +34,7 @@ internal class ConversationRecovery(
         discardVisionPerceptionClaim(draft)
         discardMemoryDisregard(draft)
         noteMemoryCompleteness(draft)
+        draft.answer.audioRefusalStreamGate?.finish()
     }
 
     private suspend fun recoverLocalFactuality(draft: ConversationDraft) {
@@ -365,6 +366,7 @@ internal class ConversationRecovery(
         // Resubmit the retained audio itself, as the original generation's
         // retry does, instead of asking for an answer about audio the model
         // supposedly cannot hear.
+        answer.audioRefusalStreamGate?.beginReplacement()
         val regenerated = engine.generateAudio(prompt, voiceAudio, answer.streamFilter::accept)
         answer.telemetry.record("audio refusal guard", regenerated, answer.submittedPrompt.length)
         draft.generated = regenerated
