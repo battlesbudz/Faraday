@@ -263,7 +263,16 @@ class AppControlPairingSectionTest {
         )
         compose.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides activityResultOwner) {
-                MaterialTheme { AppControlPairingSection(enabled = true, controller = controller) }
+                MaterialTheme {
+                    // Scrollable host, same as the consent test: the
+                    // section is taller than the Robolectric surface, so
+                    // performScrollTo needs a scrollable ancestor.
+                    androidx.compose.foundation.layout.Column(
+                        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    ) {
+                        AppControlPairingSection(enabled = true, controller = controller)
+                    }
+                }
             }
         }
         compose.onNodeWithTag("app_control_pairing_code").assertDoesNotExist()
