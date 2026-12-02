@@ -26,7 +26,7 @@ class ReleaseJourneyActionShadowTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private fun seedBattery() {
         org.robolectric.Shadows.shadowOf(context.getSystemService(BatteryManager::class.java))
-            .setProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY, 73)
+            .setIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY, 73)
     }
 
     private class FakeScreenBridge(
