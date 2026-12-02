@@ -114,13 +114,7 @@
           "exact": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/ConversationMemory.kt"
         }
       ],
-      "tests": [
-        "test34_sqliteMigrationPreservesHistoryAndEraseAcrossReopen",
-        "test35_sqliteCorruptMigrationAndFailedEraseDoNotLoseData",
-        "test36_sqliteExceedsLegacyByteLimitAndSerializesSeparateWriters",
-        "test37_sourceArchiveRetainsExplicitHistoryAndExpiresWithoutFactLoss",
-        "test38_sourceArchiveUpgradesV1RejectsSecretsAndRollsBackFailure"
-      ],
+      "tests": [],
       "profiles": "reduced"
     },
     {
@@ -130,10 +124,7 @@
           "prefix": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/"
         }
       ],
-      "tests": [
-        "test25_finalizedTextAndVoiceMemoryIsImmediatelyAvailableToPrompts",
-        "test26_memoryCorrectionAndEraseRefreshApprovedPacket"
-      ],
+      "tests": [],
       "profiles": "all"
     },
     {

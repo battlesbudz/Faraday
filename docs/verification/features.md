@@ -7462,3 +7462,18 @@ the build, open a conversation and load the model with a chat,
 then go to the model browser and switch E2B to E4B — the exact
 case that failed on build 1823 — and confirm it switches; then
 run a short voice call and one code-mode round on the new model.
+
+
+## Test-suite round 2 migration checkpoint — 2 December 2026
+
+Sixty-one release journey methods have moved to JVM/Robolectric coverage across
+batches 1–3. The migrated suite is in `ReleaseJourneyActionShadowTest`,
+`ReleaseJourneyApprovalUiTest`, `ReleaseJourneyConversationUiTest`,
+`ReleaseJourneyMediaStoreShadowTest`, `ReleaseJourneyMemoryUiTest`,
+`ReleaseJourneyModelUiTest`, `ReleaseJourneyReminderShadowTest`,
+`ReleaseJourneyMemoryLogicTest`, `ReleaseJourneyTaskLogicTest` and
+`ReleaseJourneyProviderLogicTest`. Twenty-two journeys remain instrumented for
+real audio, LiteRT, GPU, telephony, accessibility, virtual-display,
+process-death, upgrade and layout contracts, plus the test01 setup anchor and
+test45 benchmark host. Lint runs on every build in evidence mode; the timing
+report is non-gating, and nightly monkey fuzz remains scheduled.
