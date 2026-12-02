@@ -9,7 +9,7 @@ data class SpeakerDecision(
 )
 
 object SpeakerGatePolicy {
-    const val CHAT_THRESHOLD = 0.50f
+    const val CHAT_THRESHOLD = 0.45f
     const val ACTION_THRESHOLD = 0.60f
     const val MIN_SPEECH_MS = 800L
 

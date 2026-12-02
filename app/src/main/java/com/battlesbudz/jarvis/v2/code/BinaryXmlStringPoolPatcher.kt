@@ -143,7 +143,7 @@ internal object BinaryXmlStringPoolPatcher {
 
         private fun decodeUtf8(start: Int): String {
             var pos = start
-            pos += utf8LengthSize(bytes, pos) // UTF-16 character count; not needed to decode
+            pos += readUtf8Length(bytes, pos).second // UTF-16 character count; not needed to decode
             val byteLengthAndSize = readUtf8Length(bytes, pos)
             pos += byteLengthAndSize.second
             return String(bytes, pos, byteLengthAndSize.first, Charsets.UTF_8)
@@ -193,8 +193,6 @@ internal object BinaryXmlStringPoolPatcher {
             ((first and 0x7F) shl 8 or (bytes[pos + 1].toInt() and 0xFF)) to 2
         }
     }
-
-    private fun utf8LengthSize(bytes: ByteArray, pos: Int): Int = readUtf8Length(bytes, pos).second
 
     private fun writeU16(out: ByteArrayOutputStream, value: Int) {
         out.write(value and 0xFF)

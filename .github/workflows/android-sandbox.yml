@@ -2,6 +2,13 @@ name: Android sandbox
 
 on:
   workflow_call:
+    inputs:
+      journey_gate:
+        type: string
+        default: 'full'
+      journey_base:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -15,8 +22,30 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select journey scope
+        id: scope
+        run: |
+          if [ "${{ inputs.journey_gate }}" = auto ] && [ -n "${{ inputs.journey_base }}" ]; then
+            python3 scripts/verification/select_journey_scope.py --base "${{ inputs.journey_base }}" --head "${{ github.sha }}" --repo . --out scope.json --github-output "$GITHUB_OUTPUT"
+          else
+            python3 scripts/verification/select_journey_scope.py --base "${{ inputs.journey_base }}" --head "${{ github.sha }}" --repo . --force-full --out scope.json --github-output "$GITHUB_OUTPUT"
+          fi
+      - name: Retain journey scope
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-journey-scope
+          path: scope.json
+          if-no-files-found: error
+          retention-days: 14
       - id: matrix
-        run: python3 scripts/verification/profiles.py matrix --github-output "$GITHUB_OUTPUT"
+        run: |
+          if [ "${{ steps.scope.outputs.mode }}" = scoped ]; then
+            python3 scripts/verification/profiles.py matrix --only "${{ steps.scope.outputs.profiles }}" --github-output "$GITHUB_OUTPUT"
+          else
+            python3 scripts/verification/profiles.py matrix --github-output "$GITHUB_OUTPUT"
+          fi
 
   verify:
     name: Release journeys / ${{ matrix.id }} / ${{ matrix.apk }}
@@ -73,7 +102,7 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           python3 scripts/verification/artifacts.py fetch --out artifact-manifest.json --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"
-          python3 scripts/verification/artifacts.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" --require 'jarvis-os-v2-release-apk=Build signed release APK' --require 'jarvis-verification-test-apk=Build signed release APK' --require 'jarvis-previous-release=Prepare upgrade baseline' --require-success --github-output "$GITHUB_OUTPUT"
+          python3 scripts/verification/artifacts.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" --require 'jarvis-os-v2-release-apk=Build signed release APK' --require 'jarvis-verification-test-apk=Build signed release APK' --require 'jarvis-previous-release=Prepare upgrade baseline' --require 'jarvis-journey-scope=Verify signed release in Android sandbox / Resolve required device profiles' --require-success --github-output "$GITHUB_OUTPUT"
       - name: Download exact build inputs
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -189,7 +218,7 @@ jobs:
           # Stream guest INFO-and-above diagnostics even if 16 KB unlock fails before the controller.
           # This is evidence only; no startup wait, input retry, or boot-budget change.
           emulator-options: ${{ matrix.screen_profile == 'foldable' && '-gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot' || '-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot' }}${{ matrix.page_size == 16384 && ' -logcat \*:i' || '' }}
-          script: python3 scripts/verification/android.py run --profile "${{ matrix.id }}" --apk inputs/jarvis-os-v2-release-apk/${{ matrix.apk }}.apk --test-apk inputs/jarvis-verification-test-apk/app-release-androidTest.apk --previous-apk inputs/jarvis-previous-release/app-release.apk --previous-metadata inputs/jarvis-previous-release/previous-release.json --smart-turn-input-dir "${{ steps.smart-turn-input.outputs.directory }}" --smart-turn-input-owner "${{ steps.smart-turn-input.outputs.owner }}" --out verification-evidence --source-commit "${{ github.sha }}" --pr-head "${{ github.event.pull_request.head.sha }}" --allow-emulator-reset
+          script: python3 scripts/verification/android.py run --profile "${{ matrix.id }}" --apk inputs/jarvis-os-v2-release-apk/${{ matrix.apk }}.apk --test-apk inputs/jarvis-verification-test-apk/app-release-androidTest.apk --previous-apk inputs/jarvis-previous-release/app-release.apk --previous-metadata inputs/jarvis-previous-release/previous-release.json --smart-turn-input-dir "${{ steps.smart-turn-input.outputs.directory }}" --smart-turn-input-owner "${{ steps.smart-turn-input.outputs.owner }}" --journey-scope inputs/jarvis-journey-scope/scope.json --out verification-evidence --source-commit "${{ github.sha }}" --pr-head "${{ github.event.pull_request.head.sha }}" --allow-emulator-reset
       - name: Remove temporary Smart Turn host input even if boot failed
         if: always() && steps.smart-turn-input.outputs.directory != '' && steps.smart-turn-input.outputs.owner != ''
         run: python3 scripts/verification/smart_turn_input.py cleanup --directory "${{ steps.smart-turn-input.outputs.directory }}" --owner "${{ steps.smart-turn-input.outputs.owner }}"

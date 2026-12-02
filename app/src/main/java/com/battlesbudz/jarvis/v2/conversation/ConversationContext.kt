@@ -204,6 +204,14 @@ internal class ConversationContextPreparation(
             preparedTextInput?.close(); preparedTextInput = null
             modelSession.reset()
         }
+        if (TurnContinuity.explicitlyCorrectsPreviousAnswer(prompt)) {
+            val markedHistory = TurnContinuity.historyWithSupersededAnswers(
+                prompt, safeHistory.map { it.role to it.text })
+            safeHistory = safeHistory.mapIndexed { index, entry ->
+                if (entry.role == markedHistory[index].first) entry
+                else entry.copy(role = markedHistory[index].first)
+            }
+        }
         diagnostics.summary("Turn continuity entries=${safeHistory.size} chars=${turnPrompt.continuityContext.length} correction=${TurnContinuity.isCorrection(prompt)} capture=${captureReceipt?.outcome ?: "unavailable"}")
         // Preserve the destination branch's local personal-recall route without
         // suppressing explicit lookup/confirmation or granting tools memory authority.

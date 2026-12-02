@@ -44,6 +44,29 @@ class SpeakerGateSectionTest {
             embedderFactory = { SpeakerEmbedder { _, _ -> floatArrayOf(1f) } }).also { it.deleteProfile() }
     }
 
+
+    private val phrases = listOf(
+        "Hey Jarvis, what's on my schedule today?",
+        "Send a message to Andrea saying I'll be home by six.",
+        "Open YouTube and play something I'd like.")
+
+    @Test fun recordingAndReadyStatesShowTheirCurrentPhrase() {
+        val enrollment = controller()
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides registryOwner) {
+                MaterialTheme { SpeakerGateSection(enabled = true, controller = enrollment) }
+            }
+        }
+        for ((state, phrase) in listOf(
+            SpeakerEnrollmentState(SpeakerEnrollmentStatus.Recording(1)) to phrases[1],
+            SpeakerEnrollmentState(SpeakerEnrollmentStatus.Recording(2)) to phrases[2],
+            SpeakerEnrollmentState(SpeakerEnrollmentStatus.Ready(1)) to phrases[1])) {
+            compose.runOnIdle { enrollment.setStateForTests(state) }
+            compose.waitForIdle()
+            compose.onNodeWithText(phrase, useUnmergedTree = true).assertExists()
+        }
+    }
+
     @Test fun notEnrolledAndEnrolledStatesRenderStatusAndControls() {
         val enrollment = controller()
         compose.setContent {

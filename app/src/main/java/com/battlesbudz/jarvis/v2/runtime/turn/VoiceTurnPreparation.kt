@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
  */
 internal fun snapshotVisionCapability(supportsVision: Boolean, comparisonTrial: Boolean,
                                       videoToggleOn: Boolean): Boolean =
-    if (comparisonTrial) videoToggleOn && supportsVision else supportsVision
+    supportsVision && (!comparisonTrial || videoToggleOn)
 
 /** Prepares native/call resources and a started capture; lifetime cleanup owns every acquired handle. */
 internal class VoiceTurnPreparation(

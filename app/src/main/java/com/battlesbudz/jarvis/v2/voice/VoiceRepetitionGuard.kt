@@ -38,6 +38,10 @@ class VoiceRepetitionGuard(user: String, previousReply: String?, private val emi
         // A cancelled or rejected tail must not make its already-published prefix repeatable.
         rememberPublishedPrefix()
         pending.clear()
+        resetPendingSentenceState()
+    }
+
+    private fun resetPendingSentenceState() {
         publishedPrefixLength = 0
         publishedPrefix = null
         openingChecked = false
@@ -85,11 +89,7 @@ class VoiceRepetitionGuard(user: String, previousReply: String?, private val emi
             val sentence = pending.substring(0, end)
             pending.delete(0, end)
             publishPending(sentence)
-            publishedPrefixLength = 0
-            publishedPrefix = null
-            openingChecked = false
-            pendingRejection = null
-            runaway.reset()
+            resetPendingSentenceState()
             // The suffix is at most the lookahead character resolving a sentence boundary.
             pending.forEach { runaway.accept(it) }
         }

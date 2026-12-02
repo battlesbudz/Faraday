@@ -110,9 +110,11 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     matrix = commands.add_parser('matrix')
     matrix.add_argument('--github-output', type=Path)
+    matrix.add_argument('--only')
     commands.add_parser('requirements')
     selector = commands.add_parser('select')
     selector.add_argument('--manifest', type=Path, required=True)
+    selector.add_argument('--scope-file', type=Path)
     selector.add_argument('--run-id', required=True)
     selector.add_argument('--head-sha', required=True)
     selector.add_argument('--require', type=parse_requirement, action='append', default=[])
@@ -122,12 +124,25 @@ def main():
     try:
         profiles = load_profiles(args.profiles)
         if args.command == 'matrix':
+            if args.only is not None:
+                selected_ids = args.only.split(',')
+                known_ids = {profile['id'] for profile in profiles}
+                if not selected_ids or any(not item for item in selected_ids) or len(set(selected_ids)) != len(selected_ids) or not set(selected_ids) <= known_ids:
+                    raise ValueError('Invalid --only profile IDs')
+                profiles = [profile for profile in profiles if profile['id'] in set(selected_ids)]
             matrix_json = json.dumps({'include': profiles}, separators=(',', ':'))
             print(matrix_json)
             if args.github_output:
                 with args.github_output.open('a') as output:
                     output.write(f'matrix={matrix_json}\n')
             return 0
+        if args.command == 'select' and args.scope_file:
+            scope = json.loads(args.scope_file.read_text())
+            selected_ids = scope.get('profiles') if isinstance(scope, dict) else None
+            known_ids = {profile['id'] for profile in profiles}
+            if not isinstance(selected_ids, list) or not selected_ids or not all(isinstance(item, str) for item in selected_ids) or len(set(selected_ids)) != len(selected_ids) or not set(selected_ids) <= known_ids:
+                raise ValueError('Invalid journey scope profile subset')
+            profiles = [profile for profile in profiles if profile['id'] in set(selected_ids)]
         requirements = artifact_requirements(profiles)
         if args.command == 'requirements':
             print(json.dumps(requirements))

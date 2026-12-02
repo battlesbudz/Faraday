@@ -16,7 +16,6 @@ import androidx.lifecycle.lifecycleScope
 import com.battlesbudz.jarvis.v2.ui.JarvisApp
 import com.battlesbudz.jarvis.v2.presentation.ModelSetupOperations
 import com.battlesbudz.jarvis.v2.presentation.ModelSetupSession
-import com.battlesbudz.jarvis.v2.voice.AndroidAudioInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch

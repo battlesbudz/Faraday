@@ -36,9 +36,7 @@ enum class VoiceInputMode(val id: String, val label: String) {
             // An older APK may have changed only this Boolean after a downgrade.
             !legacyEnabled -> null
             storedId == "off" -> null
-            AsrEngine.entries.any { it.id == storedId } -> AsrEngine.entries.first { it.id == storedId }
-            legacyEnabled -> AsrEngine.WHISPER
-            else -> null
+            else -> AsrEngine.entries.firstOrNull { it.id == storedId } ?: AsrEngine.WHISPER
         }
         fun captions(context: Context): Boolean = captionEngine(context) != null
         fun captions(context: Context, enabled: Boolean) {

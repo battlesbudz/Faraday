@@ -84,7 +84,9 @@ internal class ConversationGeneration(
         turnOwnership?.checkCurrent()
         telemetry.attach(engine, prepared.history, prepared.captureReceipt)
         val allowTools = invocation.comparison == null && modelSession.selectedModel().supportsTools &&
-            (routed.actionPlan is ActionTurnPlan.Ready || invocation.voiceAudio != null || routed.frontDoor?.toolsOffered == true)
+            ((routed.actionPlan is ActionTurnPlan.Ready ||
+                (invocation.directVoiceAudio && (routed.frontDoor == null || routed.frontDoor.toolsOffered)) ||
+                routed.frontDoor?.toolsOffered == true) && invocation.speakerActionEligible)
         // Split the tool-policy transition. The accounting half applies now:
         // when the policy will flip, the native conversation is about to reset,
         // so this turn's prompt must re-seed history (matching the speculation
@@ -98,11 +100,15 @@ internal class ConversationGeneration(
         }
         val groundedVoice = invocation.voiceAudio != null && !prepared.referenceContext.isNullOrBlank()
         val guard = repetitionGuard(invocation, routed, prepared, reply, groundedVoice)
+        val audioRefusalStreamGate = if (invocation.directVoiceAudio || invocation.voiceAudio != null)
+            AudioRefusalStreamGate { safe -> if (guard != null) guard.accept(safe) else reply.postToken(safe) }
+        else null
         if (invocation.voiceAudio != null) diagnostics.record("Voice sentence streaming: " +
             "suppliedReference=$groundedVoice actionGuard=$allowTools")
         val stream = AssistantStreamFilter { safe ->
             if ((routed.plan.kind == TurnKind.NORMAL_CHAT || groundedVoice) && routed.actionPlan !is ActionTurnPlan.Ready) {
-                if (guard != null) guard.accept(safe) else reply.postToken(safe)
+                if (audioRefusalStreamGate != null) audioRefusalStreamGate.accept(safe)
+                else if (guard != null) guard.accept(safe) else reply.postToken(safe)
             }
         }
         val attachments = readConversationAttachments(invocation.imageUri, invocation.audioUri, reply.benchmark, openAttachment)
@@ -342,6 +348,7 @@ internal class ConversationGeneration(
             engine, reply, submission.text, attachments.image ?: snapshotAttachment?.bytes,
             directAudio, stream, guard, telemetry,
             visualContextInjected = promptContext != null, turnOwnership = turnOwnership)
+        answer.audioRefusalStreamGate = audioRefusalStreamGate
         val draft = ConversationDraft(answer, generated, input.nativeConversationContainsTurn,
             runawayLoopStopped = stoppedLoop)
         // M7: a superseded turn dispatches no actions and runs no
@@ -491,17 +498,26 @@ internal class ConversationGeneration(
             "latestReplyChars=${latestReply?.length ?: 0} scope=assembled_prompt nativeContext=${modelSession.hasContext}")
     }
 
-    /** Builds strictly verified model-emitted calls for any voice turn. */
-    private fun voicePlanFromCalls(draft: ConversationDraft): ActionTurnPlan.Ready? {
+    /**
+     * Builds a plan from model-emitted native calls on direct-audio turns.
+     * Each call must strict-decode and pass the spoken-intent gate before it
+     * can become a step. Calls that fail are diagnosed and dropped; a turn
+     * with no surviving steps has no audio plan.
+     */
+    private fun audioPlanFromCalls(draft: ConversationDraft): ActionTurnPlan.Ready? {
         val invocation = draft.answer.invocation
-        if (invocation.voiceAudio == null || draft.generated.toolCalls.isEmpty()) return null
-        val recognizedText = invocation.asrTranscript.orEmpty()
-        val steps = draft.generated.toolCalls.map { call ->
-            val request = NativeActionDecoder.decodeStrict(call) ?: return null
-            if (!FinalVoiceToolGuard.allows(recognizedText, request.name, request.arguments)) return null
-            ActionTurnPlan.Step(request, recognizedText)
-        }
-        diagnostics.summary("Voice-native tool plan steps=${steps.map { it.request.name }}")
+        if (!invocation.directVoiceAudio || draft.generated.toolCalls.isEmpty()) return null
+        val steps = draft.generated.toolCalls.mapNotNull { call ->
+            val request = NativeActionDecoder.decodeStrict(call) ?: return@mapNotNull null
+            if (!nativeToolIntentAllows(invocation, request)) {
+                diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
+                    "reason=does_not_match_current_intent")
+                return@mapNotNull null
+            }
+            ActionTurnPlan.Step(request, "[audio input]")
+        }.take(3)
+        if (steps.isEmpty()) return null
+        diagnostics.summary("Audio-native tool plan steps=${steps.map { it.request.name }}")
         return ActionTurnPlan.Ready(steps)
     }
 
@@ -511,6 +527,8 @@ internal class ConversationGeneration(
      * approval-required intent is never satisfiable by an approval-free tool.
      */
     private fun frontDoorPlanFromCalls(draft: ConversationDraft): ActionTurnPlan.Ready? {
+        // A direct-audio verdict feeds tool policy only; audio calls use the stricter audio plan path.
+        if (draft.answer.invocation.directVoiceAudio) return null
         val verdict = draft.answer.routed.frontDoor
         if (verdict == null || !verdict.toolsOffered || draft.generated.toolCalls.isEmpty()) return null
         val steps = draft.generated.toolCalls.mapNotNull { call ->
@@ -613,16 +631,19 @@ internal class ConversationGeneration(
         // Settle outstanding speculation before the tool phase can mutate
         // native state: a still-running speculative draft invalidates and
         // drains first. Harmless after a successful promote (already drained).
+        // A speaker downgrade cannot turn stray model calls into an action.
+        // Keep this before recovery and every plan path so ineligible calls
+        // are discarded without execution or a phone-action handback.
+        if (!invocation.speakerActionEligible) {
+            draft.generated = draft.generated.copy(toolCalls = emptyList())
+            return ExecutedActions(emptyList(), emptyList())
+        }
         invocation.nativeSpeculation?.beforeNativeMutation()
         recoverLegacyMarkupCall(draft)
         val routedPlan = answer.routed.actionPlan as? ActionTurnPlan.Ready
-        val voicePlan = if (routedPlan == null && invocation.voiceAudio != null) voicePlanFromCalls(draft) else null
-        val frontDoorPlan = if (routedPlan == null && voicePlan == null) frontDoorPlanFromCalls(draft) else null
-        if (routedPlan == null && frontDoorPlan == null && invocation.voiceAudio != null && draft.generated.toolCalls.isNotEmpty() && voicePlan == null) {
-            draft.actionResultMessage = "I couldn't verify the requested phone actions."
-            return ExecutedActions(emptyList(), emptyList())
-        }
-        val plan = routedPlan ?: voicePlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
+        val audioPlan = if (routedPlan == null) audioPlanFromCalls(draft) else null
+        val frontDoorPlan = if (routedPlan == null && audioPlan == null) frontDoorPlanFromCalls(draft) else null
+        val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
             ?: return ExecutedActions(emptyList(), emptyList())
         if (draft.generated.toolCalls.isEmpty()) {
             draft.actionResultMessage = "I couldn't verify the requested phone actions."
@@ -804,6 +825,7 @@ internal class ConversationGeneration(
         answer.engine.setToolsEnabled(false)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + AudioAccessRefusal.CORRECTION
+        answer.audioRefusalStreamGate?.beginReplacement()
         val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
         answer.telemetry.record("audio refusal retry", regenerated, fullPrompt.length)
         draft.generated = if (AudioAccessRefusal.isRefusal(AssistantText.forDisplay(regenerated.text))) {

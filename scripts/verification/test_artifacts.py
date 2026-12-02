@@ -129,6 +129,71 @@ class ArtifactSelectionTest(unittest.TestCase):
         self.assertEqual('https://api.github.com/repos/owner/repo/actions/runs/1/artifacts?per_page=100&page=1', calls[0])
         self.assertEqual('https://api.github.com/repos/owner/repo/actions/runs/1/artifacts?per_page=100&page=2', calls[1])
 
+    def test_pagination_restarts_when_total_grows_mid_pass(self):
+        calls = []
+        original_page = [{'id': number} for number in range(100)]
+        stable_pages = [[{'id': number} for number in range(100, 200)],
+                        [{'id': number} for number in range(200, 202)]]
+        responses = [
+            {'total_count': 101, 'artifacts': original_page},
+            {'total_count': 102, 'artifacts': [{'id': 100}]},
+            {'total_count': 102, 'artifacts': stable_pages[0]},
+            {'total_count': 102, 'artifacts': stable_pages[1]},
+        ]
+        with patch('artifacts.request_json', side_effect=lambda url, token: calls.append(url) or responses.pop(0)), \
+                patch('artifacts.time.sleep') as sleep:
+            values = paged('https://api.github.com', '/repos/owner/repo/actions/runs/1/artifacts', 'artifacts', 'token')
+        self.assertEqual(list(range(100, 202)), [item['id'] for item in values])
+        self.assertEqual(4, len(calls))
+        sleep.assert_called_once_with(1)
+
+    def test_pagination_restarts_after_short_page_mid_pass(self):
+        calls = []
+        responses = [
+            {'total_count': 250, 'artifacts': [{'id': number} for number in range(100)]},
+            {'total_count': 250, 'artifacts': [{'id': number} for number in range(100, 150)]},
+            {'total_count': 250, 'artifacts': [{'id': number} for number in range(1000, 1100)]},
+            {'total_count': 250, 'artifacts': [{'id': number} for number in range(1100, 1200)]},
+            {'total_count': 250, 'artifacts': [{'id': number} for number in range(1200, 1250)]},
+        ]
+        with patch('artifacts.request_json', side_effect=lambda url, token: calls.append(url) or responses.pop(0)), \
+                patch('artifacts.time.sleep') as sleep:
+            values = paged('https://api.github.com', '/repos/owner/repo/actions/runs/1/artifacts', 'artifacts', 'token')
+        self.assertEqual(list(range(1000, 1250)), [item['id'] for item in values])
+        self.assertEqual(5, len(calls))
+        sleep.assert_called_once_with(1)
+
+    def test_pagination_raises_after_five_shifted_passes(self):
+        calls = []
+
+        def shifted(url, token):
+            calls.append(url)
+            if url.endswith('page=1'):
+                return {'total_count': 101, 'artifacts': [{'id': number} for number in range(100)]}
+            return {'total_count': 102, 'artifacts': [{'id': 100}]}
+
+        with patch('artifacts.request_json', side_effect=shifted), patch('artifacts.time.sleep') as sleep:
+            with self.assertRaisesRegex(ArtifactError, 'Inconsistent GitHub Actions artifacts pagination'):
+                paged('https://api.github.com', '/repos/owner/repo/actions/runs/1/artifacts', 'artifacts', 'token')
+        self.assertEqual(10, len(calls))
+        self.assertEqual(4, sleep.call_count)
+        sleep.assert_called_with(1)
+
+    def test_invalid_page_or_total_fails_without_restarting(self):
+        invalid_payloads = [
+            {'total_count': 1, 'artifacts': 'not a page'},
+            {'total_count': True, 'artifacts': []},
+        ]
+        for payload in invalid_payloads:
+            calls = []
+            with self.subTest(payload=payload), \
+                    patch('artifacts.request_json', side_effect=lambda url, token: calls.append(url) or payload), \
+                    patch('artifacts.time.sleep') as sleep:
+                with self.assertRaisesRegex(ArtifactError, 'Invalid GitHub Actions artifacts'):
+                    paged('https://api.github.com', '/repos/owner/repo/actions/runs/1/artifacts', 'artifacts', 'token')
+            self.assertEqual(1, len(calls))
+            sleep.assert_not_called()
+
     def test_fetch_rejects_foreign_artifact_association_instead_of_rewriting_it(self):
         run = {'id': RUN_ID, 'head_sha': SHA, 'run_attempt': 1,
                'repository': {'full_name': 'owner/repo'}}

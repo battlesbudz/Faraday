@@ -1,5 +1,30 @@
 # Feature and acceptance map
 
+## Speaker gate action downgrade, enrollment phrase display and thresholds — 2 December 2026
+
+A speaker decision below the action threshold can still admit chat, but the
+turn no longer offers tools. Generated voice calls without an armed routed
+plan are discarded and the generated answer remains the final reply. The
+speaker enrollment screen follows the current recording phrase, and chat
+admission starts at cosine score 0.45 while action eligibility remains 0.60.
+
+Acceptance checks:
+
+- JVM logic: `ConversationGenerationTest` covers tool offering on downgraded,
+  eligible, and fail-open voice turns; discarded calls on speaker-chat-only and
+  no-plan voice turns; and the existing handback for an armed eligible plan
+  without calls. `ToolIntentHardBlockTest` keeps eligible voice execution tied
+  to a routed plan. `SpeakerGatePolicyTest` pins 0.45/0.449 chat admission and
+  0.60/0.599 action eligibility. `FinalVoiceInputResolverTest` covers transcript
+  precedence, empty fallback, and discarded transcription tool calls.
+- Android/UI: `SpeakerGateSectionTest` checks phrase 2 and phrase 3 while
+  recording, and phrase 2 after the first recording is ready.
+- Failure case: speaker-downgraded or no-plan voice tool calls cannot replace
+  the generated response with an action handback. Existing action receipts and
+  handbacks remain for an armed, eligible plan.
+- Device/model (not verified): acoustic quality, physical audio and device
+  performance require hosted release verification and device evidence.
+
 ## Guided wireless pairing and post-pairing accessibility — 2 December 2026
 
 `PairingWizardFlow` owns the six-step checklist, with Accessibility first and
@@ -30,6 +55,83 @@ Acceptance checks:
   (no Gradle wrapper/runtime and `.git` is a placeholder). Hosted JVM, release
   and emulator checks remain required. Physical audio, real device behavior,
   model behavior and device performance remain unverified.
+## Whisper empty-result fallback and committed transcript caption gating — 2 December 2026
+
+When Whisper finishes a turn with empty text, capture no longer launches a
+second full Whisper recovery decode before handing the retained audio to the
+Gemma transcription fallback. Compact per-decode outcomes are retained in the
+turn evidence (`attempted`, `decoded`, text length, decode error and an explicit
+empty reason). The current CPU and QNN decoder interfaces expose no
+no-speech/confidence measure, so exports state that measure as unavailable.
+The post-answer Gemma caption is skipped when Whisper committed transcript
+text; empty ASR still uses transcription fallback and `[NO_SPEECH]` handling.
+
+Acceptance checks:
+
+- JVM logic: `AsyncWhisperSessionTest` pins empty-text evidence and
+  `VoiceTranscriptResolverTest` pins immediate resolver fallback on empty ASR.
+  `TranscriptOfRecordTest` pins that the post-answer caption runs only when
+  committed recognizer words are absent, preserving recognizer precedence.
+- Source path: `AudioTurnCapture` skips its post-empty-final Whisper recovery
+  for Whisper and transfers control to final input resolution; the resolver
+  invokes Gemma transcription directly for blank ASR. No cause for the observed
+  consecutive empty decodes is established by current code or exports.
+- Real model/device (not verified): no local Gradle build or physical-device
+  run was permitted for this snapshot. Decoder confidence, QNN behavior and
+  acoustic quality remain unverified; the next device export carries the new
+  decode outcomes.
+
+## Audio-access refusal streaming quarantine — 2 December 2026
+
+On audio turns, a refusal-shaped opening is held out of live delivery while
+the existing audio-access guard decides whether to regenerate. If it does
+regenerate, that generation is discarded by the stream gate and the
+replacement starts a fresh stream. Ordinary openings pass through as soon as
+they cannot match the refusal phrases, preserving normal first-audio streaming.
+The final saved response continues to come from the post-guard draft.
+
+Acceptance checks:
+
+- JVM logic: `AudioRefusalStreamGateTest` simulates a refusal draft followed
+  by a replacement and pins that delivered text equals the replacement with
+  no refusal; it also pins immediate pass-through for a normal opening.
+  `AudioAccessRefusalTest` continues to cover the detector and generation
+  guard behavior.
+- Guard scope: the stream filter is shared by invalid-tool, markup,
+  completion-claim and vision-claim retries. This quarantine is specifically
+  for audio-access refusal openings; other guard predicates and their stream
+  output behavior were not changed or independently demonstrated as leaks.
+- Real model/device (not verified): no local Gradle build or device run was
+  permitted for this snapshot. Exact first-audio latency and the spoken
+  refusal regression require the hosted release checks and device evidence.
+
+## Memory answer scope and corrected dialogue history — 2 December 2026
+
+Memory context now directs the model to answer only the current question,
+preserve recorded names/numbers/dates verbatim, and attribute user facts in
+second person. Explicit corrections to the immediately preceding Jarvis answer
+mark that answer as superseded in later assembled dialogue; ordinary follow-ups
+retain their existing history text. Correction prompts instruct the model never
+to repeat a corrected claim and to use only a provided corrected version.
+
+Acceptance checks:
+
+- JVM logic: `MemoryRetrievalTest` and `MemoryCompletenessTest` pin the memory
+  packet and retry prompts' question-scoped, verbatim and attribution
+  instructions and reject the former completeness wording.
+  `TurnContinuityTest` covers each supported explicit correction shape,
+  near-misses, persisted superseding and the correction rule.
+  `ConversationPromptBuilderTest` pins current and later prompt assembly and
+  byte-identical ordinary history rendering, plus the append-only voice prefix
+  and the post-message correction evidence. `ConversationContextPreparationTest`
+  verifies that compaction receives the superseded marker on the correction turn.
+- Failure cases: unrelated negative praise ("That's not bad"), a statement
+  correcting a third party, and ordinary follow-ups do not supersede history.
+  A correction does supersede only the immediately preceding assistant answer.
+- Real model/device (not verified): JVM tests establish prompt wording and
+  deterministic history marking only. Model obedience, actual device prompt
+  capture, and physical audio behavior remain unverified. This snapshot's brief
+  explicitly prohibits local Gradle builds; CI verification is pending.
 
 ## EmbeddingGemma front-door classifier — 22 November 2026
 
@@ -175,17 +277,17 @@ Eligibility is an explicit gate (`ai/RouteBPrimingPolicy`) because a raw
 Session cannot be given what the Conversation route gives the model: the
 parity unit is the app-level decomposition (system slot, user text, tool
 declarations, audio payload), and the gate admits only decompositions that
-are Session-equal. Measured against production, NO current catalog shape
-qualifies: generation enables tools for every direct-audio turn on a
-tool-capable model (and every catalog audio model is tool-capable), and
-the fixed-voice-preface decomposition parks the instructions in the
-native system slot. Those shapes stay on the sealed Conversation route,
-so this change is behavior-preserving on the current catalog: preparation
-records `route_b_priming_armed=false:tools_enabled_for_turn` for ordinary
-direct-audio turns. The machinery arms unchanged the day a tools-disabled,
-preface-free audio configuration exists; `RouteBPromptParityTest` pins the
-boundary against the real prompt builder, preface stripper and tool
-catalog, and its catalog test fails first if the catalog changes.
+are Session-equal. Direct-audio turns with a nonblank final ASR transcript
+offer tools only when the front-door verdict offers them; when no final
+transcript is available, tools stay enabled as before. Even when the verdict
+disables tools, the fixed-voice-preface decomposition parks the instructions
+in the native system slot, so no current catalog shape qualifies for Route B.
+Those shapes stay on the sealed Conversation route, and preparation records
+`route_b_priming_armed=false:tools_enabled_for_turn` whenever tools are
+enabled. The machinery arms unchanged when a tools-disabled, preface-free
+audio configuration exists; `RouteBPromptParityTest` pins the boundary
+against the real prompt builder, preface stripper and tool catalog, and its
+catalog test fails first if the catalog changes.
 
 Acceptance checks:
 - JVM logic: `RouteBPrimingPolicyTest` (every exclusion reason, the one

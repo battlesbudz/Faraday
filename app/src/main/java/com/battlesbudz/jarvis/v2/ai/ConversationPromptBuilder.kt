@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.ai
 
 import com.battlesbudz.jarvis.v2.ChatEntry
 import com.battlesbudz.jarvis.v2.actions.ExecutionResult
+import com.battlesbudz.jarvis.v2.chat.TurnContinuity
 import com.battlesbudz.jarvis.v2.chat.ShortTermConversationContext
 import com.battlesbudz.jarvis.v2.harness.HarnessConfig
 import com.battlesbudz.jarvis.v2.harness.HarnessTemplate
@@ -25,6 +26,15 @@ class ConversationPromptBuilder(
     ): String {
         val instructions = harness().instructions
         val dialogue = DialogueContextPolicy.resolve(userPrompt, history.map { it.role to it.text })
+        // A voice prefix may already be resident from ASR prefill. Only prior
+        // corrections can shape that prefix; this turn's correction is supplied
+        // after the current message through the continuity section.
+        val promptHistoryRoles = TurnContinuity.historyWithSupersededAnswers(
+            if (voice) "" else userPrompt, history.map { it.role to it.text })
+        val promptHistory = history.mapIndexed { index, entry ->
+            if (entry.role == promptHistoryRoles[index].first) entry
+            else entry.copy(role = promptHistoryRoles[index].first)
+        }
         val dialogueInstruction = if (dialogue.recall)
             instructions.dialogueRecallInstruction
         else dialogue.storyInstruction.orEmpty()
@@ -34,7 +44,7 @@ class ConversationPromptBuilder(
             continuityContext,
             captureContext).filter { it.isNotBlank() }.joinToString("\n\n")
         val sessionContext = if (seedContext) {
-            shortTermContext.promptContext(history.map { it.role to it.text }, compact = voice || compactInstructions)
+            shortTermContext.promptContext(promptHistory.map { it.role to it.text }, compact = voice || compactInstructions)
                 .let { if (compactInstructions) it.takeLast(instructions.compactContextTailChars) else it }
                 .takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
         } else ""
@@ -58,7 +68,7 @@ class ConversationPromptBuilder(
             }.orEmpty()
             val suffix = listOf(supportingContext, dialogueInstruction, actionContext.trim())
                 .filter { it.isNotBlank() }.joinToString("\n\n")
-            return voiceInputPrefix(history, compactInstructions, seedContext) +
+            return voiceInputPrefixForPrompt(promptHistory, compactInstructions, seedContext) +
                 userPrompt + if (suffix.isBlank()) "" else "\n\n$suffix"
         }
         if (compactInstructions) return listOf(
@@ -79,9 +89,13 @@ class ConversationPromptBuilder(
     }
 
     fun voiceInputPrefix(history: List<ChatEntry>, compactInstructions: Boolean = false,
-                         seedContext: Boolean = true): String = listOf(
+                         seedContext: Boolean = true): String = voiceInputPrefixForPrompt(history, compactInstructions, seedContext)
+
+    private fun voiceInputPrefixForPrompt(history: List<ChatEntry>, compactInstructions: Boolean,
+                                          seedContext: Boolean): String = listOf(
         if (compactInstructions) harness().instructions.compactText else com.battlesbudz.jarvis.v2.voice.VoiceResponsePolicy.instructions,
-        if (seedContext) shortTermContext.promptContext(history.map { it.role to it.text }, compact = true)
+        if (seedContext) shortTermContext.promptContext(
+            TurnContinuity.historyWithSupersededAnswers("", history.map { it.role to it.text }), compact = true)
             .let { if (compactInstructions) it.takeLast(harness().instructions.compactContextTailChars) else it }.trim() else ""
     ).filter { it.isNotBlank() }.joinToString("\n\n") + "\n\nCurrent user message:\n"
 

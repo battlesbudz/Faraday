@@ -10,8 +10,13 @@ class SpeakerGatePolicyTest {
     }
     @Test fun thresholdsAndUnverifiable() {
         assertEquals(SpeakerState.MATCH, SpeakerGatePolicy.decide(true, .65f, 900).state)
+        val chatBoundary = SpeakerGatePolicy.decide(true, .45f, 900)
+        assertTrue(chatBoundary.admitted)
+        assertFalse(chatBoundary.actionEligible)
+        assertFalse(SpeakerGatePolicy.decide(true, .449f, 900).admitted)
+        assertTrue(SpeakerGatePolicy.decide(true, .60f, 900).actionEligible)
+        assertFalse(SpeakerGatePolicy.decide(true, .599f, 900).actionEligible)
         val mid = SpeakerGatePolicy.decide(true, .55f, 900); assertTrue(mid.admitted); assertFalse(mid.actionEligible)
-        assertFalse(SpeakerGatePolicy.decide(true, .45f, 900).admitted)
         val short = SpeakerGatePolicy.decide(true, .8f, 799); assertEquals(SpeakerState.UNVERIFIABLE, short.state)
         assertTrue(short.admitted); assertFalse(short.actionEligible)
     }

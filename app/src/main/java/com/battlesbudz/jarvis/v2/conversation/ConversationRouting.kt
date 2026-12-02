@@ -20,6 +20,7 @@ import com.battlesbudz.jarvis.v2.voice.IncrementalVoiceInput
 /** Resolved user text drives routing; the generation prompt stays independently supplied. */
 internal data class ConversationTurnRequest(
     val prompt: String,
+    val asrTranscript: String?,
     val history: List<ChatEntry>,
     val conversationId: String,
     val imageAttached: Boolean,
@@ -205,11 +206,14 @@ internal class ConversationRouting(
                 com.battlesbudz.jarvis.v2.actions.ActionRequest(
                     "run_in_sandbox", mapOf("command" to "")), planningText)))
         } else requestedActionPlan
+        val classifierText = if (request.directVoiceAudio) {
+            request.asrTranscript?.takeIf { it.isNotBlank() }
+        } else request.prompt
         val frontDoorVerdict = if (actionPlan is ActionTurnPlan.NotAction &&
-            planningText.isNotBlank() && !request.comparisonActive &&
+            classifierText != null && !request.comparisonActive &&
             !request.imageAttached && !request.audioAttached) {
             val previousUser = safeHistory.lastOrNull { it.role == "You" }?.text
-            frontDoor(planningText, previousUser)?.also { verdict ->
+            frontDoor(classifierText, previousUser)?.also { verdict ->
                 diagnostics.summary(String.format(java.util.Locale.US,
                     "Front door verdict label=%s toolsOffered=%s actIntended=%s discussion=%s source=%s pAct=%.2f pRead=%.2f pChat=%.2f",
                     verdict.label, verdict.toolsOffered, verdict.actIntended, verdict.discussionConfident,

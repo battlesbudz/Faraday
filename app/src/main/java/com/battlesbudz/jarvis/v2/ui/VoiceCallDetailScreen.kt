@@ -22,8 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import java.util.Date
-import java.text.DateFormat
 
 
 @Composable
@@ -50,8 +48,7 @@ internal fun VoiceCallDetailScreen(
             TextButton(onClick = onBack, enabled = !resuming) { Text("Back") }
         }
         Text(
-            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-                .format(Date(call.startedAtMs)),
+            voiceCallDateTimeLabel(call.startedAtMs),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

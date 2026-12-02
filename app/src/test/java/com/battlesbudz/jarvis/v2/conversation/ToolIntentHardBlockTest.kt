@@ -33,6 +33,7 @@ import org.junit.Test
 class ToolIntentHardBlockTest {
     private class ToolCallBackend(private val firstCall: ToolCall) : ConversationBackend {
         val requests = mutableListOf<String>()
+        val tools = mutableListOf<Boolean>()
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
         override var onInferenceProgress: (InferenceProgress) -> Unit = {}
@@ -41,6 +42,7 @@ class ToolIntentHardBlockTest {
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
+            tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
@@ -60,9 +62,11 @@ class ToolIntentHardBlockTest {
     private class Harness(val draft: ConversationDraft, val backend: ToolCallBackend,
                           val executed: List<ActionRequest>, val summaries: List<String>)
 
-    private fun run(firstCall: ToolCall, asrTranscript: String?, directAudio: Boolean = true): Harness {
+    private fun run(firstCall: ToolCall, asrTranscript: String?, directAudio: Boolean = true,
+                    verdict: FrontDoorVerdict? = null,
+                    plan: ActionTurnPlan = ActionTurnPlan.NotAction): Harness {
         val summaries = mutableListOf<String>()
-        val diagnostics = ConversationDiagnostics({}, {}, { summaries += it }, {})
+        val diagnostics = ConversationDiagnostics({}, { summaries += it }, { summaries += it }, {})
         val executed = mutableListOf<ActionRequest>()
         val backend = ToolCallBackend(firstCall)
         val draft = runBlocking {
@@ -107,7 +111,7 @@ class ToolIntentHardBlockTest {
                 executionDispatcher = Dispatchers.Unconfined)
             val generation = ConversationGeneration(session, references, builder, { error("No attachment") }, diagnostics)
             generation.generate(input, 10_000,
-                RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), ActionTurnPlan.NotAction, null),
+                RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), plan, null, verdict),
                 PreparedConversation(emptyList(), null, null, null, false, false, null), emptyList(),
                 ConversationPrompt(builder, true, { null }, { null }), backend, reply, actions,
                 ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
@@ -122,28 +126,48 @@ class ToolIntentHardBlockTest {
         // Nothing executed: the unsupported model call fails closed.
         assertTrue(harness.executed.isEmpty())
         assertNull(harness.draft.actionName)
-        assertEquals("I couldn't verify the requested phone actions.", harness.draft.actionResultMessage)
+        assertNull(harness.draft.actionResultMessage)
         assertEquals(1, harness.backend.requests.size)
     }
 
     @Test fun spokenMediaRequestExecutesMediaPlay() {
         val harness = run(ToolCall("media_control", "{\"action\":\"play\"}"),
-            asrTranscript = "Play some music")
+            asrTranscript = "Play some music", verdict = positiveVerdict(),
+            plan = ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
+                ActionRequest("media_control", mapOf("action" to "play")), "Play some music"))))
         assertEquals(listOf("media_control"), harness.executed.map { it.name })
         assertEquals("play", harness.executed.single().arguments["action"])
         assertEquals("media_control", harness.draft.actionName)
         assertEquals("Sent play command to the active media session.", harness.draft.actionResultMessage)
+        assertTrue(harness.backend.tools.first())
+        assertEquals(1, harness.backend.requests.size)
+    }
+
+    @Test fun directAudioWithoutRoutedPlanExecutesIntentMatchingCallFromReceipt() {
+        val harness = run(ToolCall("media_control", "{\"action\":\"play\"}"),
+            asrTranscript = "Play some music")
+        assertEquals(listOf("media_control"), harness.executed.map { it.name })
+        assertEquals("media_control", harness.draft.actionName)
+        assertEquals("Sent play command to the active media session.", harness.draft.actionResultMessage)
+        assertTrue(harness.summaries.any { it.contains("receipts=") && it.contains("Sent play command") })
+        assertTrue(harness.summaries.any { it == "Audio-native tool plan steps=[media_control]" })
         assertEquals(1, harness.backend.requests.size)
     }
 
     @Test fun spokenBatteryRequestExecutesReadBattery() {
         val harness = run(ToolCall("read_battery", "{}"),
-            asrTranscript = "What's my battery?")
+            asrTranscript = "What's my battery?",
+            plan = ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
+                ActionRequest("read_battery", emptyMap()), "What's my battery?"))))
         assertEquals(listOf("read_battery"), harness.executed.map { it.name })
         assertEquals("read_battery", harness.draft.actionName)
         assertEquals("Battery is at 76%.", harness.draft.actionResultMessage)
         assertEquals(1, harness.backend.requests.size)
     }
+
+    private fun positiveVerdict() = FrontDoorVerdict(
+        FrontDoorDecision("ACT", .7, .1, .2, true, true, false, false, false),
+        cold = false, source = "test")
 
     @Test fun sandboxProposalIsNeitherExecutedNorIntentDropped() {
         // Without a routed explicit sandbox request, a native command is not
@@ -151,24 +175,49 @@ class ToolIntentHardBlockTest {
         val harness = run(ToolCall("run_in_sandbox", "{\"command\":\"echo hello\"}"),
             asrTranscript = "What is the capital of Idaho?")
         assertTrue(harness.executed.isEmpty())
-        assertEquals("I couldn't verify the requested phone actions.", harness.draft.actionResultMessage)
+        assertNull(harness.draft.actionResultMessage)
     }
 
     @Test fun voiceCallWithoutRecognizedTextFailsClosedInBothModes() {
         for (directAudio in listOf(false, true)) {
             val harness = run(ToolCall("media_control", "{\"action\":\"play\"}"), null, directAudio)
             assertTrue(harness.executed.isEmpty())
-            assertEquals("I couldn't verify the requested phone actions.", harness.draft.actionResultMessage)
+            assertNull(harness.draft.actionResultMessage)
         }
+    }
+
+    @Test fun directAudioVerdictCannotRouteMismatchedApprovalCallThroughFrontDoorPlan() {
+        val harness = run(ToolCall("post_notification", "{\"title\":\"Update\",\"text\":\"Done\"}"),
+            asrTranscript = "What is the capital of Idaho?", verdict = positiveVerdict())
+        assertTrue(harness.executed.isEmpty())
+        assertNull(harness.draft.actionName)
+        assertNull(harness.draft.actionResultMessage)
+        assertEquals("A fresh answer.", harness.draft.generated.text)
+        assertEquals(2, harness.backend.requests.size)
+        assertTrue(harness.backend.tools.first())
+        assertTrue(harness.summaries.any {
+            it == "Audio-native tool plan rejected step=post_notification reason=does_not_match_current_intent" })
+        assertTrue(harness.summaries.none { it.startsWith("Front-door tool plan") })
+    }
+
+    @Test fun noTranscriptTurnWithoutRoutedPlanFormsNoActionPlan() {
+        val harness = run(ToolCall("media_control", "{\"action\":\"play\"}"), asrTranscript = null)
+        assertTrue(harness.executed.isEmpty())
+        assertNull(harness.draft.actionName)
+        assertNull(harness.draft.actionResultMessage)
     }
 
     @Test fun modelCallsUseTheSameFinalVoiceGuardForBothModes() {
         val allowed = ToolCall("media_control", "{\"action\":\"play\"}")
         val rejected = ToolCall("media_control", "{\"action\":\"play\"}")
         for (directAudio in listOf(false, true)) {
-            val accepted = run(allowed, "Play some music", directAudio)
+            val accepted = run(allowed, "Play some music", directAudio,
+                plan = ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
+                    ActionRequest("media_control", mapOf("action" to "play")), "Play some music"))))
             assertEquals(listOf("media_control"), accepted.executed.map { it.name })
-            val denied = run(rejected, "What is the capital of Idaho?", directAudio)
+            val denied = run(rejected, "What is the capital of Idaho?", directAudio,
+                plan = ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
+                    ActionRequest("media_control", mapOf("action" to "play")), "What is the capital of Idaho?"))))
             assertTrue(denied.executed.isEmpty())
             assertEquals("I couldn't verify the requested phone actions.", denied.draft.actionResultMessage)
         }

@@ -1,6 +1,19 @@
 name: Android APK
 
 on:
+  workflow_dispatch:
+    inputs:
+      journey_gate:
+        description: Journey verification scope
+        type: choice
+        options: [full, auto]
+        default: full
+        required: false
+      journey_base:
+        description: Base commit for automatic journey selection
+        type: string
+        default: ''
+        required: false
   pull_request:
   push:
     # Every successful opted-in build publishes test APKs after verification.
@@ -27,7 +40,8 @@ jobs:
         github.ref == 'refs/heads/feature-tools' ||
         startsWith(github.ref, 'refs/heads/feature/'))) ||
       (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -247,7 +261,8 @@ jobs:
         github.ref == 'refs/heads/feature-tools' ||
         startsWith(github.ref, 'refs/heads/feature/'))) ||
       (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -680,6 +695,9 @@ jobs:
     name: Verify signed release in Android sandbox
     needs: [build-release, prepare-upgrade-baseline]
     uses: ./.github/workflows/android-sandbox.yml
+    with:
+      journey_gate: ${{ github.event_name == 'workflow_dispatch' && inputs.journey_gate || 'auto' }}
+      journey_base: ${{ github.event_name == 'push' && github.event.before || github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && inputs.journey_base || '' }}
 
   verification-receipt:
     name: Consolidate exact-build verification evidence
@@ -704,10 +722,15 @@ jobs:
           QUALITY_PRODUCER_ATTEMPT: ${{ needs.verify-streaming-quality.outputs.producer_attempt }}
         run: |
           python3 scripts/verification/artifacts.py fetch --out artifact-manifest.json --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"
+          python3 scripts/verification/artifacts.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" --require 'jarvis-journey-scope=Verify signed release in Android sandbox / Resolve required device profiles' --require-success --github-output "$GITHUB_OUTPUT"
+          python3 scripts/verification/artifacts.py download --manifest artifact-manifest.json --artifact-ids "$(tail -n 1 "$GITHUB_OUTPUT" | cut -d= -f2)" --out verification-scope --layout named
+          scope_id="$(tail -n 1 "$GITHUB_OUTPUT" | cut -d= -f2)"
           python3 scripts/streaming-sdk/producer_identity.py --manifest artifact-manifest.json --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" \
             --kind quality --artifact-name "$QUALITY_ARTIFACT_NAME" --artifact-id "$QUALITY_ARTIFACT_ID" \
             --producer-attempt "$QUALITY_PRODUCER_ATTEMPT" --current-attempt "$GITHUB_RUN_ATTEMPT"
-          python3 scripts/verification/profiles.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" --require 'jarvis-release-unit-tests=Build signed release APK' --require 'jarvis-verification-test-apk=Build signed release APK' --require 'jarvis-os-v2-release-apk=Build signed release APK' --require 'jarvis-native-page-sizes=Verify native 16 KB compatibility' --require 'jarvis-recorded-audio=Recorded speech recognition' --require 'jarvis-previous-release=Prepare upgrade baseline' --require 'jarvis-streaming-sdk-consumer=Build signed release APK' --require "$QUALITY_ARTIFACT_NAME=Verify full-E2B native audio quality" --github-output "$GITHUB_OUTPUT"
+          python3 scripts/verification/profiles.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" --scope-file verification-scope/jarvis-journey-scope/scope.json --require 'jarvis-release-unit-tests=Build signed release APK' --require 'jarvis-verification-test-apk=Build signed release APK' --require 'jarvis-os-v2-release-apk=Build signed release APK' --require 'jarvis-native-page-sizes=Verify native 16 KB compatibility' --require 'jarvis-recorded-audio=Recorded speech recognition' --require 'jarvis-previous-release=Prepare upgrade baseline' --require 'jarvis-streaming-sdk-consumer=Build signed release APK' --require "$QUALITY_ARTIFACT_NAME=Verify full-E2B native audio quality" --github-output "$GITHUB_OUTPUT"
+          profile_ids="$(tail -n 1 "$GITHUB_OUTPUT" | cut -d= -f2)"
+          echo "artifact_ids=$scope_id,$profile_ids" >> "$GITHUB_OUTPUT"
       - name: Download exact same-run evidence
         if: steps.evidence.outcome == 'success'
         env:

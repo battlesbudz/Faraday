@@ -772,13 +772,9 @@ public final class UserlandRootfs {
                 case '0':
                 case 0:
                 case '7': { // regular file
-                    File parent = target.getParentFile();
-                    if (parent != null) {
-                        if (guard && !withinRoot(rootCanon, parent)) {
-                            skip(in, padded(size));
-                            break;
-                        }
-                        parent.mkdirs();
+                    if (!ensureParent(rootCanon, target.getParentFile(), guard)) {
+                        skip(in, padded(size));
+                        break;
                     }
                     if (guard) deleteIfSymlink(target); // don't write through a planted link
                     try (OutputStream out = new FileOutputStream(target)) {
@@ -808,13 +804,9 @@ public final class UserlandRootfs {
                     skip(in, padded(size));
                     break;
                 case '2': { // symlink
-                    File parent = target.getParentFile();
-                    if (parent != null) {
-                        if (guard && !withinRoot(rootCanon, parent)) {
-                            skip(in, padded(size));
-                            break;
-                        }
-                        parent.mkdirs();
+                    if (!ensureParent(rootCanon, target.getParentFile(), guard)) {
+                        skip(in, padded(size));
+                        break;
                     }
                     target.delete();
                     try {
@@ -831,13 +823,9 @@ public final class UserlandRootfs {
                             || !source.isFile()) {
                         throw new IOException("hard link source missing: " + linkName);
                     }
-                    File parent = target.getParentFile();
-                    if (parent != null) {
-                        if (guard && !withinRoot(rootCanon, parent)) {
-                            skip(in, padded(size));
-                            break;
-                        }
-                        parent.mkdirs();
+                    if (!ensureParent(rootCanon, target.getParentFile(), guard)) {
+                        skip(in, padded(size));
+                        break;
                     }
                     if (guard) deleteIfSymlink(target);
                     try (InputStream src = new FileInputStream(source);
@@ -1035,6 +1023,13 @@ public final class UserlandRootfs {
             return false;
         }
         return p.equals(rootCanon) || p.startsWith(rootCanon + File.separator);
+    }
+
+    private static boolean ensureParent(String rootCanon, File parent, boolean guard) {
+        if (parent == null) return true;
+        if (guard && !withinRoot(rootCanon, parent)) return false;
+        parent.mkdirs();
+        return true;
     }
 
     /** Removes {@code file} only if it is itself a symlink (the link, not its target). */

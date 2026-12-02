@@ -16,6 +16,15 @@ class VoiceTranscriptResolverTest {
         assertEquals("Open YouTube", text)
         assertEquals(1, calls)
     }
+    @Test fun emptyRecognizerResultEntersFallbackImmediatelyAtResolverSeam() = runBlocking {
+        var fallbackStarted = false
+        val result = VoiceTranscriptResolver.resolve("", byteArrayOf(7)) {
+            fallbackStarted = true
+            "Recovered words"
+        }
+        assertTrue(fallbackStarted)
+        assertEquals("Recovered words", result)
+    }
     @Test fun usableAsrDoesNotRequireAnExtraRecognitionPass() = runBlocking {
         assertEquals("Hello", VoiceTranscriptResolver.resolve("Hello", byteArrayOf()) { error("Unexpected fallback") })
     }

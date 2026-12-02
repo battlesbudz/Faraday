@@ -57,7 +57,7 @@ internal fun assistantBannerShouldShow(isSelected: Boolean, dismissed: Boolean):
  * was set in a previous not-selected episode.
  */
 internal fun assistantBannerDismissedAfterRecheck(isSelected: Boolean, dismissed: Boolean): Boolean =
-    if (isSelected) false else dismissed
+    !isSelected && dismissed
 
 /**
  * Banner shown when Jarvis is not the system-selected assistant.

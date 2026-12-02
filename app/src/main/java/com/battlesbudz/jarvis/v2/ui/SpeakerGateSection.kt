@@ -57,8 +57,13 @@ internal fun SpeakerGateSection(enabled: Boolean, controller: SpeakerEnrollmentC
             else -> Unit
         }
         if (state.status is SpeakerEnrollmentStatus.Ready || state.status is SpeakerEnrollmentStatus.Recording) {
+            val phraseIndex = when (val status = state.status) {
+                is SpeakerEnrollmentStatus.Recording -> status.phraseIndex
+                is SpeakerEnrollmentStatus.Ready -> status.embeddings
+                else -> 0
+            }.coerceIn(0, phrases.lastIndex)
             val count = (state.status as? SpeakerEnrollmentStatus.Ready)?.embeddings ?: 0
-            Text(phrases[count.coerceIn(0, 2)], style = MaterialTheme.typography.bodyMedium)
+            Text(phrases[phraseIndex], style = MaterialTheme.typography.bodyMedium)
             Button(enabled = enabled && count < 3, modifier = Modifier.testTag("speaker_gate_record_phrase"),
                 onClick = { recordPhrase(count) }) { Text("Record phrase ${count + 1}") }
             Button(enabled = enabled && count >= 3, onClick = enrollment::finishEnrollment) { Text("Finish enrollment") }

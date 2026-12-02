@@ -90,11 +90,8 @@ object CodeCompletenessGate {
                 else -> i++
             }
         }
-        return if (depth == 0) {
-            emptyList()
-        } else {
-            listOf("has unbalanced braces ($depth more '{' than '}')")
-        }
+        return if (depth == 0) emptyList()
+        else listOf("has unbalanced braces ($depth more '{' than '}')")
     }
 
     /** The index just past the string that opens at [start] with [quote]. */

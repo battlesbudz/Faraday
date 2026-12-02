@@ -23,10 +23,9 @@ object AnswerQualityPolicy {
      */
     fun claimsUnauthenticatedAction(candidate: String): Boolean {
         val lower = candidate.lowercase()
-        if (Regex("""(?i)\bi('ve| have) (?:watered|posted|sent|set|changed|opened|played|paused|created|scheduled|deleted|turned|adjusted|checked)\b""").containsMatchIn(lower)) return true
-        if (Regex("""(?i)\bthis action has been (?:executed|completed) successfully\b""").containsMatchIn(lower)) return true
-        if (Regex("""(?i)\b(?:has been|have been) (?:executed|completed)\b""").containsMatchIn(lower)) return true
-        return false
+        return Regex("""(?i)\bi('ve| have) (?:watered|posted|sent|set|changed|opened|played|paused|created|scheduled|deleted|turned|adjusted|checked)\b""").containsMatchIn(lower) ||
+            Regex("""(?i)\bthis action has been (?:executed|completed) successfully\b""").containsMatchIn(lower) ||
+            Regex("""(?i)\b(?:has been|have been) (?:executed|completed)\b""").containsMatchIn(lower)
     }
 
     fun repairInstruction(reason: String): String =

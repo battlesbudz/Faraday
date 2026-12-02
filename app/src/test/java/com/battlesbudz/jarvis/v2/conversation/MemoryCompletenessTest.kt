@@ -95,6 +95,10 @@ class MemoryCompletenessTest {
         assertTrue(correction.contains("left out:"))
         assertTrue(correction.contains("Justin Lee Battles"))
         assertTrue(correction.contains("wakeboarding in Dubai"))
+        assertTrue(correction.contains("Answer only what the user's question asks"))
+        assertTrue(correction.contains("copy names, numbers, and dates exactly as recorded"))
+        assertTrue(correction.contains("attribute user facts in second person"))
+        assertFalse(correction.contains("cover everything"))
     }
 
     @Test fun specimenWholeDraftPasses() {
@@ -226,7 +230,7 @@ class MemoryCompletenessTest {
 
     // ---- the packet contract ----
 
-    @Test fun packetHeaderCarriesDistrustContractAndCompletenessSentences() {
+    @Test fun packetHeaderCarriesDistrustAndQuestionScopedVerbatimAttributionRules() {
         val now = 1_700_000_000_000L
         val record = MemoryRecord("1", "I have traveled to 27 countries", MemoryCategory.FACT,
             MemoryTier.LONG_TERM, MemoryType.SEMANTIC, 100, MemorySource("1", "manual", now),
@@ -240,12 +244,11 @@ class MemoryCompletenessTest {
         assertTrue(packet.text.contains(
             "These records are the user's own history, saved by this app. Answer questions about the user " +
                 "from them; never claim no access to the user's history when records are listed here."))
-        // The completeness sentence: wholeness is the most important facts,
-        // at most five to ten, woven in — never a recital of every record.
-        assertTrue(packet.text.contains(
-            "When you answer from these records, answer whole: cover the most important facts the records " +
-                "hold on the subject, at most five to ten of them, chosen for importance and woven in " +
-                "naturally rather than recited."))
+        assertTrue(packet.text.contains("Answer only what is asked."))
+        assertTrue(packet.text.contains("Copy names, numbers, and dates exactly as written."))
+        assertTrue(packet.text.contains("State the user's facts in second person, as theirs"))
+        assertTrue(packet.text.contains("never in first person as your own"))
+        assertFalse(packet.text.contains("answer whole"))
     }
 
     // ---- large packets on broad questions: the top-facts window ----
@@ -308,8 +311,10 @@ class MemoryCompletenessTest {
         assertEquals(2, assessment.topFactsCovered)
         assertEquals(8, assessment.uncovered.size)
         val correction = MemoryCompleteness.topFactsCorrection(assessment.uncovered, assessment.topFactsCovered)
-        assertTrue(correction.contains("at most ten facts in total"))
-        assertTrue(correction.contains("woven naturally"))
+        assertTrue(correction.contains("at most ten facts total"))
+        assertTrue(correction.contains("only from facts relevant to what the user asked"))
+        assertTrue(correction.contains("Copy names, numbers, and dates exactly as recorded"))
+        assertTrue(correction.contains("attribute user facts in second person"))
         val named = largeContents.subList(2, 10).count { correction.contains(it) }
         assertEquals(8, named)
         assertTrue(assessment.topFactsCovered + named <= 10)
@@ -422,9 +427,9 @@ class MemoryCompletenessTest {
             GenerationResult(whole, 1, null)))
         val draft = generate(backend, SPECIMEN_QUESTION, context(largeContents))
         assertEquals(2, backend.requests.size)
-        // The correction names uncovered top-window records and instructs
-        // toward the most important facts, not a recital.
-        assertTrue(backend.requests.last().prompt.contains("at most ten facts in total"))
+        // The correction names uncovered top-window records and limits the
+        // response to at most ten facts total.
+        assertTrue(backend.requests.last().prompt.contains("at most ten facts total"))
         assertTrue(backend.requests.last().prompt.contains("wakeboarding in Dubai"))
         assertEquals(whole, draft.generated.text)
     }

@@ -7,8 +7,6 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import java.nio.FloatBuffer
 import kotlin.math.exp
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * YOLOv8n-seg instance segmentation (yolov8n-seg.onnx).

@@ -177,7 +177,6 @@ suspend fun ActionTurnRunner.runValidated(
         conditionResult, matched)
 }
 
-
 data class AuthorizedDispatch(
     val task: ToolTaskAttempt,
     val approval: ActionApprovalRequest
@@ -200,9 +199,8 @@ class ActionDispatchGate(
         return ledger.claim(dispatch.task.id, dispatch.task.generation, provider, schemaVersion, dispatch.approval)
     }
 
-    fun complete(running: ToolTaskAttempt, result: ExecutionResult): ToolTaskAttempt? {
-        return ledger.finish(running, result)
-    }
+    fun complete(running: ToolTaskAttempt, result: ExecutionResult): ToolTaskAttempt? =
+        ledger.finish(running, result)
 
     fun authorizeSpoken(dispatch: AuthorizedDispatch): ToolTaskAttempt? {
         if (ledger.get(dispatch.task.id) != dispatch.task) return null
