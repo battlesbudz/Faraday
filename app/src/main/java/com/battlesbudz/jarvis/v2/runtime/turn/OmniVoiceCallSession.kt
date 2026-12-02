@@ -359,7 +359,9 @@ internal class OmniVoiceCallSession(
         val answer = try {
             engine.answerAudio(captured.pcm16kMono, output, shouldStop = {
                 !isCallActive() || engine.contextPositions >= MAX_CONTEXT_POSITIONS ||
-                    duplexHooks?.bargeInRequested() == true
+                    // A barge-in stops only an answer that has become audible;
+                    // follow-on speech never discards a submitted turn.
+                    (duplexHooks?.bargeInRequested() == true && output.firstSoundAtMonotonicMs != null)
             })
         } catch (cancelled: CancellationException) {
             engine.discardQueuedAudio()

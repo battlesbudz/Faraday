@@ -24,18 +24,23 @@ import kotlinx.coroutines.launch
  * - [OmniDuplexCapture] runs for the full call lifetime, including while Omni
  *   generates; [OmniDuplexCapture.Event.TurnReady] supplies the complete user
  *   turn to U3's audio encoder as 16 kHz float PCM.
- * - On a confirmed barge-in the pump's `onBargeIn` hook cancels generation at
- *   its next step boundary (the session's `shouldStop` observes the flag) and
- *   flushes U4's AudioTrack. She cannot answer while mid-answer.
+ * - A confirmed barge-in cancels generation and flushes U4 only after the
+ *   answer has become audible; speech during encode/prefill is captured as
+ *   the next turn without stopping the submitted answer.
  * - U4's rendered PCM reaches the echo guard at the playback-head position:
  *   the output queues written audio and this adapter polls its rendered
  *   position, registering only audio the sink has actually played — never
  *   future queued chunks.
- * - Endpointing is deadline-first at 300 ms. The Smart Turn hold is not
+ * - Endpointing first observes the 300 ms silence window, then merges speech
+ *   through the 1,200 ms deadline. The Smart Turn hold is not
  *   wired yet (`smartTurnWantsMore` stays false): no live verdict source
  *   exists on this path, and the hook must never invoke Whisper/ASR. A
  *   background Smart Turn verdict over the duplex stream is follow-up work.
  */
+internal object OmniBargeInStopPolicy {
+    fun shouldStopPlayback(firstSoundAtMonotonicMs: Long?): Boolean = firstSoundAtMonotonicMs != null
+}
+
 internal class OmniDuplexCallCapture(
     private val scope: CoroutineScope,
     private val assets: AssetManager,
@@ -72,21 +77,20 @@ internal class OmniDuplexCallCapture(
             createVad = { SileroSpeechDetector.create(assets) },
             assistantActive = { assistantActiveFlag },
             onBargeIn = {
-                // Non-suspending hook, called on the capture pump: stop the
-                // answer at its next step boundary and flush what is playing.
-                bargeInFlag = true
-                val stopStart = SystemClock.elapsedRealtime()
-                val stopped = runCatching { output.stopAndFlush() }.isSuccess
-                // U8: the accepted gate decision and the time the stop took;
-                // null when no stop completed. The pump reports the measured
-                // confirmed-speech duration (the gate only confirms after its
-                // playback confirmation window). The duplex pump is always
-                // assigned by the time this hook can fire.
-                onBargeInEvent?.invoke(
-                    "accepted",
-                    duplex?.lastConfirmedSpeechMs ?: 0L,
-                    if (stopped) SystemClock.elapsedRealtime() - stopStart else null,
-                )
+                val confirmedSpeechMs = duplex?.lastConfirmedSpeechMs ?: 0L
+                if (OmniBargeInStopPolicy.shouldStopPlayback(output.firstSoundAtMonotonicMs)) {
+                    // Non-suspending hook: audible answers stop at the next
+                    // generation boundary and flush what is playing.
+                    bargeInFlag = true
+                    val stopStart = SystemClock.elapsedRealtime()
+                    val stopped = runCatching { output.stopAndFlush() }.isSuccess
+                    onBargeInEvent?.invoke(
+                        "accepted", confirmedSpeechMs,
+                        if (stopped) SystemClock.elapsedRealtime() - stopStart else null,
+                    )
+                } else {
+                    onBargeInEvent?.invoke("deferred-not-audible", confirmedSpeechMs, null)
+                }
             },
             smartTurnWantsMore = { false },
             onLog = log,
@@ -164,7 +168,8 @@ internal class OmniDuplexCallCapture(
                 log("asr_empty turn=${turn.turnId} reason=blank_decode")
                 onResult(null)
             } else {
-                log("asr_complete turn=${turn.turnId} chars=${recognized.length} bytes=${bytes.size}")
+                val text = recognized.take(300).replace('\n', ' ').replace('"', '\'')
+                log("asr_complete turn=${turn.turnId} chars=${recognized.length} bytes=${bytes.size} text=\"$text\"")
                 onResult(recognized.trim())
             }
         }

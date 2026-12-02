@@ -2,6 +2,11 @@ package com.battlesbudz.jarvis.v2.voice
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 
 class OmniDuplexCaptureTest {
     @Test fun vadNeedsLongerConfirmationDuringPlaybackAndResetsOnEcho() {
@@ -52,7 +57,7 @@ class OmniDuplexCaptureTest {
     }
 
     @Test fun turnIncludesSixSecondPrerollAndDeadlineFirstEndpoint() {
-        val capture = OmniDuplexTurnBuffer(preRollMs = 6000, endpointSilenceMs = 300)
+        val capture = OmniDuplexTurnBuffer(preRollMs = 6000, endpointSilenceMs = 300, mergeSilenceMs = 300)
         val sixSeconds = ByteArray(16_000 * 2 * 6) { 3 }
         val speech = ByteArray(3200) { 9 }
         capture.observe(sixSeconds, speech = false, nowMs = 0)
@@ -67,7 +72,7 @@ class OmniDuplexCaptureTest {
     }
 
     @Test fun smartTurnCanHoldOnlyOneDeadlineWindowAndAudioCapWins() {
-        val capture = OmniDuplexTurnBuffer(preRollMs = 10, maxTurnMs = 50, endpointSilenceMs = 20)
+        val capture = OmniDuplexTurnBuffer(preRollMs = 10, maxTurnMs = 50, endpointSilenceMs = 20, mergeSilenceMs = 20)
         capture.observe(ByteArray(100), speech = false, nowMs = 0)
         capture.observe(ByteArray(200), speech = true, nowMs = 10)
         capture.begin(nowMs = 10)
@@ -80,6 +85,77 @@ class OmniDuplexCaptureTest {
         capture.begin(nowMs = 110)
         capture.observe(ByteArray(1500), speech = false, nowMs = 120)
         assertEquals(OmniDuplexTurnBuffer.Reason.AUDIO_CAP, capture.endpoint(121, smartTurnWantsMore = true)?.reason)
+    }
+
+    @Test fun mergeWindowKeepsPauseAndBothSpeechSegmentsThenTrimsTrailingSilence() {
+        val buffer = OmniDuplexTurnBuffer(sampleRateHz = 1_000, preRollMs = 2, maxTurnMs = 5_000,
+            endpointSilenceMs = 300, mergeSilenceMs = 1_200)
+        val pre = ByteArray(4) { 1 }
+        val a = ByteArray(200) { 2 }
+        val pause = ByteArray(1_200) { 0 }
+        val b = ByteArray(200) { 3 }
+        buffer.observe(pre, false, 0); buffer.observe(a, true, 10); buffer.begin(10)
+        buffer.observe(pause, false, 610)
+        assertNull(buffer.endpoint(700)); assertTrue(buffer.isActive())
+        assertNull(buffer.endpoint(1_000)); assertTrue(buffer.isActive())
+        buffer.observe(b, true, 1_210)
+        buffer.observe(ByteArray(2_400) { 0 }, false, 2_410)
+        assertNull(buffer.endpoint(2_000)); assertTrue(buffer.isActive())
+        val endpoint = buffer.endpoint(2_410)
+        assertEquals(OmniDuplexTurnBuffer.Reason.SILENCE, endpoint?.reason)
+        assertEquals(2_410L, endpoint?.decisionAtMs)
+        assertEquals(pre.size + a.size + pause.size + b.size + 600, endpoint?.pcm?.size)
+        val aStart = endpoint.pcm.indices.first { i -> i + a.size <= endpoint.pcm.size && endpoint.pcm.copyOfRange(i, i + a.size).contentEquals(a) }
+        val bStart = endpoint.pcm.indices.first { i -> i + b.size <= endpoint.pcm.size && endpoint.pcm.copyOfRange(i, i + b.size).contentEquals(b) }
+        assertTrue(aStart < bStart)
+    }
+
+    @Test fun smartTurnExtensionStartsAtMergeDeadlineAndOnlyOnce() {
+        val buffer = OmniDuplexTurnBuffer(sampleRateHz = 1_000, preRollMs = 2, maxTurnMs = 5_000,
+            endpointSilenceMs = 300, mergeSilenceMs = 1_200)
+        buffer.observe(ByteArray(200) { 7 }, true, 0); buffer.begin(0)
+        assertNull(buffer.endpoint(1_200, smartTurnWantsMore = true))
+        assertNull(buffer.endpoint(1_400, smartTurnWantsMore = true))
+        assertEquals(OmniDuplexTurnBuffer.Reason.SILENCE, buffer.endpoint(1_500, smartTurnWantsMore = true)?.reason)
+    }
+
+    @Test fun audioCapSealsImmediatelyInsideMergeWindow() {
+        val buffer = OmniDuplexTurnBuffer(sampleRateHz = 1_000, preRollMs = 1, maxTurnMs = 10,
+            endpointSilenceMs = 300, mergeSilenceMs = 1_200)
+        buffer.observe(ByteArray(20) { 4 }, true, 0)
+        buffer.begin(0)
+        buffer.observe(ByteArray(20) { 0 }, false, 100)
+        val endpoint = buffer.endpoint(100)
+        assertEquals(OmniDuplexTurnBuffer.Reason.AUDIO_CAP, endpoint?.reason)
+        assertEquals(100L, endpoint?.decisionAtMs)
+    }
+
+    @Test fun pumpStillStartsInterruptingTurnAfterConfirmedBargeIn() = runBlocking {
+        var now = -120L
+        var bargeIns = 0
+        val input = object : AudioInput {
+            override val sampleRateHz = 16_000
+            override val channelCount = 1
+            override fun chunks(): Flow<ByteArray> = flowOf(ByteArray(640), ByteArray(640), ByteArray(640))
+            override suspend fun start() = Unit
+            override suspend fun stop() = Unit
+        }
+        val capture = OmniDuplexCapture(
+            input = input, scope = this,
+            createVad = { object : SpeechDetector {
+                override fun accept(pcm: ByteArray) = SpeechDecision(true, 1f)
+                override fun close() = Unit
+            } },
+            assistantActive = { true }, onBargeIn = { bargeIns++ },
+            nowMs = { now.also { now += 120 } },
+        )
+        capture.start()
+        val started = withTimeout(2_000) {
+            capture.events.first { it is OmniDuplexCapture.Event.SpeechTurnStarted }
+        } as OmniDuplexCapture.Event.SpeechTurnStarted
+        assertTrue(started.interruptedAssistantResponse)
+        assertEquals(1, bargeIns)
+        capture.stop()
     }
 
     private fun pcm(samples: Int, seed: Int): ByteArray {

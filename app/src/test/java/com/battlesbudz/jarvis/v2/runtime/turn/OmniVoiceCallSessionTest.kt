@@ -89,6 +89,25 @@ class OmniVoiceCallSessionTest {
         session.closeCall()
     }
 
+    @Test fun followOnSpeechBeforeFirstSoundDoesNotStopSubmittedTurn() = runBlocking {
+        val fixture = Fixture().apply { output.publishFirstSound = false; hooks = FakeHooks() }
+        val session = fixture.session()
+        session.start()
+        assertEquals("answer-1", session.runTurn().text)
+        assertEquals(listOf("question 1", "answer-1"), session.transcriptSnapshot().map { it.text })
+        session.closeCall()
+    }
+
+    @Test fun bargeInStopsAfterAnswerBecomesAudible() = runBlocking {
+        val fixture = Fixture().apply { hooks = FakeHooks(); engine.stopAfterFirstChunk = true }
+        val session = fixture.session()
+        session.start()
+        val answer = session.runTurn()
+        assertTrue(answer.stopped)
+        assertTrue(fixture.events.filterIsInstance<OmniVoiceCallSession.Event.Turn>().single().answer!!.stopped)
+        session.closeCall()
+    }
+
     @Test fun transcriptThatFinishesAfterReplyUpdatesPrivateHistoryInPlace() = runBlocking {
         val fixture = Fixture().apply { capture.omitCapturedTranscript = true }
         val session = fixture.session()
@@ -134,9 +153,10 @@ class OmniVoiceCallSessionTest {
         val engine = FakeEngine { active }
         val output = FakeOutput()
         val capture = FakeCapture()
+        var hooks: OmniDuplexSessionHooks? = null
 
         fun session() = OmniVoiceCallSession(engine, capture, output, events::add,
-            isCallActive = { active }, clockMs = { 2_000L })
+            isCallActive = { active }, duplexHooks = hooks, clockMs = { 2_000L })
     }
 
     private class FakeEngine(private val isActive: () -> Boolean) : OmniCallEngine {
@@ -147,6 +167,7 @@ class OmniVoiceCallSessionTest {
         var audioTurns = 0
         var estimateLimit = Int.MAX_VALUE
         var onAnswer: (() -> Unit)? = null
+        var stopAfterFirstChunk = false
         var prefilled = emptyList<OmniCallMessage>()
 
         override suspend fun estimateTextPositions(transcript: List<OmniCallMessage>): Int =
@@ -174,6 +195,9 @@ class OmniVoiceCallSessionTest {
             audioTurns++
             fakeContextPositions += 20
             output.playChunk(floatArrayOf(0.1f))
+            val stopped = stopAfterFirstChunk && shouldStop()
+            if (stopped) return OmniCallAnswer("answer-$audioTurns", mapOf("decoder" to 5L), stopped = true)
+            if (shouldStop()) throw CancellationException("stopped")
             return OmniCallAnswer("answer-$audioTurns", mapOf("decoder" to 5L))
         }
     }
@@ -200,6 +224,7 @@ class OmniVoiceCallSessionTest {
     }
 
     private class FakeOutput : OmniCallSpeechOutput {
+        var publishFirstSound = true
         var flushes = 0
         var finishes = 0
         override val supplyGapsThisTurn: Int get() = 4
@@ -207,10 +232,16 @@ class OmniVoiceCallSessionTest {
             private set
         override fun beginTurn() { firstSoundAtMonotonicMs = null }
         override suspend fun playChunk(pcm24kMono: FloatArray) {
-            firstSoundAtMonotonicMs = System.nanoTime() / 1_000_000
+            if (publishFirstSound) firstSoundAtMonotonicMs = System.nanoTime() / 1_000_000
         }
         override suspend fun finishTurn() { finishes++ }
         override fun stopAndFlush() { flushes++ }
         override fun close() = Unit
+    }
+
+    private class FakeHooks : OmniDuplexSessionHooks {
+        override fun setAssistantActive(active: Boolean) = Unit
+        override fun bargeInRequested(): Boolean = true
+        override fun clearBargeInRequest() = Unit
     }
 }

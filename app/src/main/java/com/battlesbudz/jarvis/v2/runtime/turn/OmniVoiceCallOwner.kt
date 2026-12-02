@@ -311,6 +311,7 @@ internal class OmniVoiceCallOwnerImpl(
                             "gateReleaseMs=${event.gateReleaseMs ?: "unknown"} generationRealtimeFactor=${event.generationRealtimeFactor ?: "unknown"} " +
                             "maxChunkIntervalMs=${event.maxChunkIntervalMs} rebufferCount=${event.rebufferCount} rebufferTotalMs=${event.rebufferTotalMs} droppedChunks=${event.droppedChunks} " +
                             "playCalledMs=${event.playCalledAtMs ?: "unknown"} firstHeadAdvanceMs=${event.firstSoundAtMs ?: "unknown"} firstWriteCompleteMs=${event.firstWriteCompleteAtMs ?: "unknown"} " +
+                            "userText=\"${sanitizeTranscript(event.transcriptText.orEmpty())}\" " +
                             "speechFrames=${answer.speechFrames} textTokens=${answer.textTokens}",
                     )
                     if (answer.text.isNotBlank()) {
@@ -375,7 +376,7 @@ internal class OmniVoiceCallOwnerImpl(
                     )
                 } else false
                 diagnosticRecorder.recordOmniTurn(
-                    "asr_transcript_update turn=${event.turnId} outcome=${when { updated -> "paired"; currentCall -> "pending_before_reply"; else -> "stale_call" }} chars=${event.text.length}"
+                    "asr_transcript_update turn=${event.turnId} outcome=${when { updated -> "paired"; currentCall -> "pending_before_reply"; else -> "stale_call" }} chars=${event.text.length} text=\"${sanitizeTranscript(event.text)}\""
                 )
                 if (updated) pendingOmniTranscripts.remove(event.turnId)
             }
@@ -383,6 +384,9 @@ internal class OmniVoiceCallOwnerImpl(
                 diagnosticRecorder.recordOmniTurn("asr_stale turn=${event.turnId} reason=call_or_turn_fence")
         }
     }
+
+    private fun sanitizeTranscript(text: String): String =
+        text.take(300).replace('\n', ' ').replace('"', '\'')
 
     private suspend fun ensureStack(): OmniCallStack = stackMutex.withLock {
         val spec = modelStore.selectedModel()

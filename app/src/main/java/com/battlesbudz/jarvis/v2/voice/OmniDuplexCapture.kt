@@ -153,12 +153,16 @@ internal class OmniPlaybackEchoGuard(
     }
 }
 
-/** Bounded microphone turn PCM, including six seconds preceding confirmed onset. */
+/** Bounded microphone turn PCM, including six seconds preceding confirmed onset.
+ * Silence first reaches the endpoint window at 300 ms, then remains mergeable
+ * until the longer merge deadline so natural pauses stay in one turn.
+ */
 internal class OmniDuplexTurnBuffer(
     private val sampleRateHz: Int = 16_000,
     preRollMs: Long = 6_000,
     private val maxTurnMs: Long = 30_000,
-    private val endpointSilenceMs: Long = 300
+    private val endpointSilenceMs: Long = 300,
+    private val mergeSilenceMs: Long = 1_200
 ) {
     data class Endpoint(val pcm: ByteArray, val reason: Reason, val decisionAtMs: Long = 0L)
     enum class Reason { SILENCE, AUDIO_CAP }
@@ -173,6 +177,7 @@ internal class OmniDuplexTurnBuffer(
 
     init {
         require(sampleRateHz > 0 && preRollMs > 0 && maxTurnMs > 0 && endpointSilenceMs > 0)
+        require(mergeSilenceMs >= endpointSilenceMs)
     }
 
     /** Feed each microphone frame before gate evaluation so onset context is retained. */
@@ -202,21 +207,22 @@ internal class OmniDuplexTurnBuffer(
     fun silenceDue(nowMs: Long): Boolean = active && nowMs - lastSpeechAtMs >= endpointSilenceMs
 
     /**
-     * Deadline-first endpointing: silence submits at its deadline unless the
-     * supplied Smart Turn verdict says a high-confidence continuation is needed.
-     * That verdict may buy one additional silence window, never repeated holds.
+     * Audio caps seal immediately. Otherwise silence is mergeable until the
+     * merge deadline; Smart Turn may add one endpoint-silence window there.
      */
     fun endpoint(nowMs: Long, smartTurnWantsMore: Boolean = false): Endpoint? {
         if (!active) return null
         if (capturedBytes >= maxTurnMs * sampleRateHz * 2 / 1000) {
             return seal(Reason.AUDIO_CAP, nowMs)
         }
-        if (nowMs - lastSpeechAtMs < endpointSilenceMs) return null
+        val silenceMs = nowMs - lastSpeechAtMs
+        if (silenceMs < endpointSilenceMs) return null
+        if (silenceMs < mergeSilenceMs) return null
         if (smartTurnWantsMore && !endpointExtended) {
             endpointExtended = true
-            lastSpeechAtMs = nowMs
             return null
         }
+        if (endpointExtended && silenceMs < mergeSilenceMs + endpointSilenceMs) return null
         return seal(Reason.SILENCE, nowMs)
     }
 
@@ -230,7 +236,11 @@ internal class OmniDuplexTurnBuffer(
     }
 
     private fun seal(reason: Reason, nowMs: Long): Endpoint {
-        val endpoint = Endpoint(turn.snapshot(), reason, nowMs)
+        val pcm = turn.snapshot()
+        val excessMs = (nowMs - lastSpeechAtMs - endpointSilenceMs).coerceAtLeast(0)
+        val trimBytes = ((excessMs * sampleRateHz * 2 / 1_000) / 2 * 2)
+            .coerceAtMost(pcm.size.toLong()).toInt()
+        val endpoint = Endpoint(pcm.copyOf(pcm.size - trimBytes), reason, nowMs)
         reset()
         return endpoint
     }
@@ -275,6 +285,7 @@ internal class OmniDuplexCapture(
     private var detector: SpeechDetector? = null
     @Volatile private var closed = false
     private var smartTurnChecked = false
+    private var smartTurnHold = false
 
     init { require(input.sampleRateHz == 16_000 && input.channelCount == 1) }
 
@@ -322,12 +333,12 @@ internal class OmniDuplexCapture(
                 if (interrupted) onBargeIn() // U5 cancels generation and flushes U4's AudioTrack.
                 check(turnBuffer.begin(now)) { "A turn was already active when VAD confirmed speech." }
                 smartTurnChecked = false
+                smartTurnHold = false
                 eventChannel.send(Event.SpeechTurnStarted(now, interrupted))
                 onLog("omni_barge_confirmed interrupted=$interrupted echoRejected=$isEcho")
             }
             return
         }
-        var smartTurnHold = false
         if (!smartTurnChecked && turnBuffer.silenceDue(now)) {
             smartTurnChecked = true
             smartTurnHold = runCatching { smartTurnWantsMore(turnBuffer.currentPcm()) }.getOrDefault(false)
@@ -336,6 +347,7 @@ internal class OmniDuplexCapture(
             eventChannel.send(Event.TurnReady(endpoint.pcm, endpoint.reason, endpoint.decisionAtMs))
             gate.reset()
             smartTurnChecked = false
+            smartTurnHold = false
         }
     }
 

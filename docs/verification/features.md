@@ -158,9 +158,19 @@ Acceptance checks:
   rendered mono 24 kHz PCM is registered with the echo guard at the
   playback-head position, `onBargeIn` cancels generation at its next step
   boundary and flushes AudioTrack, and `TurnReady` feeds U3's audio encoder
-  while generation runs. The Smart Turn hold is not wired yet, so turns submit
-  at the 300 ms deadline. Echo correlation threshold and confirmation timing
-  still require recorded playback fixtures on the target phone.
+  while generation runs. The Smart Turn hold is not wired yet. Echo correlation
+  threshold and confirmation timing still require recorded playback fixtures on
+  the target phone.
+
+## LFM3-Omni utterance merge and audible barge-in — build 2029 fix round
+
+The duplex buffer keeps speech in the same turn through a 1,200 ms silence merge
+window (then trims trailing silence to the existing 300 ms audio contract).
+Barge-in stops generation and flushes playback only after first sound is
+observed; a submitted turn survives follow-on speech before playback starts.
+Diagnostics now include sanitized, capped user transcript text alongside model
+turn text. Physical microphone/speaker proof is device-only and pending Battles's
+call on the published build.
 
 
 # LFM3-Omni tool protocol — U7
