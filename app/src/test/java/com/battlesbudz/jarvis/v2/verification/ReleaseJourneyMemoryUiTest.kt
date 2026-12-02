@@ -66,7 +66,8 @@ class ReleaseJourneyMemoryUiTest {
     private fun clickText(value: String) { txt(value).performScrollTo().performClick() }
     private fun input(name: String, value: String) { tag(name).performScrollTo().performTextInput(value) }
     private fun searchMemory(query: String, expected: String) {
-        tag("memory_search_input").performScrollTo().performTextClearance().performTextInput(query)
+        tag("memory_search_input").performScrollTo().performTextClearance()
+        tag("memory_search_input").performTextInput(query)
         txt(expected, substring = true).performScrollTo().assertExists()
     }
     private fun clearSearch() { tag("memory_search_input").performScrollTo().performTextClearance() }
