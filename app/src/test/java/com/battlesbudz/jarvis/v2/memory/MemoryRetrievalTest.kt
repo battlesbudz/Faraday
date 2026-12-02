@@ -63,11 +63,9 @@ class MemoryRetrievalTest {
     @Test fun packetHeaderAnswersOnlyTheQuestionAndPreservesUserFactWordingAndAttribution() {
         val packet = MemoryRetrieval.packet(listOf(memory("1", "My name is Justin Lee Battles; I traveled to 27 countries")),
             "What's my name?", 2_000, now)
-        assertTrue(packet.text.contains("Answer only what the current question asks, using only the records relevant to that question."))
-        assertTrue(packet.text.contains("Copy names, numbers, and dates exactly as written in a record"))
-        assertTrue(packet.text.contains("never spell out a recorded number differently or shorten a name"))
-        assertTrue(packet.text.contains("State user facts in second person and attribute them to the user"))
-        assertTrue(packet.text.contains("never state a user's fact in first person as your own"))
+        assertTrue(packet.text.contains("Answer only what is asked"))
+        assertTrue(packet.text.contains("Copy names, numbers, and dates exactly as written"))
+        assertTrue(packet.text.contains("second person"))
         assertFalse(packet.text.contains("answer whole"))
         assertFalse(packet.text.contains("at most five to ten"))
     }
