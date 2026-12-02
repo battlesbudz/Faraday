@@ -100,12 +100,8 @@ public final class UserlandIdentity {
      * defaults when their settings are empty.
      */
     public static String homeForIdentity(File rootfs, String identity) {
-        long uid;
-        try {
-            uid = Long.parseLong(resolveFakeId(rootfs, identity).split(":")[0]);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        Long uid = uidForIdentity(rootfs, identity);
+        if (uid == null) return null;
         Passwd pw = findPasswd(rootfs, null, uid);
         if (pw != null && pw.home != null && pw.home.startsWith("/")) {
             return pw.home;
@@ -120,12 +116,8 @@ public final class UserlandIdentity {
      * whether to add login arguments.
      */
     public static String shellForIdentity(File rootfs, String identity) {
-        long uid;
-        try {
-            uid = Long.parseLong(resolveFakeId(rootfs, identity).split(":")[0]);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        Long uid = uidForIdentity(rootfs, identity);
+        if (uid == null) return null;
         Passwd pw = findPasswd(rootfs, null, uid);
         if (pw != null && pw.shell != null && pw.shell.startsWith("/")) {
             return pw.shell;
@@ -140,14 +132,18 @@ public final class UserlandIdentity {
      * with {@code --fake-id} even for a uid with no passwd entry).
      */
     public static String userNameForIdentity(File rootfs, String identity) {
-        long uid;
-        try {
-            uid = Long.parseLong(resolveFakeId(rootfs, identity).split(":")[0]);
-        } catch (NumberFormatException e) {
-            return "0";
-        }
+        Long uid = uidForIdentity(rootfs, identity);
+        if (uid == null) return "0";
         Passwd pw = findPasswd(rootfs, null, uid);
         return pw != null ? pw.name : Long.toString(uid);
+    }
+
+    private static Long uidForIdentity(File rootfs, String identity) {
+        try {
+            return Long.parseLong(resolveFakeId(rootfs, identity).split(":")[0]);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     // --- /etc/passwd and /etc/group parsing ---
