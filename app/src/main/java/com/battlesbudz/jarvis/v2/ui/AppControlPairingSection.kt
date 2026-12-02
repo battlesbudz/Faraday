@@ -74,6 +74,7 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
     LaunchedEffect(revisit, confirmed, system, state.dialogFound, status.present) {
         val step = revisit ?: return@LaunchedEffect
         val readingIsOn = when (step) {
+            PairingWizardFlow.Step.Accessibility -> system.accessibilityRunning
             PairingWizardFlow.Step.DeveloperOptions -> system.developerOptions != false
             PairingWizardFlow.Step.UsbDebugging -> system.usbDebugging != false
             PairingWizardFlow.Step.WirelessDebugging -> system.wirelessDebugging != false
@@ -183,12 +184,21 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
             val mark = view.marks[step] ?: PairingWizardFlow.Mark.Todo
             val title = stepTitle(step)
             when (mark) {
-                PairingWizardFlow.Mark.Done -> Text("${index + 1}. $title · ${if (step in switchSteps) "On" else "Done"}", style = MaterialTheme.typography.bodyMedium)
+                PairingWizardFlow.Mark.Done -> Text("${index + 1}. $title · ${if (step in switchSteps || step == PairingWizardFlow.Step.Accessibility) "On" else "Done"}", style = MaterialTheme.typography.bodyMedium)
                 PairingWizardFlow.Mark.Skipped -> Text("${index + 1}. $title", style = MaterialTheme.typography.bodyMedium)
                 PairingWizardFlow.Mark.Failed -> Text("${index + 1}. $title · Needs a check", style = MaterialTheme.typography.bodyMedium)
                 PairingWizardFlow.Mark.Current -> {
                     Text("${index + 1}. $title", style = MaterialTheme.typography.titleSmall)
                     when (step) {
+                        PairingWizardFlow.Step.Accessibility -> {
+                            Text("Faraday needs its accessibility switch on so it can read the pairing code for you — no typing.", style = MaterialTheme.typography.bodySmall)
+                            Text("If the switch is greyed out or says 'Restricted setting': open Faraday's App info, tap the ⋮ menu, choose 'Allow restricted settings', then come back here.", style = MaterialTheme.typography.bodySmall)
+                            if (fallbackStep == step) {
+                                Text("Open Android Settings → Accessibility → Installed apps → Faraday and turn it on.", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Button(enabled = enabled, onClick = { openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), fallbackText = "") }) { Text("Open Accessibility settings") }
+                            }
+                        }
                         PairingWizardFlow.Step.DeveloperOptions -> {
                             Text("Tap Build number 7 times.", style = MaterialTheme.typography.bodySmall)
                             if (fallbackStep == step) {
@@ -336,6 +346,7 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
 }
 
 private val switchSteps = setOf(
+    PairingWizardFlow.Step.Accessibility,
     PairingWizardFlow.Step.DeveloperOptions,
     PairingWizardFlow.Step.UsbDebugging,
     PairingWizardFlow.Step.WirelessDebugging,
@@ -347,6 +358,7 @@ private fun confirmButton(enabled: Boolean, onClick: () -> Unit) {
 }
 
 private fun stepTitle(step: PairingWizardFlow.Step): String = when (step) {
+    PairingWizardFlow.Step.Accessibility -> "Accessibility"
     PairingWizardFlow.Step.DeveloperOptions -> "Developer options"
     PairingWizardFlow.Step.UsbDebugging -> "USB debugging"
     PairingWizardFlow.Step.WirelessDebugging -> "Wireless debugging"

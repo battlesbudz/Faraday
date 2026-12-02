@@ -364,6 +364,8 @@ internal fun VoiceCallScreen(
         title = { Text("Settings") },
         confirmButton = { TextButton(onClick = { onDismissSettings() }) { Text("Done") } },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            AppControlPairingSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
+            androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
             Text("One model for chat and voice", style = MaterialTheme.typography.bodySmall)
             modelSelector(!chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
             // M1d silent work (D21/T05): while the mode is active, tasks
@@ -390,8 +392,6 @@ internal fun VoiceCallScreen(
         VisionServerSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         SandboxSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
-        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
-        AppControlPairingSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         Text("Code projects", style = MaterialTheme.typography.titleMedium)
         Text(

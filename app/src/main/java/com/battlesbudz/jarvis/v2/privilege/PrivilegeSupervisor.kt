@@ -110,7 +110,7 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
     }
 
     private fun launchHelper(source: String): Boolean {
-        val endpoint = AndroidAdbEndpointDiscovery(app).discover()
+        val endpoint = AndroidAdbMdnsDiscovery(app).findConnectEndpoint() ?: AndroidAdbEndpointDiscovery(app).discover()
         if (endpoint == null) {
             record("$source recovery", false, "wireless-debugging connect endpoint is unavailable")
             return false

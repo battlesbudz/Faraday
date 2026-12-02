@@ -112,6 +112,7 @@ class PairingSetupControllerTest {
             context = bound,
             supervisor = supervisor,
             discovery = { AdbEndpoint("192.168.0.12", 5555) },
+            pairingDiscovery = { null },
             transportFactory = { transport },
             windowTexts = { emptyList() },
             notifier = RecordingNotifier(),
@@ -127,6 +128,7 @@ class PairingSetupControllerTest {
             context = bound,
             supervisor = supervisor,
             discovery = { null },
+            pairingDiscovery = { null },
             transportFactory = { transport },
             windowTexts = { emptyList() },
             notifier = RecordingNotifier(),
@@ -134,6 +136,41 @@ class PairingSetupControllerTest {
         assertTrue(controller.submitManualCode("123456", 37123))
         await { controller.state.value.lastMessage?.startsWith("Faraday hasn't found the pairing dialog yet") == true }
         assertTrue(transport.calls.isEmpty())
+    }
+
+
+    @Test fun manualAttemptUsesPairingDiscoveryBeforeLegacyDiscovery() {
+        val transport = RecordingTransport()
+        val controller = PairingSetupController(
+            context = bound,
+            supervisor = supervisor,
+            discovery = { null },
+            pairingDiscovery = { AdbEndpoint("127.0.0.1", 37123) },
+            transportFactory = { transport },
+            windowTexts = { emptyList() },
+            notifier = RecordingNotifier(),
+        )
+        assertTrue(controller.submitManual("123456"))
+        await { transport.calls.isNotEmpty() }
+        assertEquals(AdbEndpoint("127.0.0.1", 37123), transport.calls.single().endpoint)
+    }
+
+    @Test fun dialogEndpointPairsWhenBothDiscoveriesReturnNull() {
+        val transport = RecordingTransport()
+        val controller = PairingSetupController(
+            context = bound,
+            supervisor = supervisor,
+            discovery = { null },
+            pairingDiscovery = { null },
+            transportFactory = { transport },
+            windowTexts = { listOf(listOf("Pair device", "123456", "192.168.0.12:37123")) },
+            notifier = RecordingNotifier(),
+            pollIntervalMs = 25,
+            autoReadGraceMs = 20,
+        )
+        controller.arm()
+        await { transport.calls.isNotEmpty() }
+        assertEquals(AdbEndpoint("192.168.0.12", 37123), transport.calls.single().endpoint)
     }
 
     @Test fun invalidManualCodeNeverCallsTransportAndRevokeClearsPairingAndConsent() {
@@ -160,6 +197,7 @@ class PairingSetupControllerTest {
         context = bound,
         supervisor = supervisor,
         discovery = { AdbEndpoint("192.168.0.12", 5555) },
+            pairingDiscovery = { null },
         transportFactory = { transport },
         windowTexts = windowTexts,
         notifier = notifier,

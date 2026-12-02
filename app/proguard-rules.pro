@@ -622,9 +622,10 @@
 -keep interface com.battlesbudz.jarvis.v2.actions.KeyEventMapper { *; }
 -keep class com.battlesbudz.jarvis.v2.actions.KeyPress** { *; }
 
-# A1 pairing front end is reached through composed settings and an explicit notification receiver.
+# A1 pairing front end and wireless-debugging discovery are reached through composed settings and the helper flow.
 -keep class com.battlesbudz.jarvis.v2.ui.AppControlPairingSectionKt { *; }
 -keep class com.battlesbudz.jarvis.v2.privilege.PairingWizardFlow** { *; }
+-keep class com.battlesbudz.jarvis.v2.privilege.AndroidAdbMdnsDiscovery** { *; }
 -keep class com.battlesbudz.jarvis.v2.privilege.PairingWizardSystemState** { *; }
 -keep class com.battlesbudz.jarvis.v2.privilege.PostPairingCompletion** { *; }
 -keep class com.battlesbudz.jarvis.v2.ui.SpeakerGateSectionKt { *; }

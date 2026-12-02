@@ -21,6 +21,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.core.app.ActivityOptionsCompat
 import com.battlesbudz.jarvis.v2.privilege.*
+import com.battlesbudz.jarvis.v2.actions.ScreenControlService
 import com.battlesbudz.jarvis.v2.voice.VoicePlaybackFrame
 import com.battlesbudz.jarvis.v2.voice.VoiceSessionUi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,7 +34,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.annotation.Config
+import org.robolectric.Robolectric
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -41,6 +44,7 @@ class AppControlPairingSectionTest {
     @get:Rule val compose = createComposeRule()
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private lateinit var bound: Context
+    private var simulatedAccessibilityService: ServiceController<ScreenControlService>? = null
     private val prefs get() = bound.getSharedPreferences("app_control_privilege", Context.MODE_PRIVATE)
 
     private val activityResultRegistry = object : ActivityResultRegistry() {
@@ -79,6 +83,7 @@ class AppControlPairingSectionTest {
         // class lands in.
         resetCompanionSingleton(PrivilegeSupervisor::class.java)
         resetCompanionSingleton(PairingSetupController::class.java)
+        resetCompanionSingleton(ScreenControlService::class.java)
         PrivilegeSupervisor.get(bound)
         PrivilegeHandoffState.helper.set(null)
     }
@@ -88,6 +93,8 @@ class AppControlPairingSectionTest {
     }
 
     @After fun tearDown() {
+        simulatedAccessibilityService?.destroy()
+        simulatedAccessibilityService = null
         PrivilegeHandoffState.helper.set(null)
         prefs.edit().clear().commit()
         VoiceSessionUi.armed.value = false
@@ -114,17 +121,37 @@ class AppControlPairingSectionTest {
         if (companion != null) clear(companion, companion.javaClass.declaredFields)
     }
 
+    private fun simulateAccessibilityRunning() {
+        val serviceController = Robolectric.buildService(ScreenControlService::class.java).create()
+        simulatedAccessibilityService = serviceController
+        serviceController.get().onServiceConnected()
+    }
+
     @Test fun realVoiceCallSettingsDialogContainsThePairingEntryPoint() {
         mount()
         compose.onNodeWithTag("app_control_pairing_status").assertExists().assertTextContains("Helper status: not connected", substring = true)
     }
 
+    @Test fun accessibilityIsFirstAndOffersItsSettingsButton() {
+        mount()
+        compose.onNodeWithText("1. Accessibility").assertExists()
+        compose.onNodeWithText("Faraday needs its accessibility switch on so it can read the pairing code for you — no typing.").assertExists()
+        compose.onNodeWithText("Open Accessibility settings").assertExists()
+        compose.onNodeWithText("2. Developer options").assertExists()
+        compose.onNodeWithText("3. USB debugging").assertExists()
+        compose.onNodeWithText("4. Wireless debugging").assertExists()
+        compose.onNodeWithText("5. Pairing code").assertExists()
+        compose.onNodeWithText("6. Connect").assertExists()
+    }
+
     @Test fun pairingControlsDrivePairingConsentAndRevocation() {
+        simulateAccessibilityRunning()
         val transport = RecordingTransport()
         val controller = PairingSetupController(
             context = bound,
             supervisor = PrivilegeSupervisor.get(bound),
             discovery = { AdbEndpoint("192.168.0.12", 5555) },
+            pairingDiscovery = { null },
             transportFactory = { transport },
             windowTexts = { emptyList() },
             notifier = RecordingNotifier(),
@@ -136,10 +163,8 @@ class AppControlPairingSectionTest {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides activityResultOwner) {
                 MaterialTheme {
                     // Scrollable host: the section is taller than the
-                    // Robolectric surface, and the Revoke button below the
-                    // fold did not receive performClick in run 45368112213
-                    // (Start/Manual, above the fold, worked; the supervisor
-                    // never registered the revocation).
+                    // Robolectric surface, so the Revoke button must be
+                    // scrolled into view before its click is delivered.
                     androidx.compose.foundation.layout.Column(
                         Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
                     ) {
@@ -148,10 +173,10 @@ class AppControlPairingSectionTest {
                 }
             }
         }
-        compose.onNodeWithTag("app_control_pairing_start").performClick()
+        compose.onNodeWithTag("app_control_pairing_start").performScrollTo().performClick()
         compose.onNodeWithText("Waiting for the pairing dialog…").assertExists()
-        compose.onNodeWithTag("app_control_pairing_manual_toggle").performClick()
-        compose.onNodeWithTag("app_control_pairing_code").performTextInput("123456")
+        compose.onNodeWithTag("app_control_pairing_manual_toggle").performScrollTo().performClick()
+        compose.onNodeWithTag("app_control_pairing_code").performScrollTo().performTextInput("123456")
         compose.onNodeWithTag("app_control_pairing_manual").performScrollTo().performClick()
         compose.waitUntil(5_000) { transport.calls.isNotEmpty() && controller.state.value.lastMessage?.startsWith("Paired.") == true }
         // The supervisor must now see the pairing (paired + consented,
@@ -198,6 +223,7 @@ class AppControlPairingSectionTest {
             context = bound,
             supervisor = PrivilegeSupervisor.get(bound),
             discovery = { AdbEndpoint("192.168.0.12", 5555) },
+            pairingDiscovery = { null },
             transportFactory = { RecordingTransport() },
             windowTexts = { emptyList() },
             notifier = RecordingNotifier(),
@@ -214,14 +240,16 @@ class AppControlPairingSectionTest {
         compose.onNodeWithText("Phone control is set up").assertExists()
         compose.onNodeWithText("Helper status: connected.").assertExists()
         compose.onNodeWithText("Pair again").assertExists()
-        compose.onNodeWithText("1. Developer options").assertDoesNotExist()
+        compose.onNodeWithText("2. Developer options").assertDoesNotExist()
     }
 
     @Test fun manualEntryStartsCollapsedAndPortIsHiddenOnceDialogIsFound() {
+        simulateAccessibilityRunning()
         val controller = PairingSetupController(
             context = bound,
             supervisor = PrivilegeSupervisor.get(bound),
             discovery = { null },
+            pairingDiscovery = { null },
             transportFactory = { RecordingTransport() },
             windowTexts = { listOf(listOf("Pair device with pairing code", "123456")) },
             notifier = RecordingNotifier(),
@@ -235,11 +263,12 @@ class AppControlPairingSectionTest {
             }
         }
         compose.onNodeWithTag("app_control_pairing_code").assertDoesNotExist()
-        compose.onNodeWithTag("app_control_pairing_manual_toggle").performClick()
+        compose.onNodeWithTag("app_control_pairing_manual_toggle").performScrollTo().performClick()
         compose.onNodeWithTag("app_control_pairing_code").assertExists()
         compose.onNodeWithTag("app_control_pairing_port").assertExists()
         controller.arm()
         compose.waitUntil(5_000) { controller.state.value.dialogFound }
+        compose.onNodeWithTag("app_control_pairing_code").assertExists()
         compose.onNodeWithTag("app_control_pairing_port").assertDoesNotExist()
     }
 

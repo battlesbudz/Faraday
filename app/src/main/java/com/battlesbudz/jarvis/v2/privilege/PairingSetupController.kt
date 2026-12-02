@@ -18,6 +18,7 @@ internal class PairingSetupController(
     context: Context,
     private val supervisor: PrivilegeSupervisor,
     private val discovery: () -> AdbEndpoint? = { AndroidAdbEndpointDiscovery(context.applicationContext).discover() },
+    private val pairingDiscovery: () -> AdbEndpoint? = { AndroidAdbMdnsDiscovery(context.applicationContext).findPairingEndpoint() },
     private val transportFactory: () -> WirelessDebuggingPairingTransport = { AndroidAdbPairingTransport() },
     private val windowTexts: () -> List<List<String>> = { PairingCodeReader.windowTexts(context.applicationContext) },
     private val notifier: PairingSetupNotifier = PairingNotifier,
@@ -137,7 +138,7 @@ internal class PairingSetupController(
             val states = PairingStateMachine()
             val engine = PairingCoordinator(
                 states = states,
-                discover = { endpointOverride ?: discovery() },
+                discover = { endpointOverride ?: pairingDiscovery() ?: discovery() },
                 transport = transportFactory(),
             )
             val reason = engine.pair(code.toCharArray())

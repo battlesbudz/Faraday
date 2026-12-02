@@ -10,6 +10,7 @@ class PairingWizardFlowTest {
     @Test fun stepsStayInSetupOrder() {
         assertEquals(
             listOf(
+                PairingWizardFlow.Step.Accessibility,
                 PairingWizardFlow.Step.DeveloperOptions,
                 PairingWizardFlow.Step.UsbDebugging,
                 PairingWizardFlow.Step.WirelessDebugging,
@@ -72,20 +73,38 @@ class PairingWizardFlowTest {
     @Test fun accessibilitySelectsAutomaticCodeReading() {
         val automatic = PairingWizardFlow.evaluate(input(accessibilityRunning = true))
         val manual = PairingWizardFlow.evaluate(input(accessibilityRunning = false))
+        assertEquals(PairingWizardFlow.Step.Accessibility, manual.currentStep)
+        assertTrue(manual.marks.filterKeys { it != PairingWizardFlow.Step.Accessibility }.values.all { it == PairingWizardFlow.Mark.Todo })
         assertTrue(automatic.autoRead)
         assertFalse(manual.autoRead)
     }
 
+    @Test fun accessibilityMustBeLiveAndPairingCodeAutoReadsAfterItRuns() {
+        val blocked = PairingWizardFlow.evaluate(input(
+            accessibilityRunning = false,
+            confirmed = setOf(PairingWizardFlow.Step.Accessibility),
+        ))
+        assertEquals(PairingWizardFlow.Step.Accessibility, blocked.currentStep)
+        assertEquals(PairingWizardFlow.Mark.Current, blocked.marks[PairingWizardFlow.Step.Accessibility])
+        assertEquals(PairingWizardFlow.Mark.Todo, blocked.marks[PairingWizardFlow.Step.PairingCode])
+        val ready = PairingWizardFlow.evaluate(input(accessibilityRunning = true))
+        assertEquals(PairingWizardFlow.Mark.Done, ready.marks[PairingWizardFlow.Step.Accessibility])
+        assertEquals(PairingWizardFlow.Step.PairingCode, ready.currentStep)
+        assertTrue(ready.autoRead)
+    }
+
     @Test fun notificationNeedTracksReaderPermissionAndChannel() {
-        assertTrue(PairingWizardFlow.evaluate(input(
+        val accessibilityGate = PairingWizardFlow.evaluate(input(
             accessibilityRunning = false,
             notificationsAllowed = false,
-        )).needsNotifications)
+        ))
+        assertEquals(PairingWizardFlow.Step.Accessibility, accessibilityGate.currentStep)
+        assertFalse(accessibilityGate.needsNotifications)
         assertFalse(PairingWizardFlow.evaluate(input(
             accessibilityRunning = true,
             notificationsAllowed = false,
         )).needsNotifications)
-        assertTrue(PairingWizardFlow.evaluate(input(
+        assertFalse(PairingWizardFlow.evaluate(input(
             accessibilityRunning = false,
             notificationsAllowed = true,
             pairingChannelBlocked = true,
@@ -131,7 +150,7 @@ class PairingWizardFlowTest {
         usbDebugging: Boolean? = true,
         wirelessDebugging: Boolean? = true,
         wifiConnected: Boolean = true,
-        accessibilityRunning: Boolean = false,
+        accessibilityRunning: Boolean = true,
         notificationsAllowed: Boolean = true,
         pairingChannelBlocked: Boolean = false,
         helperPresent: Boolean = false,

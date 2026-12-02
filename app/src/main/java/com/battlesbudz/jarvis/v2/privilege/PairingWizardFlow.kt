@@ -2,7 +2,7 @@ package com.battlesbudz.jarvis.v2.privilege
 
 /** Pure checklist policy for the Android wireless pairing journey. */
 internal object PairingWizardFlow {
-    enum class Step { DeveloperOptions, UsbDebugging, WirelessDebugging, PairingCode, Connect }
+    enum class Step { Accessibility, DeveloperOptions, UsbDebugging, WirelessDebugging, PairingCode, Connect }
     enum class Phase { Guide, Working, Success, Failed }
     enum class Mark { Done, Current, Todo, Failed, Skipped }
 
@@ -34,6 +34,7 @@ internal object PairingWizardFlow {
     )
 
     val steps: List<Step> = listOf(
+        Step.Accessibility,
         Step.DeveloperOptions,
         Step.UsbDebugging,
         Step.WirelessDebugging,
@@ -55,8 +56,12 @@ internal object PairingWizardFlow {
         val satisfied = switchReadings.associate { (step, enabled) ->
             step to (enabled != false || step in input.confirmed)
         }
-        val currentSwitch = if (input.paired) null else
-            switchReadings.firstOrNull { (step, _) -> satisfied[step] != true }?.first
+        val accessibilitySatisfied = input.accessibilityRunning
+        val currentSwitch = when {
+            !accessibilitySatisfied -> Step.Accessibility
+            input.paired -> null
+            else -> switchReadings.firstOrNull { (step, _) -> satisfied[step] != true }?.first
+        }
         val current = when {
             currentSwitch != null -> currentSwitch
             input.paired -> Step.Connect
@@ -67,8 +72,10 @@ internal object PairingWizardFlow {
         val marks = LinkedHashMap<Step, Mark>()
         steps.forEach { step ->
             marks[step] = when {
+                !accessibilitySatisfied && step != Step.Accessibility -> Mark.Todo
                 failure != null && step == suspect -> Mark.Failed
                 input.paired && step in satisfied -> Mark.Done
+                step == Step.Accessibility && accessibilitySatisfied -> Mark.Done
                 step in satisfied && satisfied[step] == true -> Mark.Done
                 step == Step.Connect && !input.paired -> Mark.Skipped
                 step == current -> Mark.Current

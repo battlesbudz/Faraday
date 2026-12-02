@@ -34,7 +34,7 @@ internal object PairingCodeReader {
                         tried = tried,
                     ) ?: continue
                     tried += attempt.code
-                    val override = endpoint?.let { found ->
+                    val override = adbEndpoint(attempt.host, attempt.port) ?: endpoint?.let { found ->
                         attempt.port?.let { found.copy(port = it) } ?: found
                     }
                     onAttempt(attempt.code, override)

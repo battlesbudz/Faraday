@@ -1,37 +1,35 @@
 # Feature and acceptance map
 
-## Guided wireless pairing and post-pairing accessibility — 28 November 2026
+## Guided wireless pairing and post-pairing accessibility — 2 December 2026
 
-`PairingWizardFlow` owns the pure five-step checklist and conservative failure
-revisit policy. `PairingWizardSystemState` reads Android switch, Wi-Fi,
-notification and accessibility state while the settings section is visible.
-The UI opens Android settings for each step, arms the existing pairing reader
-before opening the pairing dialog path, and keeps manual code entry collapsed
-until requested. `PairingSetupController` reports whether a pairing dialog was
-seen and accepts an optional port with the discovered host. After a consented
-helper attaches, `PrivilegeSupervisor` schedules one accessibility enable
-attempt on its recovery executor for that helper-attach episode.
+`PairingWizardFlow` owns the six-step checklist, with Accessibility first and
+satisfied only by the live service state. The pairing reader remains armed-only
+and reads Settings windows. It can now use the dialog's complete IP-and-port
+endpoint, then pairing-service mDNS, then the existing endpoint fallback.
+Connect-service mDNS is checked before that fallback when starting the helper.
+The reader still tries each code once and does not log or save codes.
 
 Acceptance checks:
 
-- JVM logic: `PairingWizardFlowTest` covers order, satisfied and unknown switch
-  readings, helper success, reconnect progress, automatic reading, notification
-  access, known failure causes and Wi-Fi guidance. `PostPairingCompletionTest`
-  covers the enable decision. `PairingSetupControllerTest` covers dialog
-  detection and port override.
-- Android/UI: `AppControlPairingSectionTest` retains the real voice settings
-  entry point and consent/revoke journey, and covers connected presentation,
-  collapsed manual entry and dialog-dependent port visibility.
-- Failure cases: unknown failure text has no suggested step; a pairing code
-  without a discovered endpoint cannot use a manually entered port; a missing
-  or blocked notification path opens the matching Android permission/settings
-  screen.
+- JVM logic: `PairingWizardFlowTest` covers accessibility gating, automatic
+  reading after the service starts, switch confirmation, failure causes and
+  Wi-Fi guidance. `PairingScreenTest` covers host and port extraction and
+  ambiguous hosts. `AndroidAdbMdnsDiscoveryTest` covers loopback, own-interface,
+  foreign and null hosts. `PairingSetupControllerTest` covers dialog endpoint
+  recovery with discovery unavailable and pairing mDNS before legacy discovery.
+- Android/UI: `AppControlPairingSectionTest` checks Accessibility renders first
+  with its settings button, and retains the real settings entry point and
+  consent/revoke coverage.
+- Failure cases: a foreign mDNS host is rejected; a code without an endpoint
+  cannot pair; the accessibility step cannot be confirmed past while the
+  service is off.
 - Existing behavior that must remain intact: pairing transport and AIDL,
-  consent persistence, revoke behavior, armed reader window and notification
-  timing are unchanged.
-- Verification: tests and Android release checks were not run in this workspace
-  because the brief prohibits Gradle here. Hosted JVM, release and emulator
-  checks remain required; physical audio and device behavior remain unverified.
+  consent persistence, revoke behavior, armed reader window, Settings-only
+  windows, one-use codes, and notification fallback.
+- Verification: local Android build and tests are unavailable in this snapshot
+  (no Gradle wrapper/runtime and `.git` is a placeholder). Hosted JVM, release
+  and emulator checks remain required. Physical audio, real device behavior,
+  model behavior and device performance remain unverified.
 
 ## EmbeddingGemma front-door classifier — 22 November 2026
 
