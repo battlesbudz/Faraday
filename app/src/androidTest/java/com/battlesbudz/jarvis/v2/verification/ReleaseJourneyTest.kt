@@ -3257,7 +3257,8 @@ class ReleaseJourneyTest {
                 check(dispatched) {
                     "Benchmark swipe dispatch failed"
                 }
-                device.waitForIdle((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1))
+                // Full idle on the heavy expanded benchmark card can take seconds on slow emulators and starve the search's gesture budget; the loop re-observes fresh state every cycle, so a bounded settle is sufficient.
+                device.waitForIdle(minOf(500L, (deadline - SystemClock.uptimeMillis()).coerceAtLeast(1)))
                 if (SystemClock.uptimeMillis() >= deadline) break
                 SystemClock.sleep((deadline - SystemClock.uptimeMillis()).coerceIn(0, 150))
                 val fresh = benchmarkObserveTarget(selector, deadline)
