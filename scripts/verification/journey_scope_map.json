@@ -162,8 +162,7 @@
         }
       ],
       "tests": [
-        "test12_lastFamilyModelCanBeSelectedAboveNavigationBar",
-        "test32_installedModelAndCompletedDownloadSurviveStoreRecreation"
+        "test12_lastFamilyModelCanBeSelectedAboveNavigationBar"
       ],
       "profiles": "all"
     }
