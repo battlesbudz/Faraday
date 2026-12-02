@@ -244,11 +244,10 @@ class MemoryCompletenessTest {
         assertTrue(packet.text.contains(
             "These records are the user's own history, saved by this app. Answer questions about the user " +
                 "from them; never claim no access to the user's history when records are listed here."))
-        assertTrue(packet.text.contains("Answer only what the current question asks, using only the records relevant to that question."))
-        assertTrue(packet.text.contains("Copy names, numbers, and dates exactly as written in a record"))
-        assertTrue(packet.text.contains("never spell out a recorded number differently or shorten a name"))
-        assertTrue(packet.text.contains("State user facts in second person and attribute them to the user"))
-        assertTrue(packet.text.contains("never state a user's fact in first person as your own"))
+        assertTrue(packet.text.contains("Answer only what is asked."))
+        assertTrue(packet.text.contains("Copy names, numbers, and dates exactly as written."))
+        assertTrue(packet.text.contains("State the user's facts in second person, as theirs"))
+        assertTrue(packet.text.contains("never in first person as your own"))
         assertFalse(packet.text.contains("answer whole"))
     }
 
