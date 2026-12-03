@@ -98,8 +98,7 @@ class ActionTurnRunner(
         for (request in requests) {
             val expectedStep = remaining.getOrNull(next)
             val expected = expectedStep?.request
-            val audioAppPackageMetadata = expectedStep?.sourceClause == "[audio input]" &&
-                audioOpenAppPackageMetadataMatch(request, expected)
+            val audioAppPackageMetadata = audioOpenAppPackageMetadataMatch(request, expected)
             if (expected != null && (same(request, expected) || audioAppPackageMetadata)) {
                 // The direct-audio open_app plan may deliberately remove a
                 // model-invented package after the spoken app name matched.
