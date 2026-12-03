@@ -34,12 +34,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
-      WW_WORK: ${{ runner.temp }}/ww-work
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       HF_HUB_DISABLE_TELEMETRY: '1'
       TF_CPP_MIN_LOG_LEVEL: '2'
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set work directory
+        run: echo "WW_WORK=${{ runner.temp }}/ww-work" >> "$GITHUB_ENV"
 
       - name: Free disk space
         run: |
