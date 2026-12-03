@@ -218,40 +218,34 @@ def stage_backgrounds(args):
             n += 1
         log(f"MIT RIRs saved: {n}")
 
-    # AudioSet balanced-train shard, capped conversion (long pool is unnecessary;
-    # the augmenter samples randomly).
+    # AudioSet balanced train, streamed from the parquet-converted HF repo
+    # (the notebook-era bal_train09.tar no longer exists upstream). One
+    # pass fills the training background pool (first 5000 clips) and a
+    # disjoint held-out pool for the false-accept stream (next 2500).
     audioset_dir = WORK / "audioset_16k"
+    audioset_eval_dir = WORK / "audioset_eval_16k"
     if not audioset_dir.exists():
-        import tarfile
-        import urllib.request
-        import soundfile as sf
+        import datasets
 
-        raw = WORK / "audioset"
-        raw.mkdir(exist_ok=True)
-        tar_path = raw / "bal_train09.tar"
-        if not tar_path.exists():
-            urllib.request.urlretrieve(
-                "https://huggingface.co/datasets/agkphysics/AudioSet/resolve/main/data/bal_train09.tar",
-                tar_path,
-            )
-        with tarfile.open(tar_path) as tar:
-            tar.extractall(raw)
-        audioset_dir.mkdir()
-        flacs = sorted(raw.glob("audio/**/*.flac"))
-        n = 0
-        for flac in flacs:
-            if n >= 5000:
+        audioset_dir.mkdir(parents=True)
+        audioset_eval_dir.mkdir(parents=True)
+        ds = datasets.load_dataset(
+            "agkphysics/AudioSet", "balanced", split="train", streaming=True
+        )
+        n_train = n_eval = 0
+        for row in ds:
+            if n_train >= 5000 and n_eval >= 2500:
                 break
-            try:
-                data, rate = sf.read(str(flac), dtype="float32", always_2d=False)
-            except Exception:
-                continue
-            if data.ndim > 1:
-                data = data.mean(axis=1)
-            data = _resample(data, rate, 16000)[: 30 * 16000]
-            write_wav(audioset_dir / (flac.stem + ".wav"), 16000, data)
-            n += 1
-        log(f"AudioSet 16k clips saved: {n} (of {len(flacs)} in shard)")
+            audio = row["audio"]
+            data = _resample(audio["array"], audio["sampling_rate"], 16000)
+            data = data[: 30 * 16000]
+            if n_train < 5000:
+                write_wav(audioset_dir / f"as_{n_train:05d}.wav", 16000, data)
+                n_train += 1
+            else:
+                write_wav(audioset_eval_dir / f"as_{n_eval:05d}.wav", 16000, data)
+                n_eval += 1
+        log(f"AudioSet 16k clips saved: {n_train} train pool, {n_eval} eval pool")
 
     # Free Music Archive xsmall, capped conversion, 15 s per track.
     fma_dir = WORK / "fma_16k"
@@ -794,24 +788,15 @@ def _build_negative_stream():
             total += len(data) / 16000
         log(f"negative stream: FMA {total/3600:.2f} h")
 
-    # Mixed real-world noise/speech: AudioSet clips beyond the training cap.
-    audioset_raw = WORK / "audioset"
-    if audioset_raw.exists():
-        import soundfile as sf
-
-        flacs = sorted(audioset_raw.glob("audio/**/*.flac"))[5000:8000]
+    # Mixed real-world noise/speech: the held-out AudioSet eval pool.
+    audioset_eval = WORK / "audioset_eval_16k"
+    if audioset_eval.exists():
         total = 0.0
-        for flac in flacs:
+        for wav in sorted(audioset_eval.glob("*.wav")):
             if total >= 2700:
                 break
-            try:
-                data, rate = sf.read(str(flac), dtype="float32", always_2d=False)
-            except Exception:
-                continue
-            if data.ndim > 1:
-                data = data.mean(axis=1)
-            data = _resample(data, rate, 16000)
-            add(np.clip(data * 32767, -32768, 32767).astype(np.int16), len(data) / 16000)
+            data = _load_wav_16k(wav)
+            add(data, len(data) / 16000)
             total += len(data) / 16000
         log(f"negative stream: AudioSet {total/3600:.2f} h")
 
