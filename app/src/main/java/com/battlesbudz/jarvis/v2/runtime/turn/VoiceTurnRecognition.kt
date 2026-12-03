@@ -64,7 +64,6 @@ internal class VoiceTurnRecognition(
         val endpointAt = System.nanoTime()
         observation.telemetry.finalReadyAt.set(endpointAt)
         val audioBytes = prepared.correction?.wav ?: prepared.activeCapture.stop()
-        request.comparison?.wav = audioBytes.copyOf()
         val speculativeCaptureConfirmed = lifetime.nativeSpeculation?.confirmCapture(
             prepared.activeCapture.nativePauseCertificate, audioBytes) == true
         if (lifetime.nativeSpeculation?.consumedEncoder == true) {
@@ -73,11 +72,10 @@ internal class VoiceTurnRecognition(
             if (!speculativeCaptureConfirmed) lifetime.nativeSpeculation?.beforeNativeMutation()
         }
         (prepared.correction?.speechEndedAtMs ?: prepared.activeCapture.lastSpeechAtMs)?.let {
-            request.comparison?.mark("speech_end", it); observation.telemetry.speechEndedAt.set(it)
+            observation.telemetry.speechEndedAt.set(it)
             observation.benchmark.markAt("speech_ended", it)
             observation.telemetry.publishLiveMetrics { metrics -> metrics.speechEnded(it) }
         }
-        request.comparison?.mark("capture_final")
         if (prepared.correction == null) observation.turnTrace.mark(com.battlesbudz.jarvis.v2.voice.VoiceTurnTrace.Stage.CAPTURE_CONSUMER_RELEASED)
         kotlin.coroutines.coroutineContext.ensureActive()
         if (call.controller.currentCallId() != prepared.expectedCallId) {
@@ -103,7 +101,7 @@ internal class VoiceTurnRecognition(
             captionFinalizationReason = prepared.correction?.captionFinalizationReason ?: prepared.activeCapture.captionFinalizationReason,
             recognitionIssue = prepared.correction?.recognitionIssue ?: prepared.activeCapture.recognitionIssue,
             rejectedByPlaybackEcho = rejectedByPlaybackEcho)
-        if (prepared.directAudioTurn && request.comparison == null) {
+        if (prepared.directAudioTurn) {
             val ended = call.state.inputQueue.publishWithoutNextInput(inputBoundary) {
                 synchronized(call.controller) {
                     val goodbye = finalWhisperSnapshot.farewellIfCurrent(currentSnapshotOwner())
@@ -173,7 +171,7 @@ internal class VoiceTurnRecognition(
         val resolvedInput = FinalVoiceInputResolver(
             engine = com.battlesbudz.jarvis.v2.runtime.LiteRtFinalVoiceTranscriptionEngine(prepared.engine),
             resetConversation = { conversation.reset() },
-            benchmark = observation.benchmark, turnTrace = observation.turnTrace, comparison = request.comparison,
+            benchmark = observation.benchmark, turnTrace = observation.turnTrace,
             recordDiagnostic = diagnosticRecorder::recordImportant, reportStatus = call::status
         ).resolve(asrTranscript, audioBytes, prepared.directAudioTurn, recognitionIssue, request.asrEngine.label,
             requireWordConfirmation = prepared.correction == null &&
@@ -183,8 +181,6 @@ internal class VoiceTurnRecognition(
         recognitionIssue = resolvedInput.recognitionIssue
         observation.failure = recognitionIssue
         if (recognitionIssue != null) observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.REJECTED
-        request.comparison?.put("recognition_issue", recognitionIssue ?: "none")
-        request.comparison?.put("resolved_transcript", resolvedTranscript)
         if (com.battlesbudz.jarvis.v2.voice.TranscriptContent.isSoundOnly(resolvedTranscript)) {
             observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.NO_SPEECH
             prepared.incremental.close()
@@ -193,11 +189,6 @@ internal class VoiceTurnRecognition(
             return VoiceStageResult.Finished(lifetime.finalMessage)
         }
         val transcript = com.battlesbudz.jarvis.v2.voice.TranscriptContent.speech(resolvedTranscript)
-        if (recognitionIssue == null && request.comparison?.request?.path != com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison.Path.GEMMA_DIRECT &&
-            com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(transcript)) request.comparison?.mark("transcript_final")
-        request.comparison?.put("resolved_transcript", transcript)
-        request.comparison?.put("raw_asr", asrTranscript)
-        request.comparison?.put("recognition_issue", recognitionIssue ?: "none")
         diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_text",
             "engine=${request.asrEngine.id} transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete\n" +
                 "asr=$asrTranscript\nresolved=$transcript")
@@ -250,11 +241,6 @@ internal class VoiceTurnRecognition(
         val initialActionPlan = if (!prepared.directAudioTurn && recognitionIssue == null)
             turnOrchestrator.plan(transcript, prepared.voiceHistory.map { it.role to it.text }).actionPlan
             else ActionTurnPlan.NotAction
-        // Route B: a rejected direct-audio turn may still run the Gemma
-        // transcription fallback on the Conversation route; a held primed
-        // Session would make that route's lifecycle admission fail, so the
-        // priming is released here and never reaches the reply stage.
-        if (prepared.primedAudio != null && recognitionIssue != null) prepared.primedAudio.close()
         val sealedNativeAudio = if (prepared.directAudioTurn && recognitionIssue == null &&
             lifetime.nativeSpeculation?.consumedEncoder != true) {
             lifetime.nativeAudioCapture?.sealAfterCaptureJoined(audioBytes,
@@ -264,7 +250,6 @@ internal class VoiceTurnRecognition(
         return VoiceStageResult.Ready(FinalizedVoiceTurn(transcript, asrTranscript, audioBytes, audioIsComplete,
             recognitionIssue, preparedText, endpointAt, initialActionPlan, sealedNativeAudio?.content,
             sealedNativeAudio?.timing,
-            lifetime.nativeSpeculation?.takeIf { it.consumedEncoder },
-            primedAudio = prepared.primedAudio?.takeIf { sealedNativeAudio != null }))
+            lifetime.nativeSpeculation?.takeIf { it.consumedEncoder }))
     }
 }

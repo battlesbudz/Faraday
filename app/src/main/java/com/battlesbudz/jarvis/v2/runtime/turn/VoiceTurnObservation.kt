@@ -1,7 +1,5 @@
 package com.battlesbudz.jarvis.v2.runtime.turn
 
-import android.content.Context
-import android.os.PowerManager
 import com.battlesbudz.jarvis.v2.ai.LiteRtLmEngine
 import com.battlesbudz.jarvis.v2.diagnostics.AndroidPipelineBenchmarkStore
 import com.battlesbudz.jarvis.v2.diagnostics.DiagnosticRecorder
@@ -15,13 +13,11 @@ import com.battlesbudz.jarvis.v2.voice.SpeechDeliveryState
 import com.battlesbudz.jarvis.v2.voice.TtsComparisonStore
 import com.battlesbudz.jarvis.v2.voice.VoiceCallStore
 import com.battlesbudz.jarvis.v2.voice.VoiceTurnTrace
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 /** Per-turn evidence, independent of microphone/model resource ownership and release. */
 internal class VoiceTurnObservation(
-    private val context: Context,
     val request: VoiceTurnRequest,
     conversationId: String,
     val store: AndroidPipelineBenchmarkStore,
@@ -40,7 +36,7 @@ internal class VoiceTurnObservation(
     var engine: LiteRtLmEngine? = null
     val replyLatency = AtomicReference<TurnLatency?>(null)
     val telemetry = VoiceTurnTelemetry(request.asrTurnId, conversationId, request.asrEngine,
-        request.ttsEngine, request.captionAsrEnabled, benchmark, turnTrace, request.comparison,
+        request.ttsEngine, request.captionAsrEnabled, benchmark, turnTrace,
         recorder, asrStore, ttsStore, request.directAudioTurn)
 
     init {
@@ -57,15 +53,6 @@ internal class VoiceTurnObservation(
     /** Called after joined resource cleanup, including failed/cancelled turns. */
     fun finish(lifetime: VoiceTurnLifetime, cancelled: Boolean, acceptedWorkUnfinished: () -> Boolean) {
         turnTrace.mark(VoiceTurnTrace.Stage.TURN_FINISHED)
-        request.comparison?.let {
-            it.mark("finished")
-            it.put("final_status", lifetime.finalMessage)
-            it.put("turn_completed", !cancelled && lifetime.finalMessage.startsWith("Voice Call turn complete."))
-            it.put("pipeline", JSONObject(turnTrace.snapshot()))
-            it.put("thermal_after", context.getSystemService(PowerManager::class.java).currentThermalStatus)
-            it.put("speech_delivery", lifetime.finalSpeechDelivery.get()?.toString() ?: "unavailable")
-            LiveComparison.finish(it)
-        }
         if (cancelled) outcome = PipelineBenchmarkOutcome.CANCELLED
         benchmarks.finishResources(benchmark)
         if (lifetime.finalSpeechDelivery.get()?.state == SpeechDeliveryState.FAILED)

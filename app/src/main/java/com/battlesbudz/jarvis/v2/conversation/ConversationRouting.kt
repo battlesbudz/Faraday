@@ -25,7 +25,6 @@ internal data class ConversationTurnRequest(
     val audioAttached: Boolean,
     val voiceAttached: Boolean,
     val directVoiceAudio: Boolean,
-    val comparisonActive: Boolean,
     val incrementalVoice: IncrementalVoiceInput?,
     val frozenActionPlan: ActionTurnPlan.Ready?,
     val frozenVoiceFinal: Boolean
@@ -72,7 +71,7 @@ internal class ConversationRouting(
         var safeHistory = historyAfterCutoff().filterNot {
             request.directVoiceAudio && GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text)
         }
-        val turnPlan = if (request.directVoiceAudio || request.comparisonActive || request.imageAttached || request.audioAttached) TurnPlan(TurnKind.NORMAL_CHAT)
+        val turnPlan = if (request.directVoiceAudio || request.imageAttached || request.audioAttached) TurnPlan(TurnKind.NORMAL_CHAT)
             else turnOrchestrator.plan(prompt, safeHistory.map { it.role to it.text })
         // Parse the completed request before any direct shortcut, lookup, or model side effect.
         val requestedActionPlan = request.frozenActionPlan ?: turnPlan.actionPlan
@@ -134,7 +133,7 @@ internal class ConversationRouting(
             postFinish(outcome.message)
             return null
         }
-        val phoneStatusReply = if (!request.directVoiceAudio && !request.imageAttached && !request.audioAttached && !request.comparisonActive)
+        val phoneStatusReply = if (!request.directVoiceAudio && !request.imageAttached && !request.audioAttached)
             PhoneActionStatusReply.resolve(prompt, request.conversationId,
                 history.map { it.role to it.text }, readPhoneStatus()) else null
         if (phoneStatusReply != null) {
@@ -163,7 +162,7 @@ internal class ConversationRouting(
         // substitutes the user's verbatim span for the model's recomposition
         // before parking (ActionRequestText.sandboxLiteralCommand).
         val actionPlan = if (requestedActionPlan is ActionTurnPlan.NotAction &&
-            !request.directVoiceAudio && !request.comparisonActive &&
+            !request.directVoiceAudio &&
             !request.imageAttached && !request.audioAttached &&
             com.battlesbudz.jarvis.v2.actions.ActionRequestText.sandboxRunRequest(prompt)) {
             diagnostics.record("Sandbox tool channel armed by explicit sandbox request: " +
@@ -181,7 +180,7 @@ internal class ConversationRouting(
             request.asrTranscript?.takeIf { it.isNotBlank() }
         } else request.prompt
         val frontDoorVerdict = if (actionPlan is ActionTurnPlan.NotAction &&
-            classifierText != null && !request.comparisonActive &&
+            classifierText != null &&
             !request.imageAttached && !request.audioAttached) {
             val previousUser = safeHistory.lastOrNull { it.role == "You" }?.text
             frontDoor(classifierText, previousUser)?.also { verdict ->

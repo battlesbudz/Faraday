@@ -1,7 +1,6 @@
 package com.battlesbudz.jarvis.v2.runtime.turn
 
 import android.content.Context
-import com.battlesbudz.jarvis.v2.BuildConfig
 import com.battlesbudz.jarvis.v2.ChatEntry
 import com.battlesbudz.jarvis.v2.ai.ConversationPromptBuilder
 import com.battlesbudz.jarvis.v2.ai.ModelStore
@@ -115,10 +114,9 @@ internal class VoiceTurnPreparation(
         // trials are not calls and keep the toggle sample.
         val snapshotVisionWanted = snapshotVisionCapability(
             supportsVision = selectedSpec.supportsVision,
-            comparisonTrial = request.comparison != null,
+            comparisonTrial = false,
             videoToggleOn = com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.videoEnabled.value
         )
-        request.comparison?.put("llm_reused", nativeState.engine != null && nativeState.engine?.modelId == selectedSpec.id && nativeState.engine?.audioEnabled == selectedSpec.supportsAudio)
         val engineRecreated = nativeState.engine == null || nativeState.engine?.modelId != selectedSpec.id ||
             nativeState.engine?.audioEnabled != selectedSpec.supportsAudio ||
             nativeState.engine?.visionEnabled != snapshotVisionWanted
@@ -137,19 +135,6 @@ internal class VoiceTurnPreparation(
         observation.benchmark.metric("llm_setup_ms", (System.nanoTime() - comparisonLoadStarted) / 1_000_000)
         engine.onBenchmarkSubmission = observation.benchmark::submission
         engine.benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.ANSWER
-        request.comparison?.put("llm_setup_ms", (System.nanoTime() - comparisonLoadStarted) / 1_000_000)
-        request.comparison?.put("llm", engine.modelId)
-        request.comparison?.put("build", BuildConfig.VERSION_NAME)
-        request.comparison?.put("source_commit", BuildConfig.SOURCE_COMMIT)
-        request.comparison?.put("capture_asr", if (request.comparison?.request?.path?.usesAudio == true) "none_Gemma_audio" else request.asrEngine.id)
-        request.comparison?.put("barge_asr", request.asrEngine.id)
-        request.comparison?.put("thermal_before", context.getSystemService(android.os.PowerManager::class.java).currentThermalStatus)
-        request.comparison?.put("media_volume", context.getSystemService(android.media.AudioManager::class.java).getStreamVolume(android.media.AudioManager.STREAM_MUSIC))
-        request.comparison?.put("audio_mode", context.getSystemService(android.media.AudioManager::class.java).mode)
-        request.comparison?.put("context_policy", "fresh_prompt_each_trial_models_retained_by_normal_call_ownership")
-        if (request.comparison?.request?.path?.usesAudio == true) check(engine.modelId.startsWith("Gemma", ignoreCase = true) && engine.audioEnabled) {
-            "Choose an audio-capable Gemma model before testing Gemma ASR."
-        }
         // Persistent call conversation: a direct-audio follow-up turn in the
         // same call keeps the resident native conversation — persona,
         // call-start memory packet and dialogue were prefilled once and stay
@@ -159,7 +144,7 @@ internal class VoiceTurnPreparation(
         // context, a pending confirmed-history rebuild, quarantine, a
         // comparison trial) falls back to the fresh-conversation path below,
         // which is byte-for-byte the previous behavior.
-        var callSessionReusable = directAudioTurn && request.comparison == null && !engineRecreated &&
+        var callSessionReusable = directAudioTurn && !engineRecreated &&
             nativeState.hasContext && dialogue.isCurrentCall(call.controller.currentCallId()) &&
             !engine.requiresConfirmedHistoryRebuild && !engine.isNativeQuarantined && !engine.isNativeClosed
         if (!callSessionReusable) {
@@ -214,24 +199,21 @@ internal class VoiceTurnPreparation(
             " sharedConversationId=${conversationHistory.current.value.id} sharedThreadEntries=${conversationHistory.current.value.messages.size}"
         var submissionIndex = 0
         engine.onPromptSubmitted = { submitted, audioSize ->
-            request.comparison?.log("prompt audioBytes=$audioSize text=$submitted")
-            diagnosticRecorder.recordInferencePrompt(
+                diagnosticRecorder.recordInferencePrompt(
                 "turn=${request.asrTurnId} submission=${++submissionIndex} model=${engine.modelId} " +
                     "mode=${if (audioSize > 0) "audio_text" else "text"} audioBytes=$audioSize " +
                     "audioCorrectionCount=not_observable promptChars=${submitted.length}\n" +
                     provenance + "\n${engine.inputContextDescription()}\nsummaryChars=${dialogue.summaryCharacters()}\n" +
                     "--- Exact submitted text begins ---\n$submitted\n--- Exact submitted text ends ---")
         }
-        if (request.comparison != null) dialogue.resetForComparison()
-        val voiceHistory = if (request.comparison != null) emptyList() else
-            (conversationHistory.context(excludingCall = expectedCallId) +
-                call.controller.conversationContext().map { ChatEntry(it.role, it.text) }).takeLast(24)
+        val voiceHistory = (conversationHistory.context(excludingCall = expectedCallId) +
+            call.controller.conversationContext().map { ChatEntry(it.role, it.text) }).takeLast(24)
         // Audio-only trials retain keyword/VAD interruption without warming a recognizer.
         diagnosticRecorder.recordSummary("Voice TTS turn=${request.asrTurnId} engine=${request.ttsEngine.id} " +
             "speechPolicy=piper-natural-v1")
         val output = VoiceTurnOutputFactory(
             context, diagnosticRecorder, onPlayback = { call.state.playback.value = it }
-        ).create(request.asrTurnId, ttsDirectory, request.ttsEngine, models, resources.resources, request.comparison,
+        ).create(request.asrTurnId, ttsDirectory, request.ttsEngine, models, resources.resources,
             onDelivery = { delivery ->
                 lifetime.finalSpeechDelivery.set(delivery)
                 call.controller.updateDelivery(expectedCallId, delivery)
@@ -255,7 +237,6 @@ internal class VoiceTurnPreparation(
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Throwable) {
-                request.comparison?.put("tts_error", error.message ?: error.javaClass.simpleName)
                 diagnosticRecorder.record("Voice TTS failure: ${error.message}")
                 call.status("Voice playback failed: ${error.message}")
             }
@@ -270,7 +251,6 @@ internal class VoiceTurnPreparation(
                     "thermal=$thermal cutoff=5 backlogMs=${input.bufferedAudioMs}")
                 allowed
             }, log = {
-                request.comparison?.log("incremental $it")
                 diagnosticRecorder.recordSummary("Voice incremental turn=${request.asrTurnId} $it")
                 if (it.startsWith("input_final"))
                     diagnosticRecorder.recordTurnEvidence(request.asrTurnId, it.substringBefore(' '), it)
@@ -314,7 +294,7 @@ internal class VoiceTurnPreparation(
             }.also { gate -> earlyPreparationJob?.invokeOnCompletion { gate.cancel() } }
         else null
         if (directAudioTurn && selectedSpec == com.battlesbudz.jarvis.v2.ai.ModelCatalog.gemma4E2b &&
-            request.comparison == null && correction == null) {
+            correction == null) {
             val preparationContext = kotlin.coroutines.coroutineContext
             val exactModelLease = lifetime.modelLease
             val exactTurnJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
@@ -375,7 +355,7 @@ internal class VoiceTurnPreparation(
                 com.battlesbudz.jarvis.v2.voice.NativeSpeculativeAudioDriver(engine, nativeCapture), nativePreview,
                 admissible = {
                     val thermal = context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0
-                    directAudioTurn && correction == null && request.comparison == null &&
+                    directAudioTurn && correction == null &&
                         (earlyGemma == null || earlyGemma.ready) && input.bufferedAudioMs == 0L && thermal < 5
                 }, ownerIsCurrent = {
                     exactTurnJob?.isActive == true && lifetime.modelLease.owned &&
@@ -389,67 +369,6 @@ internal class VoiceTurnPreparation(
         } else observation.benchmark.configuration("native_speculation",
             if (callSessionReusable) "ineligible_call_session_persistent"
             else "ineligible_no_native_capture_or_current_context")
-        // Route B (Option B): arm text-prefix priming for eligible
-        // native-audio turns — the turn's prefix is prefilled on a Session
-        // during capture and the sealed rows are chunk-fed at finalization.
-        // The gate reads only facts known now. On the current catalog every
-        // direct-audio turn generates with tools enabled (allowTools always
-        // admits direct audio on a tool-capable model), which a raw Session
-        // cannot mirror, so today this records the ineligibility verdict
-        // and arms nothing; the verdict line keeps Copy Diagnostics honest
-        // about which shape kept the turn on the sealed route.
-        if (directAudioTurn) {
-            val thermal = if (android.os.Build.VERSION.SDK_INT >= 29)
-                context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
-            val verdict = com.battlesbudz.jarvis.v2.ai.RouteBPrimingPolicy.evaluate(
-                com.battlesbudz.jarvis.v2.ai.RouteBPrimingPolicy.Shape(
-                    directAudioTurn = true,
-                    sealedAudioAvailable = lifetime.nativeAudioCapture != null,
-                    comparisonActive = request.comparison != null,
-                    incrementalGemmaInput = selectedSpec.incrementalGemmaInput,
-                    // Generation's allowTools for a direct-audio turn reduces
-                    // to exactly this on every catalog model.
-                    toolsEnabledForTurn = selectedSpec.supportsTools,
-                    // A tools-off turn on a still-tools-enabled engine makes
-                    // generation reset the native conversation, which cannot
-                    // run while a primed Session is held.
-                    toolPolicyTransitionPending = engine.toolsEnabledState,
-                    snapshotImageAttached = false,
-                    speculationLanePresent = lifetime.nativeSpeculation != null,
-                    sessionAvailable = true,
-                    schedulerAdmitted = selectedSpec.incrementalGemmaInput &&
-                        models.workScheduler.admitPrefill(input.bufferedAudioMs, thermal)))
-            when (verdict) {
-                com.battlesbudz.jarvis.v2.ai.RouteBPrimingPolicy.Verdict.Eligible -> {
-                    observation.benchmark.configuration("route_b_priming_armed", "true")
-                    val primed = com.battlesbudz.jarvis.v2.voice.PrimedAudioInput(
-                        lifetime.scope,
-                        promptBuilder.voiceInputPrefix(voiceHistory, (selectedSpec.contextTokens ?: 4096) < 2048),
-                        engine::createVoicePrefillSession,
-                        canPrime = {
-                            val currentThermal = if (android.os.Build.VERSION.SDK_INT >= 29)
-                                context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
-                            lifetime.modelLease.owned && call.controller.currentCallId() == expectedCallId &&
-                                call.state.armed &&
-                                models.workScheduler.admitPrefill(input.bufferedAudioMs, currentThermal)
-                        },
-                        log = { diagnosticRecorder.recordSummary("Voice route B turn=${request.asrTurnId} $it") })
-                    lifetime.routeBPriming = primed
-                    primed.prime()
-                    // Route B Option A: on an armed turn, the encoder's
-                    // provisional rows flow into the primed session during
-                    // capture. The sink is the capture's only Option A
-                    // surface; without an armed turn it stays unset and
-                    // capture behaves exactly as Option B left it.
-                    lifetime.nativeAudioCapture?.provisionalRowSink = { snapshot ->
-                        primed.offerProvisionalRows(snapshot)
-                    }
-                }
-                is com.battlesbudz.jarvis.v2.ai.RouteBPrimingPolicy.Verdict.Ineligible ->
-                    observation.benchmark.configuration("route_b_priming_armed",
-                        "false:${verdict.reason.name.lowercase()}")
-            }
-        }
         val exactShadowTurnJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
         val shadowTelemetry = com.battlesbudz.jarvis.v2.diagnostics.SmartTurnBenchmarkTelemetry(observation.benchmark) { category, evidence ->
             diagnosticRecorder.recordTurnEvidence(request.asrTurnId, category, evidence)
@@ -457,8 +376,7 @@ internal class VoiceTurnPreparation(
         observation.benchmark.configuration("smart_turn_capture_route", if (directAudioTurn) "gemma_direct_audio" else "whisper_text")
         val shadowObserver = try { resources.smartTurn.beginCapture(
             expectedCallId, request.asrTurnId, nativePauseGeneration,
-            enabled = request.comparison == null &&
-                com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(context),
+            enabled = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(context),
             model = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(context).availableFile(),
             telemetry = shadowTelemetry,
             ownerIsCurrent = { exactShadowTurnJob?.isActive == true && call.state.armed &&
@@ -487,7 +405,7 @@ internal class VoiceTurnPreparation(
             request.asrTurnId, request.asrEngine, asrDirectory, directAudioTurn, request.captionAsrEnabled, followupBoundary != null)
         val activeCapture = VoiceTurnCaptureFactory(
             context, diagnosticRecorder
-        ).create(lifetime.scope, input, models, capturePlan, request.comparison, call::status,
+        ).create(lifetime.scope, input, models, capturePlan, call::status,
             retainedPcmObserver = lifetime.nativeAudioCapture,
             shadowObserver = shadowObserver,
             needsFollowupTranscript = resources.resources::needsFollowupTranscript,
@@ -496,8 +414,6 @@ internal class VoiceTurnPreparation(
             nativePauseGeneration = nativePauseGeneration,
             onMetrics = { metrics, text -> observation.telemetry.recordAsr(metrics, text, lifetime.capture) },
             onPartialTranscript = { text ->
-                if (text.isNotBlank()) request.comparison?.mark("asr_first_partial")
-                request.comparison?.log("partial atMs=${System.nanoTime() / 1_000_000} text=$text")
                 if (!directAudioTurn) incremental.submit(text)
                 call.events.post {
                     if (call.state.capture === lifetime.capture) call.events.transcript("You", text, false)
@@ -505,22 +421,12 @@ internal class VoiceTurnPreparation(
             })
         lifetime.capture = activeCapture
         call.state.capture = activeCapture
-        request.comparison?.put("input_is_interruption_correction", correction != null)
-        request.comparison?.mark("capture_start")
         if (correction == null) {
             activeCapture.start(com.battlesbudz.jarvis.v2.voice.CallLifetimePolicy.initialSilenceTimeoutMs())
             observation.turnTrace.mark(com.battlesbudz.jarvis.v2.voice.VoiceTurnTrace.Stage.MICROPHONE_READY)
             observation.benchmark.mark("microphone_ready")
         }
-        if (earlyGemma != null && lifetime.routeBPriming != null) {
-            // A primed Session occupies the checked native lifecycle for
-            // this turn, so the early Conversation preface preparation can
-            // neither run beside it nor is it needed — the session already
-            // holds the turn's text prefix. Release the gate so encoder
-            // creation proceeds without waiting for it.
-            earlyGemma.complete()
-            observation.benchmark.configuration("early_gemma_preface_policy", "superseded_by_route_b_priming")
-        } else if (earlyGemma != null) {
+        if (earlyGemma != null) {
             val started = System.nanoTime()
             observation.benchmark.mark("early_gemma_session_prepare_started")
             observation.benchmark.configuration("early_gemma_preface_policy", com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.POLICY)
@@ -548,12 +454,6 @@ internal class VoiceTurnPreparation(
         diagnosticRecorder.recordImportant("Voice call route: turn=${request.asrTurnId} mode=${callAudioManager.mode} " +
             "usage=${com.battlesbudz.jarvis.v2.voice.CallAudioRouting.usage} stream=$callStream " +
             "volume=${callAudioManager.getStreamVolume(callStream)}/${callAudioManager.getStreamMaxVolume(callStream)}")
-        request.comparison?.put("audio_mode", callAudioManager.mode)
-        request.comparison?.put("playback_stream", callStream)
-        request.comparison?.put("playback_volume", callAudioManager.getStreamVolume(callStream))
-        if (request.comparison != null) check(!callAudioManager.isStreamMute(callStream) && callAudioManager.getStreamVolume(callStream) > 0) {
-            "Unmute call audio before comparing audible response timing."
-        }
         kotlin.coroutines.coroutineContext.ensureActive()
         if (!call.controller.setStateIfCurrent(expectedCallId, VoiceSessionState.ACTIVELY_LISTENING)) {
             throw kotlinx.coroutines.CancellationException("voice_call_ended_during_capture_start")
@@ -565,6 +465,6 @@ internal class VoiceTurnPreparation(
                 log = { diagnosticRecorder.recordImportant(it) })
             diagnosticRecorder.recordImportant("Wake acknowledged; command microphone ready.")
         }
-        return PreparedVoiceTurn(engine, selectedSpec, asrDirectory, ttsDirectory, input, expectedCallId, models, voiceHistory, output, incremental, activeCapture, correction, directAudioTurn, replyAsrEnabled, request.replyProbeEnabled, primedAudio = lifetime.routeBPriming, callSessionReusable = callSessionReusable)
+        return PreparedVoiceTurn(engine, selectedSpec, asrDirectory, ttsDirectory, input, expectedCallId, models, voiceHistory, output, incremental, activeCapture, correction, directAudioTurn, replyAsrEnabled, request.replyProbeEnabled, callSessionReusable = callSessionReusable)
     }
 }

@@ -38,7 +38,7 @@ internal class AcceptedVoiceFollowupStage(
 ) {
     suspend fun run(request: VoiceTurnRequest, prepared: PreparedVoiceTurn, finalized: FinalizedVoiceTurn, observation: VoiceTurnObservation, lifetime: VoiceTurnLifetime): AcceptedVoiceStageResult {
         val initialActionPlan = finalized.initialActionPlan
-        if (request.comparison != null || initialActionPlan !is ActionTurnPlan.Ready) return AcceptedVoiceStageResult.NotApplicable
+        if (initialActionPlan !is ActionTurnPlan.Ready) return AcceptedVoiceStageResult.NotApplicable
         prepared.incremental.close() // Never leave speculative prefill attached to a queued native turn.
         // A typed input can be End-drained while preparation is in progress. Keep
         // the ordinary lease until its successful atomic promotion, then transfer it

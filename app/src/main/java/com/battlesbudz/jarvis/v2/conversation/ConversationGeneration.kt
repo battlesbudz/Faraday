@@ -28,7 +28,6 @@ import com.battlesbudz.jarvis.v2.voice.AudioToolGuard
 import com.battlesbudz.jarvis.v2.voice.CallVisualContext
 import com.battlesbudz.jarvis.v2.voice.FinalVoiceToolGuard
 import com.battlesbudz.jarvis.v2.voice.VoiceRepetitionGuard
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import com.battlesbudz.jarvis.v2.work.TurnOwnership
 import com.battlesbudz.jarvis.v2.work.TurnSupersededException
 import java.io.InputStream
@@ -84,7 +83,7 @@ internal class ConversationGeneration(
         // not touch shared session state at all.
         turnOwnership?.checkCurrent()
         telemetry.attach(engine, prepared.history, prepared.captureReceipt)
-        val allowTools = invocation.comparison == null && modelSession.selectedModel().supportsTools &&
+        val allowTools = modelSession.selectedModel().supportsTools &&
             (routed.actionPlan is ActionTurnPlan.Ready ||
                 (invocation.directVoiceAudio && (routed.frontDoor == null || routed.frontDoor.toolsOffered)) ||
                 routed.frontDoor?.toolsOffered == true)
@@ -161,13 +160,13 @@ internal class ConversationGeneration(
                 }
             } else null
         } else null
-        val directAudio = invocation.directVoiceAudio || invocation.comparison?.request?.path == LiveComparison.Path.GEMMA_DIRECT
+        val directAudio = invocation.directVoiceAudio
         // Video-call step 4: on a voice or call-owned turn, read the live
         // call camera's tracked scene (steps 2-3) as prompt context. The
         // decision is INACTIVE unless VideoCallService is running a call,
         // so non-call turns assemble exactly as before; a comparison trial
         // is never a real call and never consults it.
-        val visualDecision = if (invocation.comparison == null &&
+        val visualDecision = if (
             (invocation.voiceAudio != null || invocation.incrementalVoice != null ||
                 invocation.callOwned || invocation.callIdentity != null)
         ) callVisualContext(engine.imageInputCapable) else CallVisualContext.INACTIVE
@@ -211,7 +210,7 @@ internal class ConversationGeneration(
         // above has already cleared hasContext when anything this turn reset
         // or flipped the conversation, so hasContext here means the resident
         // context is exactly this call's own.
-        val reuseNativeContext = invocation.directVoiceAudio && invocation.comparison == null &&
+        val reuseNativeContext = invocation.directVoiceAudio &&
             modelSession.hasContext
         // Guard and retry paths below reset before regenerating, so they
         // must re-seed from the full prompt; assemble it before switching
@@ -233,8 +232,7 @@ internal class ConversationGeneration(
         // A call turn never carries a chat attachment, so the image slot
         // is free for the snapshot; an explicit chat image always wins.
         val input = ConversationInput(invocation.voiceAudio, directAudio, prepared.textInput,
-            attachments.image ?: snapshotAttachment?.bytes, attachments.audio, invocation.sealedVoiceAudio, invocation.nativeSpeculation,
-            invocation.primedVoiceAudio)
+            attachments.image ?: snapshotAttachment?.bytes, attachments.audio, invocation.sealedVoiceAudio, invocation.nativeSpeculation)
         var snapshotOutcomeRecorded = false
         fun recordSnapshotOutcome() {
             if (snapshotAttachment == null || snapshotOutcomeRecorded) return
@@ -279,12 +277,6 @@ internal class ConversationGeneration(
             val onToken: (String) -> Unit = { token -> telemetry.token(token); stream.accept(token) }
             val promoted = if (directAudio) input.tryPromote(submission.text, onToken,
                 ordinaryReplyAccepted = !allowTools) else null
-            // A promoted speculative answer ends the turn without the
-            // ordinary pass; a held primed Session must be released before
-            // the tool-policy transition below touches the native lifecycle.
-            // (Policy-unreachable today — priming excludes the speculation
-            // lane — but a held Session must never outlive its turn.)
-            if (promoted != null) input.closePrimedAudio()
             if (promoted == null && !directAudio) invocation.nativeSpeculation?.beforeNativeMutation()
             // Last fence before the native policy transition mutates the
             // shared conversation: a superseded turn aborts here instead.
@@ -338,9 +330,6 @@ internal class ConversationGeneration(
             throw error
         }
         recordSnapshotOutcome()
-        input.routeBPrimingOutcome?.let { outcome ->
-            diagnostics.summary("Route B priming: outcome=$outcome audioTokens=${invocation.sealedVoiceAudio?.audioTokenCount ?: 0}")
-        }
         if (!stoppedLoop) telemetry.record("answer", generated, submission.text.length)
         telemetry.terminal(generated)
         val answer = ConversationAnswer(invocation, routed, prepared, promptHistory, turnPrompt,

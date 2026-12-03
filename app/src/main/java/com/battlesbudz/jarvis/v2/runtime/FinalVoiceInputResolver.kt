@@ -8,7 +8,6 @@ import com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy
 import com.battlesbudz.jarvis.v2.voice.TranscriptContent
 import com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver
 import com.battlesbudz.jarvis.v2.voice.VoiceTurnTrace
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import kotlinx.coroutines.ensureActive
 
 internal data class ResolvedVoiceInput(val text: String, val recognitionIssue: String?)
@@ -60,7 +59,6 @@ internal class FinalVoiceInputResolver(
     private val resetConversation: suspend () -> Unit,
     private val benchmark: PipelineBenchmarkCapture,
     private val turnTrace: VoiceTurnTrace,
-    private val comparison: LiveComparison.Trial?,
     private val recordDiagnostic: (String) -> Unit,
     private val reportStatus: (String) -> Unit,
     private val transcriptionTimeoutMs: Long = 12_000L
@@ -112,16 +110,9 @@ internal class FinalVoiceInputResolver(
                         if (!resident) resetConversation()
                         recordDiagnostic("Voice audio fallback: stage=submit attempt=$attempt deadlineMs=$transcriptionTimeoutMs " +
                             if (resident) "policy=resident_confirmation_no_reset" else "toolsEnabled=false")
-                        comparison?.put("asr_attempts", attempt)
-                        comparison?.mark("asr_submit")
                         val heard = engine.generateAudio(
                             VoiceTranscriptResolver.instructions, audio, { token ->
-                                if (token.isNotBlank()) comparison?.mark("asr_first_token")
                             })
-                        comparison?.put("asr_attempt_${attempt}_text", heard.text)
-                        comparison?.put("asr_attempt_${attempt}_stream_events", heard.streamEvents)
-                        comparison?.put("asr_attempt_${attempt}_tool_calls", heard.toolCalls.size)
-                        comparison?.put("asr_attempt_${attempt}_duration_ms", heard.totalGenerationTimeMs)
                         recordDiagnostic("Voice audio fallback: attempt=$attempt chars=${heard.text.length} " +
                             "streamEvents=${heard.streamEvents} toolCalls=${heard.toolCalls.size} durationMs=${heard.totalGenerationTimeMs} " +
                             "text=${heard.text.take(1000)}")

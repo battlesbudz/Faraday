@@ -11,7 +11,6 @@ import com.battlesbudz.jarvis.v2.voice.TtsSessionMetrics
 import com.battlesbudz.jarvis.v2.voice.VoiceCallResources
 import com.battlesbudz.jarvis.v2.voice.VoiceModelSession
 import com.battlesbudz.jarvis.v2.voice.VoicePlaybackFrame
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import java.io.File
 
 /** Assembles normal-call TTS, echo references and evidence; the turn owner releases output. */
@@ -22,7 +21,7 @@ internal class VoiceTurnOutputFactory(
 ) {
     fun create(asrTurnId: String, ttsDirectory: File, ttsEngine: TtsEngine,
                models: VoiceModelSession, callResources: VoiceCallResources,
-               comparison: LiveComparison.Trial?, onDelivery: (SpeechDelivery) -> Unit,
+               onDelivery: (SpeechDelivery) -> Unit,
                onMetrics: (TtsSessionMetrics) -> Unit,
                onTiming: (String, Long) -> Unit = { _, _ -> }): PiperVoiceOutput {
         return PiperVoiceOutput(ttsDirectory.path, engine = ttsEngine,
@@ -43,7 +42,6 @@ internal class VoiceTurnOutputFactory(
             onMetrics = onMetrics,
             onTiming = onTiming,
             log = {
-                comparison?.log("tts $it")
                 if (it.startsWith("tts_session_finished"))
                     diagnosticRecorder.recordTurnEvidence(asrTurnId, "supply", it)
                 if (it.startsWith("audio_underrun") ||

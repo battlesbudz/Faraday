@@ -13,13 +13,11 @@ import com.battlesbudz.jarvis.v2.voice.IncrementalVoiceInput
 import com.battlesbudz.jarvis.v2.voice.PiperVoiceOutput
 import com.battlesbudz.jarvis.v2.voice.TtsEngine
 import com.battlesbudz.jarvis.v2.voice.VoiceModelSession
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import java.io.File
 
 /** Frozen selection and final typed input at turn admission; live drafts have no authority. */
 internal data class VoiceTurnRequest(
     val queuedTypedInput: CallFinalInput?,
-    val comparison: LiveComparison.Trial?,
     val directAudioTurn: Boolean,
     val captionAsrEnabled: Boolean,
     val asrEngine: AsrEngine,
@@ -46,8 +44,6 @@ internal data class PreparedVoiceTurn(
     val directAudioTurn: Boolean,
     val replyAsrEnabled: Boolean,
     val replyProbeEnabled: Boolean,
-    /** Route B: primed-audio owner for this direct-audio turn, when armed. */
-    val primedAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null,
     /** True when this turn answers on the live persistent call conversation,
      * so recognition stages may run on it without resetting it. */
     val callSessionReusable: Boolean = false
@@ -66,8 +62,6 @@ internal data class FinalizedVoiceTurn(
     val sealedVoiceAudio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings? = null,
     val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null,
     val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
-    /** Route B: primed-audio owner carried to the reply stage when the seal produced sealed audio. */
-    val primedAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null
 )
 
 /** Intentional quiet/echo/control exits are distinct from stage exceptions/cancellation. */

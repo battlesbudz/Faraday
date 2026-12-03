@@ -106,7 +106,7 @@ internal class ReplyCaptureBenchmark(
             }
         }
         capture = com.battlesbudz.jarvis.v2.runtime.VoiceTurnCaptureFactory(applicationContext, recorder).create(
-            this, observedInput, models, plan, null, {},
+            this, observedInput, models, plan, {},
             onMetrics = { _, _ -> }, onPartialTranscript = onPartialTranscript,
             needsFollowupTranscript = needsFollowupTranscript,
             rejectFinalCandidate = { finalText, onset ->

@@ -47,7 +47,6 @@ class FinalVoiceInputResolverTest {
             resetConversation = { resets.incrementAndGet() },
             benchmark = PipelineBenchmarkCapture("turn", "test", 0, PipelineBenchmarkProvenance("test", 1)),
             turnTrace = VoiceTurnTrace("turn"),
-            comparison = null,
             recordDiagnostic = {},
             reportStatus = {},
             transcriptionTimeoutMs = timeoutMs)

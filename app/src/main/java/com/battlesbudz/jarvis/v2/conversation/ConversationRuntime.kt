@@ -71,8 +71,7 @@ internal class ConversationCoordinator(
             capture.configuration("conversation_id", conversationId)
         }
         val reply = ConversationReply(replyId, capture, ownsBenchmark, contexts.memory.deliveryFence,
-            post, callbacks.onToken, callbacks.onComplete, callbacks.onLatency,
-            onAnswer = { input.comparison?.put("answer", it) },
+            post, callbacks.onToken, callbacks.onComplete, callbacks.onLatency, onAnswer = {},
             finishOwnedBenchmark = { benchmark, outcome, failure ->
                 finishOwnedBenchmark(benchmark, outcome, input.callIdentity, failure)
             }, startedNanos = started)
@@ -151,7 +150,7 @@ internal class ConversationCoordinator(
                 }
                 val request = ConversationTurnRequest(input.prompt, input.asrTranscript, input.history, conversationId,
                     input.imageUri != null, input.audioUri != null, input.voiceAudio != null,
-                    input.directVoiceAudio, input.comparison != null, input.incrementalVoice,
+                    input.directVoiceAudio, input.incrementalVoice,
                     input.frozenActionPlan, input.frozenVoiceFinal)
                 val routed = routing.route(request, reply, actions, callbacks.onPhonePlanFinished) ?: return@launch
                 progress("Preparing context for your reply", 1)
@@ -200,11 +199,7 @@ internal class ConversationCoordinator(
                 reply.recordOutcome(PipelineBenchmarkOutcome.ERROR, error.javaClass.simpleName)
                 actions.cancel()
                 telemetry?.finishProgress()
-                input.comparison?.put("generation_error", error.message ?: error.javaClass.simpleName)
                 runCatching { input.incrementalVoice?.close() }.exceptionOrNull()?.let {
-                    if (it !== error) error.addSuppressed(it)
-                }
-                runCatching { input.primedVoiceAudio?.close() }.exceptionOrNull()?.let {
                     if (it !== error) error.addSuppressed(it)
                 }
                 runCatching { modelSession.close() }.exceptionOrNull()?.let {
@@ -227,7 +222,6 @@ internal class ConversationCoordinator(
                         if (input.voiceAudio == null && !input.callOwned) modelSession.residentBackend?.onPromptSubmitted = { _, _ -> }
                     }
                     input.incrementalVoice?.close()
-                    input.primedVoiceAudio?.close()
                 } finally {
                     // Clear the native-mutation fence only if it is still
                     // this turn's; a replacement turn's fence stays.

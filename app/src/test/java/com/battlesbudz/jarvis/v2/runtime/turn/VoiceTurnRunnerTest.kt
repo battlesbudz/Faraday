@@ -136,9 +136,9 @@ class VoiceTurnRunnerTest {
         suspend fun recognizeForEvidence(transcript: String, status: String, reason: String,
                                          correction: CapturedVoiceTurn? = null): org.json.JSONArray {
             val callId = controller.beginCall(history.current.value.id).id
-            val request = VoiceTurnRequest(null, null, false, false, AsrEngine.WHISPER,
+            val request = VoiceTurnRequest(null, false, false, AsrEngine.WHISPER,
                 TtsEngine.PIPER_NORTHERN, UUID.randomUUID().toString(), false)
-            observation = VoiceTurnObservation(context, request, history.current.value.id,
+            observation = VoiceTurnObservation(request, history.current.value.id,
                 benchmarkStore, benchmarks, recorder, asr, tts, store)
             val lifetime = VoiceTurnLifetime(scope, createLease(), false).also { it.expectedResourceCall = callId }
             val captureInput = object : AudioInput {
@@ -201,9 +201,9 @@ class VoiceTurnRunnerTest {
             state.armed = true
             VoiceSessionUi.sessionAlive.value = true
             val runner = VoiceTurnRunner(scope, call, actions, orchestrator, { emptyList() },
-                selectRequest = { VoiceTurnRequest(null, null, true, false, AsrEngine.WHISPER,
+                selectRequest = { VoiceTurnRequest(null, true, false, AsrEngine.WHISPER,
                     TtsEngine.PIPER_NORTHERN, UUID.randomUUID().toString(), replyProbeEnabled = true) },
-                createObservation = { request -> VoiceTurnObservation(context, request, history.current.value.id,
+                createObservation = { request -> VoiceTurnObservation(request, history.current.value.id,
                     benchmarkStore, benchmarks, recorder, asr, tts, store).also { observation = it } },
                 createModelLease = createLease,
                 typedStage = TypedVoiceInputStage(scope, call, conversation, history, memory, createLease, { false }, recorder),
