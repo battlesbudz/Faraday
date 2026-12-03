@@ -10,11 +10,11 @@ on:
       samples:
         description: Positive clips to generate
         type: string
-        default: '1500'
+        default: '4000'
       steps:
         description: Training steps
         type: string
-        default: '10000'
+        default: '30000'
       spelling:
         description: Force a sample-generator spelling (blank = measured choice)
         type: string
@@ -92,7 +92,7 @@ jobs:
 
       - name: Generate samples (positives, hard negatives, eval sets)
         run: |
-          SAMPLES="${{ inputs.samples }}"; SAMPLES="${SAMPLES:-1500}"
+          SAMPLES="${{ inputs.samples }}"; SAMPLES="${SAMPLES:-4000}"
           python training/hey-faraday/pipeline.py generate --samples "$SAMPLES"
 
       - name: Download background and evaluation data
@@ -103,7 +103,7 @@ jobs:
 
       - name: Train MixedNet model
         run: |
-          STEPS="${{ inputs.steps }}"; STEPS="${STEPS:-10000}"
+          STEPS="${{ inputs.steps }}"; STEPS="${STEPS:-30000}"
           python training/hey-faraday/pipeline.py train --steps "$STEPS"
 
       - name: Evaluate streaming model (threshold sweep)

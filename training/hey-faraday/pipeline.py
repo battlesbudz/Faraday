@@ -179,7 +179,7 @@ def stage_generate(args):
     log(f"held out {len(held_out)} eval positives; {len(wavs) - len(held_out)} remain for training")
 
     total_neg = 0
-    per_phrase = max(50, args.samples // 8)
+    per_phrase = min(250, max(50, args.samples // 8))
     for phrase in HARD_NEGATIVE_PHRASES:
         generate_samples(phrase, per_phrase, 50, NEG_CLIPS_DIR / phrase.replace(" ", "_"))
         total_neg += per_phrase
@@ -511,7 +511,7 @@ def stage_train(args):
         {
             "features_dir": "generated_negative_features",
             "sampling_weight": 5.0,
-            "penalty_weight": 2.0,
+            "penalty_weight": 1.0,
             "truth": False,
             "truncation_strategy": "truncate_start",
             "type": "mmap",
@@ -735,6 +735,20 @@ def stage_evaluate(args):
     train_clips = [_load_wav_16k(p) for p in sorted(SAMPLES_DIR.glob("*.wav"))[:60]]
     sanity, _ = _recall(model, train_clips, "sanity-train-split")
 
+    # --- harness control: the shipped Hey Jarvis model on PSG clips of ---
+    # "hey jarvis" (generated as hard negatives). A known-good production
+    # model must score high under this harness; if it does not, the harness
+    # (not the Faraday model) is broken and the recalls above are void.
+    jarvis_model = (Path(__file__).resolve().parents[2]
+                    / "app/src/main/assets/microwakeword/hey_jarvis.tflite")
+    jarvis_clips = [
+        _load_wav_16k(p)
+        for p in sorted(NEG_CLIPS_DIR.rglob("*.wav"))
+        if "jarvis" in p.parent.name
+    ][:60]
+    control, n_control = _recall(jarvis_model, jarvis_clips, "control-hey-jarvis")
+    log(f"control: hey_jarvis model on {n_control} PSG 'hey jarvis' clips")
+
     # --- long-form negatives -------------------------------------------------
     neg_audio = _build_negative_stream()
     runner = StreamingRunner(model)
@@ -770,6 +784,8 @@ def stage_evaluate(args):
         "recall_heldout_augmented": recall_noisy,
         "recall_cross_voice": recall_voice,
         "recall_sanity_train_split": sanity,
+        "control_hey_jarvis_recall": control,
+        "n_control": n_control,
         "n_heldout": n_clean,
         "n_cross_voice": n_voice,
         "negative_hours": hours,
@@ -827,7 +843,7 @@ def _build_negative_stream():
 
         total = 0.0
         for flac in sorted(libri.rglob("*.flac")):
-            if total >= 2 * 3600:
+            if total >= 3 * 3600:
                 break
             data, rate = sf.read(str(flac), dtype="float32", always_2d=False)
             if data.ndim > 1:
