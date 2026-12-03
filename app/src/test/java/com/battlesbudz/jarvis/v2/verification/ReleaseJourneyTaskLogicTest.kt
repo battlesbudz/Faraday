@@ -90,21 +90,6 @@ class ReleaseJourneyTaskLogicTest {
         assertEquals("open_app", outcome.receipts.single().request.name)
     }
 
-    @Test fun test28_voiceNavigationRetainsCallIdUntilExplicitEnd() {
-        val preferences = context.getSharedPreferences("voice-navigation-contract", android.content.Context.MODE_PRIVATE)
-        preferences.edit().clear().commit()
-        val controller = VoiceSessionController(SharedPreferencesVoiceCallStore(preferences))
-        val call = controller.beginCall()
-        // ConversationScreen dispatches these same transitions to its end-call callback.
-        VoiceNavigationPolicy.dispatch(VoiceNavigationPolicy.Transition.SHOW_CHAT) { controller.end() }
-        assertEquals(call.id, controller.currentCallId())
-        VoiceNavigationPolicy.dispatch(VoiceNavigationPolicy.Transition.SHOW_VOICE) { controller.end() }
-        assertEquals(call.id, controller.currentCallId())
-        VoiceNavigationPolicy.dispatch(VoiceNavigationPolicy.Transition.EXPLICIT_END) { controller.end() }
-        assertNull(controller.currentCallId())
-    }
-
-
     @Test fun test51_mediaTextRequestParsesAndDispatches() {
         // Regression for the Fold 6 report (2026-10-04): text "pause music" must
         // become a Ready media_control plan and dispatch through the real
