@@ -3867,6 +3867,7 @@ class ReleaseJourneyTest {
         }
     }
 
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     @Test fun test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel() {
         val preferences = context.getSharedPreferences("voice_input", Context.MODE_PRIVATE)
         val key = "smart_turn_endpoint_enabled"
