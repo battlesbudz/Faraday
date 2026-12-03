@@ -42,20 +42,16 @@ object ServerDetections {
         if (detections.size < 2) return detections
         return detections.filterIndexed { index, candidate ->
             val candidateArea = area(candidate.box)
-            if (candidateArea <= 0f) {
-                true
-            } else {
-                detections.indices.none { otherIndex ->
-                    if (otherIndex == index) {
-                        false
-                    } else {
-                        val other = detections[otherIndex]
-                        other.label == candidate.label &&
-                            other.confidence > candidate.confidence &&
-                            area(other.box) >= candidateArea &&
-                            intersection(candidate.box, other.box) / candidateArea >=
-                            threshold
-                    }
+            candidateArea <= 0f || detections.indices.none { otherIndex ->
+                if (otherIndex == index) {
+                    false
+                } else {
+                    val other = detections[otherIndex]
+                    other.label == candidate.label &&
+                        other.confidence > candidate.confidence &&
+                        area(other.box) >= candidateArea &&
+                        intersection(candidate.box, other.box) / candidateArea >=
+                        threshold
                 }
             }
         }
