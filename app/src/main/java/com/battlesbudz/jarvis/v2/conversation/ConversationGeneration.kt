@@ -649,6 +649,7 @@ internal class ConversationGeneration(
             val undecodableNoTranscriptDirectAudioCall = invocation.directVoiceAudio &&
                 invocation.asrTranscript.isNullOrBlank() &&
                 draft.generated.toolCalls.isNotEmpty() &&
+                AssistantText.forDisplay(draft.generated.text).isBlank() &&
                 draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it) == null }
             // Battery keeps its explicit no-ASR handback even when the model
             // also produced answer text.
@@ -760,15 +761,21 @@ internal class ConversationGeneration(
                                               fullPrompt: String) {
         draft.answer.turnOwnership?.checkCurrent()
         val invocation = draft.answer.invocation
-        val rejectedVoiceCallWithoutAnswer = invocation.voiceAudio != null &&
-            invocation.nativeSpeculation != null && invocation.asrTranscript?.isNotBlank() == true &&
+        val rejectedRecognizedVoiceCall = invocation.voiceAudio != null &&
+            invocation.asrTranscript?.isNotBlank() == true &&
             draft.actionName == null && draft.generated.toolCalls.isNotEmpty() &&
+            draft.generated.toolCalls.all { NativeActionDecoder.decodeStrict(it) != null } &&
+            draft.answer.routed.frontDoor?.toolsOffered == true
+        val rejectedVoiceCallWithoutAnswer = rejectedRecognizedVoiceCall &&
+            invocation.nativeSpeculation != null &&
             AssistantText.forDisplay(draft.generated.text).isBlank()
         val rejectedUnrecognizedVoiceCall = invocation.voiceAudio != null &&
             invocation.asrTranscript.isNullOrBlank() && draft.actionName == null &&
             draft.generated.toolCalls.isNotEmpty()
         if (draft.generated.toolCalls.isEmpty() ||
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
+            (invocation.voiceAudio != null && invocation.asrTranscript?.isNotBlank() == true &&
+                !rejectedRecognizedVoiceCall) ||
             rejectedUnrecognizedVoiceCall ||
             AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
         val answer = draft.answer
