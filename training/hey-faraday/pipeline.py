@@ -48,6 +48,12 @@ HARD_NEGATIVE_PHRASES = [
     "okay faraday",
     "hey farad",
     "hey sarah day",
+    # Attempt 3: the bare name and its common real-speech contexts must not
+    # fire the detector (attempt 2's false accepts were real-speech driven).
+    "faraday",
+    "michael faraday",
+    "faraday cage",
+    "a fair day",
 ]
 
 
@@ -609,6 +615,133 @@ def stage_train(args):
         raise SystemExit(f"trained model not found at {model}")
     log(f"trained model: {model} ({model.stat().st_size} bytes)")
 
+    # Phase 2 (attempt 3): harden against real-speech false accepts. Scan
+    # LibriSpeech train-clean-100 — a split never used for evaluation —
+    # with the phase-1 model, mine the segments it fires on, and fine-tune
+    # with those segments as high-penalty negatives. Any failure here is
+    # logged loudly and the phase-1 model is kept (the eval stage reports
+    # whichever model is on disk; ANALYSIS records which one shipped).
+    try:
+        mined_dir = _mine_false_accepts(model)
+        if mined_dir is not None:
+            _make_feature_set(mined_dir, WORK / "mined_negative_features",
+                              _notebook_augmenter())
+            features.append({
+                "features_dir": "mined_negative_features",
+                "sampling_weight": 5.0,
+                "penalty_weight": 2.0,
+                "truth": False,
+                "truncation_strategy": "truncate_start",
+                "type": "mmap",
+            })
+            config["features"] = features
+            # Upstream treats training_steps as the cumulative target when
+            # restoring a checkpoint: phase 1 ended at args.steps, so this
+            # asks for 8,000 additional steps with the mined set in the pool.
+            config["training_steps"] = [args.steps + 8000]
+            with open(config_path, "w") as fh:
+                yaml.dump(config, fh)
+            log("phase 2: fine-tuning with mined false-accept negatives")
+            run(
+                [
+                    sys.executable, "-m", "microwakeword.model_train_eval",
+                    "--training_config", config_path,
+                    "--train", "1",
+                    "--restore_checkpoint", "1",
+                    "--test_tf_nonstreaming", "0",
+                    "--test_tflite_nonstreaming", "0",
+                    "--test_tflite_nonstreaming_quantized", "0",
+                    "--test_tflite_streaming", "0",
+                    "--test_tflite_streaming_quantized", "1",
+                    "--use_weights", "best_weights",
+                    "mixednet",
+                    "--pointwise_filters", "64,64,64,64",
+                    "--repeat_in_block", "1, 1, 1, 1",
+                    "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]",
+                    "--residual_connection", "0,0,0,0",
+                    "--first_conv_filters", "32",
+                    "--first_conv_kernel_size", "5",
+                    "--stride", "3",
+                ],
+                cwd=WORK,
+            )
+            if not model.exists():
+                raise SystemExit(f"phase-2 model not found at {model}")
+            log(f"phase 2 model: {model} ({model.stat().st_size} bytes)")
+            (WORK / "phase2_completed.txt").write_text("yes")
+    except Exception as exc:
+        log(f"PHASE 2 FAILED ({exc!r}); keeping the phase-1 model")
+        (WORK / "phase2_completed.txt").write_text("no")
+
+
+def _mine_false_accepts(model_path, hours_cap=4.0, max_clips=300):
+    """Segments of LibriSpeech train-clean-100 the model fires on at 0.5."""
+    import io
+    import json as _json
+    import urllib.request
+
+    import numpy as np
+    import pyarrow.parquet as pq
+    import scipy.io.wavfile as wavfile
+    import soundfile as sf
+
+    with urllib.request.urlopen(
+        "https://huggingface.co/api/datasets/openslr/librispeech_asr/parquet",
+        timeout=120,
+    ) as response:
+        index = _json.loads(response.read())
+    shard_urls = None
+    for splits in index.values():
+        for split, urls in splits.items():
+            if "train.100" in split:
+                shard_urls = urls
+                break
+        if shard_urls:
+            break
+    if not shard_urls:
+        log("mining: no train.100 parquet shards listed; skipping phase 2")
+        return None
+    out_dir = WORK / "mined_negatives"
+    out_dir.mkdir(exist_ok=True)
+    total = 0.0
+    saved = 0
+    for index_i, shard_url in enumerate(shard_urls):
+        if total >= hours_cap * 3600 or saved >= max_clips:
+            break
+        shard = WORK / f"ls_shard_{index_i}.parquet"
+        _fetch(shard_url, shard)
+        table = pq.read_table(shard, columns=["audio"])
+        shard.unlink()
+        for audio in table.column("audio").to_pylist():
+            if total >= hours_cap * 3600 or saved >= max_clips:
+                break
+            raw = audio.get("bytes") if isinstance(audio, dict) else None
+            if not raw:
+                continue
+            try:
+                data, rate = sf.read(io.BytesIO(raw), dtype="float32", always_2d=False)
+            except Exception:
+                continue
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            if rate != 16000:
+                data = _resample(data, rate, 16000)
+            total += len(data) / 16000
+            clip = np.clip(data * 32767, -32768, 32767).astype(np.int16)
+            probs = StreamingRunner(model_path).probabilities(clip)
+            for hit in StreamingRunner.detections(probs, 0.5):
+                if saved >= max_clips:
+                    break
+                center = hit * 480 + 720
+                segment = clip[max(0, center - 19200): center + 12800]
+                if len(segment) < 16000:
+                    continue
+                wavfile.write(str(out_dir / f"mined_{saved:04d}.wav"), 16000, segment)
+                saved += 1
+    log(f"mining: scanned {total / 3600:.2f} h of train-clean-100, "
+        f"mined {saved} false-accept clips")
+    return out_dir if saved >= 20 else None
+
 
 # ---------------------------------------------------------------- evaluate
 THRESHOLDS = [0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.99]
@@ -730,6 +863,20 @@ def stage_evaluate(args):
         data = _resample(data, rate, 16000)
         voice_clips.append(np.clip(data * 32767, -32768, 32767).astype(np.int16))
     recall_voice, n_voice = _recall(model, voice_clips, "cross-voice")
+    # Per-voice breakdown: a flat aggregate can hide one voice never firing.
+    recall_voice_by_voice = {}
+    for voice in ("en_US-amy-medium", "en_US-ryan-high", "en_GB-alan-medium"):
+        clips = []
+        for wav in sorted(EVAL_VOICE_DIR.glob(f"{voice}_*.wav")):
+            import soundfile as sf
+
+            data, rate = sf.read(str(wav), dtype="float32", always_2d=False)
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            data = _resample(data, rate, 16000)
+            clips.append(np.clip(data * 32767, -32768, 32767).astype(np.int16))
+        if clips:
+            recall_voice_by_voice[voice], _ = _recall(model, clips, f"cross-voice-{voice}")
 
     # --- harness sanity: training-distribution positives must score high ---
     train_clips = [_load_wav_16k(p) for p in sorted(SAMPLES_DIR.glob("*.wav"))[:60]]
@@ -750,7 +897,8 @@ def stage_evaluate(args):
     log(f"control: hey_jarvis model on {n_control} PSG 'hey jarvis' clips")
 
     # --- long-form negatives -------------------------------------------------
-    neg_audio = _build_negative_stream()
+    streams = _build_negative_stream()
+    neg_audio = streams["combined"]
     runner = StreamingRunner(model)
     probs = runner.probabilities(neg_audio)
     hours = len(neg_audio) / 16000 / 3600
@@ -759,6 +907,23 @@ def stage_evaluate(args):
         hits = StreamingRunner.detections(probs, t)
         fa[str(t)] = {"detections": len(hits), "per_hour": len(hits) / hours}
     log(f"negatives: {hours:.2f} h, " + " ".join(f"{t}:{fa[str(t)]['per_hour']:.2f}/h" for t in THRESHOLDS))
+    # Per-source breakdown + where in the stream the combined detections sit.
+    fa_by_source = {}
+    for source, audio in streams.items():
+        if source == "combined" or len(audio) == 0:
+            continue
+        src_probs = StreamingRunner(model).probabilities(audio)
+        src_hours = len(audio) / 16000 / 3600
+        fa_by_source[source] = {
+            str(t): len(StreamingRunner.detections(src_probs, t)) / src_hours
+            for t in THRESHOLDS
+        }
+        log(f"negatives[{source}]: {src_hours:.2f} h, "
+            + " ".join(f"{t}:{fa_by_source[source][str(t)]:.2f}/h" for t in THRESHOLDS))
+    detection_examples = {
+        str(t): [round(h * 0.03, 1) for h in StreamingRunner.detections(probs, t)[:30]]
+        for t in (0.5, 0.9)
+    }
 
     # --- threshold choice ----------------------------------------------------
     chosen = None
@@ -783,6 +948,7 @@ def stage_evaluate(args):
         "recall_heldout_clean": recall_clean,
         "recall_heldout_augmented": recall_noisy,
         "recall_cross_voice": recall_voice,
+        "recall_cross_voice_by_voice": recall_voice_by_voice,
         "recall_sanity_train_split": sanity,
         "control_hey_jarvis_recall": control,
         "n_control": n_control,
@@ -790,10 +956,15 @@ def stage_evaluate(args):
         "n_cross_voice": n_voice,
         "negative_hours": hours,
         "false_accepts": fa,
+        "false_accepts_per_hour_by_source": fa_by_source,
+        "detection_examples_seconds": detection_examples,
         "chosen_threshold": chosen,
         "quality_gate": gate,
         "speech_negatives_included": (WORK / "speech_negatives_included.txt").read_text().strip()
         if (WORK / "speech_negatives_included.txt").exists()
+        else "unknown",
+        "phase2_completed": (WORK / "phase2_completed.txt").read_text().strip()
+        if (WORK / "phase2_completed.txt").exists()
         else "unknown",
         "spelling": (WORK / "spelling.txt").read_text().strip()
         if (WORK / "spelling.txt").exists()
@@ -826,13 +997,18 @@ def stage_evaluate(args):
 
 
 def _build_negative_stream():
-    """~3.5-4 h of speech/music/noise that contains no wake phrase."""
+    """~3.5-4 h of speech/music/noise that contains no wake phrase.
+
+    Returns a dict of int16 streams: the combined stream (the headline
+    false-accept measurement) plus each source separately.
+    """
     import numpy as np
 
-    parts = []
+    streams = {"librispeech": [], "fma": [], "audioset_eval": []}
+    sink = {"current": None}
 
     def add(audio, seconds):
-        parts.append(audio[: int(seconds * 16000)])
+        sink["current"].append(audio[: int(seconds * 16000)])
 
     # Conversational + read speech: LibriSpeech test-clean (held out from
     # all training data; the pre-generated 'speech' negatives come from a
@@ -841,6 +1017,7 @@ def _build_negative_stream():
     if libri.exists():
         import soundfile as sf
 
+        sink["current"] = streams["librispeech"]
         total = 0.0
         for flac in sorted(libri.rglob("*.flac")):
             if total >= 3 * 3600:
@@ -850,12 +1027,13 @@ def _build_negative_stream():
                 data = data.mean(axis=1)
             data = _resample(data, rate, 16000)
             add(np.clip(data * 32767, -32768, 32767).astype(np.int16), len(data) / 16000)
-            parts.append(np.zeros(4800, dtype=np.int16))  # 0.3 s gap
+            sink["current"].append(np.zeros(4800, dtype=np.int16))  # 0.3 s gap
             total += len(data) / 16000
         log(f"negative stream: LibriSpeech {total/3600:.2f} h")
 
     # Music: FMA tracks beyond the training conversion cap.
     fma_raw = WORK / "fma"
+    sink["current"] = streams["fma"]
     if fma_raw.exists():
         import soundfile as sf
 
@@ -877,6 +1055,7 @@ def _build_negative_stream():
 
     # Mixed real-world noise/speech: the held-out AudioSet eval pool.
     audioset_eval = WORK / "audioset_eval_16k"
+    sink["current"] = streams["audioset_eval"]
     if audioset_eval.exists():
         total = 0.0
         for wav in sorted(audioset_eval.glob("*.wav")):
@@ -887,11 +1066,15 @@ def _build_negative_stream():
             total += len(data) / 16000
         log(f"negative stream: AudioSet {total/3600:.2f} h")
 
-    if not parts:
+    out = {}
+    for name, chunks in streams.items():
+        out[name] = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
+    if len(out["librispeech"]) == 0 and len(out["audioset_eval"]) == 0:
         raise SystemExit("negative stream is empty - cannot measure false accepts")
-    stream = np.concatenate(parts)
-    log(f"negative stream total: {len(stream)/16000/3600:.2f} h")
-    return stream
+    out["combined"] = np.concatenate(
+        [out["librispeech"], out["fma"], out["audioset_eval"]])
+    log(f"negative stream total: {len(out['combined'])/16000/3600:.2f} h")
+    return out
 
 
 STAGES = {
