@@ -185,7 +185,7 @@ class ReleaseJourneyConversationUiTest {
             if (compose.onAllNodesWithText("Dismiss", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) text("Dismiss").performClick()
             click("memory_open"); tag("jarvis_wisp").assertExists(); compose.onAllNodesWithText("Memory", useUnmergedTree = true).onFirst().assertExists(); click("memory_nav_chat")
             tag("chat_composer").assertExists(); assertEquals("The parent Memory-to-Chat route must preserve an active call", callsBeforeRoute, ends.get())
-            tag("inline_approval_${combinedChoice.task.id}").assertExists(); text("Set media volume to 25%").assertExists(); text("Waiting for your approval").assertExists()
+            tag("inline_approval_${combinedChoice.task.id}").assertExists(); text("Set media volume to 25%").assertExists(); compose.onAllNodesWithText("Waiting for your approval", useUnmergedTree = true).onFirst().assertExists()
             click("task_deny_${combinedChoice.task.id}"); assertEquals(ToolTaskState.CANCELLED, combinedLedger.get(combinedChoice.task.id)?.state)
             tag("voice_call_overlay").assertExists(); assertEquals("Task approval UI must not end the active call", callsBeforeRoute, ends.get()); tag("voice_call_overlay").assertExists()
             click("memory_open"); click("memory_nav_voice"); tag("voice_call_overlay").assertExists(); tag("chat_composer").assertExists()
