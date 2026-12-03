@@ -16,6 +16,7 @@ class OmniHeardTextTest {
         assertEquals(firstBlock, OmniHeardText.heardTokenIds(sequence, 12))
         assertEquals(firstBlock + secondBlock, OmniHeardText.heardTokenIds(sequence, 13))
         assertEquals(firstBlock + secondBlock, OmniHeardText.heardTokenIds(sequence, 24))
+        assertEquals(firstBlock + secondBlock, OmniHeardText.heardTokenIds(sequence, 10_000))
     }
 
     @Test fun textWithoutSpeechFramesIsNotHeard() {

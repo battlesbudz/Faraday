@@ -1030,14 +1030,14 @@ internal class OmniAudioTrackOutput(
     override val rebufferTotalMsThisTurn: Long get() = rebufferTotalMs
     override val writtenShortsThisTurn: Long
         get() = synchronized(lock) { writtenFrames - turnStartWrittenFrames }
-    // The playback head shares the written-frames domain documented on pendingPcm;
-    // stopAndFlush snapshots it because flush resets the head.
+    // The playback head counts 24 kHz samples in the written-frames domain documented on pendingPcm;
+    // this value returns whole speech frames. stopAndFlush snapshots it because flush resets the head.
     override val playedFramesThisTurn: Long
         get() {
             playedFramesSnapshot?.let { return it }
             val audioTrack = synchronized(lock) { track } ?: return 0L
             val head = runCatching { audioTrack.playbackHeadPosition.toLong() }.getOrDefault(firstHeadBaseline)
-            return (head - firstHeadBaseline).coerceAtLeast(0)
+            return ((head - firstHeadBaseline).coerceAtLeast(0)) / SAMPLES_PER_SPEECH_FRAME
         }
     override val supplyGapsThisTurn: Int
         get() {
@@ -1218,7 +1218,7 @@ internal class OmniAudioTrackOutput(
             firstHeadJob?.cancel()
             track?.let { audioTrack ->
                 val head = runCatching { audioTrack.playbackHeadPosition.toLong() }.getOrDefault(firstHeadBaseline)
-                playedFramesSnapshot = (head - firstHeadBaseline).coerceAtLeast(0)
+                playedFramesSnapshot = ((head - firstHeadBaseline).coerceAtLeast(0)) / SAMPLES_PER_SPEECH_FRAME
             }
             // flush() resets the playback head to zero: flushed audio never
             // renders, so drop it and restart frame accounting.
@@ -1284,6 +1284,8 @@ internal class OmniAudioTrackOutput(
 
     companion object {
         const val SAMPLE_RATE_HZ = 24_000
+        /** One 80 ms speech frame at the track's 24 kHz rate; the head counts samples, OmniHeardText counts speech frames. */
+        const val SAMPLES_PER_SPEECH_FRAME = 1_920
         /** One codec chunk: 0.96 s of 24 kHz audio. */
         const val FIRST_CHUNK_FRAMES = 23_040
         const val FIRST_SOUND_TIMEOUT_MS = 2_000L
