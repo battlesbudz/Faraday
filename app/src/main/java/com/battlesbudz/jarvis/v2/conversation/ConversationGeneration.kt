@@ -26,6 +26,7 @@ import com.battlesbudz.jarvis.v2.vision.VisionContextFormatter
 import com.battlesbudz.jarvis.v2.vision.VisionServerSettings
 import com.battlesbudz.jarvis.v2.voice.CallVisualContext
 import com.battlesbudz.jarvis.v2.voice.FinalVoiceToolGuard
+import com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy
 import com.battlesbudz.jarvis.v2.voice.VoiceRepetitionGuard
 import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import com.battlesbudz.jarvis.v2.work.TurnOwnership
@@ -614,6 +615,8 @@ internal class ConversationGeneration(
         if (request.name != "run_in_sandbox") return null
         val recognized = if (invocation.voiceAudio != null) invocation.asrTranscript.orEmpty() else invocation.prompt
         if (recognized.isBlank()) return null
+        if (invocation.directVoiceAudio &&
+            !FinalVoiceToolGuard.allows(recognized, request.name, request.arguments)) return null
         return ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
             ActionRequest("run_in_sandbox", mapOf("command" to "")), recognized)))
     }
@@ -641,13 +644,20 @@ internal class ConversationGeneration(
             frontDoorPlanFromCalls(draft) else null
         val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
         if (plan == null) {
-            // A direct-audio model call without recognized text fails closed
-            // as an explicit unverified-action handback. With final ASR, a
-            // call that mismatches intent simply remains a no-plan draft;
-            // it must not acquire an action result or a retry-generated plan.
+            // Preserve the branch distinction between the canonical direct
+            // audio request and a caller that merely supplies audio to this
+            // generation entry point. The canonical blank no-ASR draft (and
+            // any blank rejected call with recognized speech) hands back for
+            // verification. Other no-ASR invalid-call drafts can reach the
+            // tools-off retry below; a battery call always retains its
+            // explicit handback.
+            val emptyInvalidAudioDraft = invocation.directVoiceAudio &&
+                draft.generated.toolCalls.isNotEmpty() &&
+                AssistantText.forDisplay(draft.generated.text).isBlank() &&
+                (!invocation.asrTranscript.isNullOrBlank() || invocation.prompt == GemmaAudioInputPolicy.REQUEST)
             val unverifiedBatteryCall = invocation.directVoiceAudio && invocation.asrTranscript.isNullOrBlank() &&
                 draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it)?.name == "read_battery" }
-            if (unverifiedBatteryCall) {
+            if (emptyInvalidAudioDraft || unverifiedBatteryCall) {
                 draft.actionResultMessage = "I couldn't verify the requested phone actions."
             }
             return ExecutedActions(emptyList(), emptyList())
@@ -757,9 +767,12 @@ internal class ConversationGeneration(
             invocation.nativeSpeculation != null && invocation.asrTranscript?.isNotBlank() == true &&
             draft.actionName == null && draft.generated.toolCalls.isNotEmpty() &&
             AssistantText.forDisplay(draft.generated.text).isBlank()
+        val retryableNoTranscriptDirectAudioCall = invocation.directVoiceAudio &&
+            invocation.asrTranscript.isNullOrBlank() && draft.actionResultMessage == null &&
+            draft.generated.toolCalls.isNotEmpty()
         if (draft.generated.toolCalls.isEmpty() ||
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
-            AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
+            (AssistantText.forDisplay(draft.generated.text).isNotBlank() && !retryableNoTranscriptDirectAudioCall)) return
         val answer = draft.answer
         modelSession.reset()
         answer.engine.setToolsEnabled(false)

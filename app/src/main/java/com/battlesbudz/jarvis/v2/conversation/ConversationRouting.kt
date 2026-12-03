@@ -86,7 +86,7 @@ internal class ConversationRouting(
         // All routing, recall, and summaries must observe the persistent post-memory
         // boundary. Visible transcript stays intact; only prompt context is filtered.
         val safeHistory = historyAfterCutoff()
-        val turnPlan = if (request.directVoiceAudio || request.comparisonActive || request.imageAttached || request.audioAttached) TurnPlan(TurnKind.NORMAL_CHAT)
+        val turnPlan = if (request.comparisonActive || request.imageAttached || request.audioAttached) TurnPlan(TurnKind.NORMAL_CHAT)
             else turnOrchestrator.plan(planningText, safeHistory.map { it.role to it.text })
         // Parse the completed request before any direct shortcut, lookup, or model side effect.
         val requestedActionPlan = request.frozenActionPlan ?: turnPlan.actionPlan
@@ -136,7 +136,7 @@ internal class ConversationRouting(
         if (preparedTextInput == null) request.incrementalVoice?.close()
         // The whole literal request is validated before any effect. Text and final voice
         // use the same native path, including models which do not emit function calls.
-        if (guardedFrozenVoicePlan != null) {
+        if (guardedFrozenVoicePlan != null && !request.directVoiceAudio) {
             val plan = guardedFrozenVoicePlan
             if ((request.voiceAttached || request.frozenVoiceFinal) && !plan.steps.all { step ->
                     FinalVoiceToolGuard.allows(
