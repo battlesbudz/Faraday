@@ -1,7 +1,6 @@
 package com.battlesbudz.jarvis.v2.ai
 
 import android.content.Context
-import android.os.Build
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -24,20 +23,24 @@ internal object OmniRuntime {
     private const val BUNDLE_SHA = "959617973a7ddcb3d887fa0d9891d79556a266490d5c432b02a18ffcac3124ed"
 
     /**
-     * Bounds the native runner creation the caller's thread waits on. The
-     * voice-call owner runs this inside its stack mutex: an unbounded wait
-     * there would trap the mutex and every later shutdown (stop/closeRuntime
-     * serialize behind it) behind one wedged native create, forever. A
-     * timeout fails the open — the caller surfaces it and can retry — while
-     * the abandoned worker is shut down by the catch below.
+     * The call owner runs this wait inside its stack mutex; an unbounded wait
+     * would trap the mutex and every later shutdown behind one wedged native
+     * create forever. A timeout fails the stack open and is surfaced to the
+     * caller. The finite whole-sequence bound is derived from each per-variant
+     * bound: six attempts at 120 s plus 60 s for environment creation and the
+     * non-decoder tail of the submit block (13 minutes total).
      */
-    private const val CREATE_TIMEOUT_MS = 120_000L
+    private const val SEQUENCE_SLACK_MS = 60_000L
 
     private const val CPU_THREADS = 4
 
     /** Directory holding the XNNPACK weight-cache files, one per Omni graph. */
     fun weightCacheDir(context: Context): File =
         File(context.filesDir, "xnnpack_cache").apply { check(isDirectory || mkdirs()) }
+
+    /** Directory holding the GPU program cache files (CompiledModel GPU serialization), one model per cache key. */
+    fun gpuCacheDir(context: Context): File =
+        File(context.filesDir, "litert_gpu_cache").apply { check(isDirectory || mkdirs()) }
 
     /**
      * CPU options for one Omni graph, mirroring Google's photo_voice_chat
@@ -63,26 +66,6 @@ internal object OmniRuntime {
             )
         }
 
-    /**
-     * GPU attempt for the LM decoder only; the embedder and every other Omni
-     * graph stay on the existing CPU options. Any failure falls back to the
-     * exact CPU options used before this round (see [OmniLmPathSelection]).
-     */
-    fun gpuLmOptions(): CompiledModel.Options =
-        CompiledModel.Options(Accelerator.GPU).apply {
-            gpuOptions = CompiledModel.GpuOptions(
-                precision = CompiledModel.GpuOptions.Precision.FP16,
-                allowSrcQuantizedFcConvOps = true,
-            )
-        }
-
-    /** Same Qualcomm eligibility predicate as the call owner's depth graph. */
-    fun lmGpuEligible(): Boolean {
-        val hardware = Build.HARDWARE ?: ""
-        val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL ?: "" else ""
-        return hardware.contains("qcom", ignoreCase = true) || soc.contains("SM8")
-    }
-
     private const val CACHE_EPOCH_FILE = "cache_epoch"
     private const val STACK_LOAD_FLAG_FILE = "stack_load_in_progress"
 
@@ -102,15 +85,19 @@ internal object OmniRuntime {
      * written by a load that never finished is not trusted: if the
      * previous load's in-progress flag is still set (it is cleared only by
      * [noteStackLoadReady], when a full stack build completes), every
-     * cache file is deleted and the trust epoch advances, so each graph
-     * repacks into a fresh cache file from the verified model file. A
-     * load that completes keeps its caches; the next load reuses them.
+     * XNNPACK cache file is deleted and the trust epoch advances, so each
+     * graph repacks into a fresh cache file from the verified model file. A
+     * GPU program cache written by a load that died mid-compile is equally
+     * untrusted, so it is deleted too: the round-2 bisect must not be poisoned
+     * by a torn cache from build 2092 or any other died load. A load that
+     * completes keeps its caches; the next load reuses them.
      */
-    fun noteStackLoadStarted(cacheDir: File) {
+    fun noteStackLoadStarted(cacheDir: File, gpuCacheDir: File) {
         val flag = File(cacheDir, STACK_LOAD_FLAG_FILE)
         if (flag.isFile) {
             cacheDir.listFiles { f -> f.name.endsWith(".xnnpack_cache") }
                 ?.forEach { runCatching { it.delete() } }
+            gpuCacheDir.listFiles()?.filter { it.isFile }?.forEach { runCatching { it.delete() } }
             writeDurable(File(cacheDir, CACHE_EPOCH_FILE), (cacheEpoch(cacheDir) + 1).toString())
         }
         writeDurable(flag, "1")
@@ -329,40 +316,38 @@ internal object OmniRuntime {
             cacheLength = signatures.getInt("cache_length"),
         )
         val weightCacheDir = weightCacheDir(context)
+        val gpuProgramCacheDir = gpuCacheDir(context)
+        val decoderVariants = OmniGpuDecoderVariants.list(
+            serializationDir = gpuProgramCacheDir,
+            modelCacheKey = "lfm3_decoder_${decoder.length()}",
+        )
         // Before any graph create consumes a weight cache: if the previous
         // load died mid-build, its caches are wiped and the epoch advances
         // (see noteStackLoadStarted). The flag this sets is cleared by the
         // call owner only when the full stack reaches ready.
-        noteStackLoadStarted(weightCacheDir)
+        noteStackLoadStarted(weightCacheDir, gpuProgramCacheDir)
         val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "Jarvis-Omni").apply { isDaemon = true } }
         return try {
             worker.submit<OmniBundleComponents> {
                 val env = createEnvironment()
                 onStage("stage1=environmentReady")
-                val (runner, lmAcceleratorLabel) = OmniLmPathSelection.create(
-                    gpuEligible = lmGpuEligible(),
-                    createGpu = {
-                        OmniLmRunner(
-                            decoder, embedder,
-                            gpuLmOptions(),
-                            cpuOptions(embedder, "embedder", weightCacheDir),
-                            env, knownPrefill, knownState, statePlan, onStage,
-                        )
-                    },
-                    createCpu = {
-                        OmniLmRunner(
-                            decoder, embedder,
-                            cpuOptions(decoder, "decoder", weightCacheDir),
-                            cpuOptions(embedder, "embedder", weightCacheDir),
-                            env, knownPrefill, knownState, statePlan, onStage,
-                        )
-                    },
-                    onFallback = { failure ->
-                        onStage("stage1=decoderGpuFallback reason=${failure.javaClass.simpleName}:${failure.message ?: "unknown"}")
-                    },
-                )
-                OmniBundleComponents(tokenizer, runner, env, worker, lmAcceleratorLabel)
-            }.get(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                val (runner, selectedVariant) = OmniGpuDecoderCreation.createFirst(
+                    variants = decoderVariants,
+                    attemptTimeoutMs = OmniGpuDecoderCreation.ATTEMPT_TIMEOUT_MS,
+                    onStage = onStage,
+                ) { variant ->
+                    OmniLmRunner(
+                        decoder, embedder,
+                        OmniGpuDecoderVariants.optionsFor(variant),
+                        cpuOptions(embedder, "embedder", weightCacheDir),
+                        env, knownPrefill, knownState, statePlan, onStage,
+                    )
+                }
+                OmniBundleComponents(tokenizer, runner, env, worker, "GPU-${selectedVariant.id}")
+            }.get(
+                decoderVariants.size * OmniGpuDecoderCreation.ATTEMPT_TIMEOUT_MS + SEQUENCE_SLACK_MS,
+                TimeUnit.MILLISECONDS,
+            )
         } catch (failure: Throwable) {
             worker.shutdownNow()
             throw failure
@@ -403,34 +388,6 @@ internal class OmniBundleComponents(
 
     private companion object {
         const val CLOSE_TIMEOUT_MS = 30_000L
-    }
-}
-
-/** Which accelerator path built the LM runner, and the fallback between them. */
-internal object OmniLmPathSelection {
-    const val GPU_LABEL = "GPU-fp16"
-    const val CPU_LABEL = "CPU"
-
-    /**
-     * Builds the LM runner on the GPU path when [gpuEligible]; any failure
-     * from the GPU attempt is reported to [onFallback] and the CPU build
-     * runs instead, so a device whose GPU delegate rejects the decoder
-     * graph behaves exactly as it did before the GPU attempt existed. A
-     * failure of the CPU build itself propagates.
-     */
-    fun <T> create(
-        gpuEligible: Boolean,
-        createGpu: () -> T,
-        createCpu: () -> T,
-        onFallback: (Throwable) -> Unit,
-    ): Pair<T, String> {
-        if (!gpuEligible) return createCpu() to CPU_LABEL
-        return try {
-            createGpu() to GPU_LABEL
-        } catch (failure: Throwable) {
-            onFallback(failure)
-            createCpu() to CPU_LABEL
-        }
     }
 }
 

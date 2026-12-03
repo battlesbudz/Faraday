@@ -1,5 +1,30 @@
 # Feature and acceptance map
 
+## LFM3-Omni GPU LM round 2 — creation bisect, no CPU fallback — implementation status
+
+Build 2092 hung inside GPU decoder creation. At the owner's direction, the CPU
+fallback has been REMOVED: no silent substitute can make a failed GPU decoder
+look successful. The LM decoder is created only through six GPU variants, in
+order: `fp16-qfc-cache`, `fp16-qfc-opencl`, `fp16-qfc-opengl`, `fp16acc-qfc`,
+`fp16-noqfc`, and `default-qfc`. Each attempt is bounded at 120 seconds and
+records timestamped prep-log breadcrumbs for started, created, failed, timed
+out, and late-return-closed outcomes. The first successful variant is selected
+and named in runtimePath diagnostics. If all variants fail or time out, stack
+construction fails with a plain error and no call starts.
+
+A persistent GPU program cache is enabled and is distrusted after a died load
+under the same in-progress flag used for the XNNPACK caches. A timed-out
+attempt's thread is abandoned and quarantined: it may remain wedged inside
+native creation for the process lifetime, while a later variant may create
+another decoder with the abandoned attempt still holding GPU resources. Any
+late result is closed on its own thread and never selected. This block
+supersedes the round-1 block's fallback description.
+
+Device validation pending — which variant (if any) creates on the Fold 6, the
+GPU RTF on a 250+ frame generation if one does, the heard-only transcript, and
+the metrics footer are NOT yet validated; CI/emulator coverage does not measure
+GPU performance.
+
 ## LFM3-Omni GPU LM + transcript/metrics fix round — implementation status
 
 On Qualcomm devices, the LM decoder is attempted on GPU with FP16 and

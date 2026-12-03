@@ -42,7 +42,7 @@ internal class OmniLmRunner(
     private val embedder = try {
         createOmniGraph(embedderFile, embedderOptions, environment, "embedder", onStage)
     } catch (failure: Throwable) {
-        // A partially constructed GPU runner must release its decoder before the CPU retry.
+        // Failure-atomic construction releases the decoder before the next GPU variant or honest failure.
         runCatching { decoder.close() }
         throw failure
     }
@@ -70,7 +70,7 @@ internal class OmniLmRunner(
             onStage("stage1=stateBuffersCreated")
             created
         } catch (failure: Throwable) {
-            // Construction can fail after both native graphs exist; the runtime retries on CPU.
+            // Failure-atomic construction releases both graphs before the next GPU variant or honest failure.
             runCatching { decoder.close() }
             runCatching { embedder.close() }
             throw failure
@@ -99,7 +99,7 @@ internal class OmniLmRunner(
         private set
     private var logitsValid = false
 
-    /** A later native buffer failure must release both graphs before a CPU retry. */
+    /** A later native buffer failure must release both graphs before the next GPU variant or honest failure. */
     private fun <T> constructionStep(create: () -> T): T = try {
         create()
     } catch (failure: Throwable) {
