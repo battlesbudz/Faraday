@@ -60,6 +60,35 @@ def run(cmd, cwd=None):
     subprocess.run([str(c) for c in cmd], cwd=cwd, check=True)
 
 
+def _fetch(url, dest):
+    """Stream a URL to disk with a per-read socket timeout and progress logs.
+
+    Plain urlretrieve has no timeout: a trickling or stalled connection can
+    hold a pipeline stage for an hour with no output (backgrounds runs 5-6).
+    """
+    import time
+    import urllib.request
+
+    dest = Path(dest)
+    started = time.time()
+    written = 0
+    next_report = 50 * 1024 * 1024
+    with urllib.request.urlopen(url, timeout=60) as response, open(dest, "wb") as out:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            written += len(chunk)
+            if written >= next_report:
+                log(f"fetch {dest.name}: {written // (1024 * 1024)} MiB "
+                    f"in {time.time() - started:.0f}s")
+                next_report += 50 * 1024 * 1024
+    log(f"fetch {dest.name}: done, {written // (1024 * 1024)} MiB "
+        f"in {time.time() - started:.0f}s")
+    return dest
+
+
 def generate_samples(phrase, count, batch, output_dir):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -221,16 +250,19 @@ def stage_backgrounds(args):
     # AudioSet balanced train, from the parquet-converted HF repo (the
     # notebook-era bal_train09.tar no longer exists upstream). The datasets
     # streaming reader over this repo is pathologically slow (run 5 sat in
-    # this stage over an hour), so read the auto-parquet shards directly:
-    # download one shard, decode its clips, delete it, repeat. One pass
-    # fills the training background pool (first 3000 clips) and a disjoint
-    # held-out pool for the false-accept stream (next 1500).
+    # this stage over an hour) and single sequential shard downloads were
+    # no better (run 6), so fetch the auto-parquet shards with three
+    # parallel workers and decode each shard's clips as it lands. One pass
+    # fills the training background pool (first 3000 clips claimed) and a
+    # disjoint held-out pool for the false-accept stream (next 1500).
     audioset_dir = WORK / "audioset_16k"
     audioset_eval_dir = WORK / "audioset_eval_16k"
     if not audioset_dir.exists():
         import io
         import json as _json
+        import threading
         import urllib.request
+        from concurrent.futures import ThreadPoolExecutor
 
         import pyarrow.parquet as pq
         import soundfile as sf
@@ -242,17 +274,29 @@ def stage_backgrounds(args):
             timeout=120,
         ) as response:
             shard_urls = _json.loads(response.read())["balanced"]["train"]
-        n_train = n_eval = 0
-        for shard_url in shard_urls:
-            if n_train >= 3000 and n_eval >= 1500:
-                break
-            shard = WORK / "audioset_shard.parquet"
-            urllib.request.urlretrieve(shard_url, shard)
+        counters = {"train": 0, "eval": 0}
+        lock = threading.Lock()
+
+        def claim_slot():
+            with lock:
+                if counters["train"] < 3000:
+                    counters["train"] += 1
+                    return audioset_dir, counters["train"] - 1
+                if counters["eval"] < 1500:
+                    counters["eval"] += 1
+                    return audioset_eval_dir, counters["eval"] - 1
+                return None, None
+
+        def process_shard(index_url):
+            index, shard_url = index_url
+            if counters["train"] >= 3000 and counters["eval"] >= 1500:
+                return
+            shard = WORK / f"audioset_shard_{index}.parquet"
+            _fetch(shard_url, shard)
             table = pq.read_table(shard, columns=["audio"])
             shard.unlink()
+            saved = 0
             for audio in table.column("audio").to_pylist():
-                if n_train >= 3000 and n_eval >= 1500:
-                    break
                 raw = audio.get("bytes") if isinstance(audio, dict) else None
                 if not raw:
                     continue
@@ -264,15 +308,18 @@ def stage_backgrounds(args):
                     data = data.mean(axis=1)
                 data = _resample(data, rate, 16000)
                 data = data[: 30 * 16000]
-                if n_train < 3000:
-                    write_wav(audioset_dir / f"as_{n_train:05d}.wav", 16000, data)
-                    n_train += 1
-                else:
-                    write_wav(audioset_eval_dir / f"as_{n_eval:05d}.wav", 16000, data)
-                    n_eval += 1
-                if (n_train + n_eval) % 250 == 0:
-                    log(f"AudioSet progress: {n_train} train pool, {n_eval} eval pool")
-        log(f"AudioSet 16k clips saved: {n_train} train pool, {n_eval} eval pool")
+                dest_dir, slot = claim_slot()
+                if dest_dir is None:
+                    break
+                write_wav(dest_dir / f"as_{slot:05d}.wav", 16000, data)
+                saved += 1
+            log(f"AudioSet shard {index}: {saved} clips "
+                f"(pools: {counters['train']} train, {counters['eval']} eval)")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(process_shard, enumerate(shard_urls)))
+        log(f"AudioSet 16k clips saved: {counters['train']} train pool, "
+            f"{counters['eval']} eval pool")
 
     # Free Music Archive xsmall, capped conversion, 15 s per track.
     fma_dir = WORK / "fma_16k"
@@ -285,7 +332,7 @@ def stage_backgrounds(args):
         raw.mkdir(exist_ok=True)
         zip_path = raw / "fma_xs.zip"
         if not zip_path.exists():
-            urllib.request.urlretrieve(
+            _fetch(
                 "https://huggingface.co/datasets/mchl914/fma_xsmall/resolve/main/fma_xs.zip",
                 zip_path,
             )
@@ -317,9 +364,7 @@ def stage_backgrounds(args):
         libri_dir.mkdir(parents=True, exist_ok=True)
         tar_path = libri_dir / "test-clean.tar.gz"
         if not tar_path.exists():
-            urllib.request.urlretrieve(
-                "https://www.openslr.org/resources/12/test-clean.tar.gz", tar_path
-            )
+            _fetch("https://www.openslr.org/resources/12/test-clean.tar.gz", tar_path)
         with tarfile.open(tar_path) as tar:
             tar.extractall(libri_dir)
         log("LibriSpeech test-clean extracted for the negative eval stream")
@@ -439,13 +484,12 @@ def stage_features(args):
 
 
 def _fetch_zip(url, dest_dir, fname):
-    import urllib.request
     import zipfile
 
     zip_path = dest_dir / fname
     if not zip_path.exists():
         log(f"downloading {fname}")
-        urllib.request.urlretrieve(url, zip_path)
+        _fetch(url, zip_path)
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(dest_dir)
     zip_path.unlink()
