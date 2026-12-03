@@ -37,6 +37,10 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       HF_HUB_DISABLE_TELEMETRY: '1'
       TF_CPP_MIN_LOG_LEVEL: '2'
+      # The piper-sample-generator v2.0.0 loader predates PyTorch's
+      # weights-only default; the checkpoint is the official rhasspy
+      # release artifact downloaded in this job.
+      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: '1'
     steps:
       - uses: actions/checkout@v4
 
