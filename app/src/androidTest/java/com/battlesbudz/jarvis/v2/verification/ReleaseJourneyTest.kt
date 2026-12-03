@@ -1383,6 +1383,7 @@ class ReleaseJourneyTest {
             activity.onActivity { host -> host.setContent {
                 MaterialTheme {
                     Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                    val voiceStatus by VoiceSessionUi.status.collectAsState()
                     ConversationScreen(
                         history = history,
                         busy = busy,
@@ -1406,7 +1407,7 @@ class ReleaseJourneyTest {
                         voiceContent = { visible, _, _, _ ->
                             if (visible) VoiceCallOverlay.Bubble(
                                 phase = "Listening",
-                                status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
+                                status = voiceStatus.ifBlank { "Voice Call is listening" },
                                 level = 0.2f,
                                 active = true,
                                 microphonePaused = false,

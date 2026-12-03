@@ -97,14 +97,17 @@ class ReleaseJourneyConversationUiTest {
             VoiceSessionUi.armed.value = false; VoiceSessionUi.status.value = ""; VoiceSessionUi.phase.value = VoicePhase.IDLE; VoiceSessionUi.liveTranscript.value = ""
             compose.setContent {
                 val callArmed by VoiceSessionUi.armed.collectAsState()
+                val callStatus by VoiceSessionUi.status.collectAsState()
+                val callLevel by VoiceSessionUi.level.collectAsState()
+                val callPaused by VoiceSessionUi.paused.collectAsState()
                 MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                     ConversationScreen(history, busy, MutableStateFlow(VoiceSessionState.ACTIVELY_LISTENING), onSend = { _, _ -> null },
                         selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false), onSelectConversation = { null },
                         onEndVoice = { done -> ends.incrementAndGet(); done("") }, onOpenVoiceCalls = {}, resumedVoice = false,
                         voiceContent = { visible, _, _, _ -> if (visible) VoiceCallOverlay.Bubble(
-                            phase = "Listening", status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
-                            level = VoiceSessionUi.level.value, active = callArmed,
-                            microphonePaused = VoiceSessionUi.paused.value, canStart = !callArmed,
+                            phase = "Listening", status = callStatus.ifBlank { "Voice Call is listening" },
+                            level = callLevel, active = callArmed,
+                            microphonePaused = callPaused, canStart = !callArmed,
                             stopReplyAvailable = false, onStart = {}, onStopReply = {},
                             onToggleMicrophone = {}, onEndCall = { ends.incrementAndGet() },
                             videoEnabled = false, onToggleVideo = {},
