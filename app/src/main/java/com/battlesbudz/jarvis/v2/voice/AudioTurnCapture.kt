@@ -197,6 +197,7 @@ class AudioTurnCapture(
         var lastSpeechAt = startedAt
         var lastLevelLogAt = startedAt
         var pendingEndpoint = false
+        var resumedProposalSegmentCount: Int? = null
         var finalNativeEndpointGuard: AdaptiveTurnEnd.Decision? = null
         var quietEvidenceUsed = false
         var unconfirmedOnsetAt: Long? = null
@@ -256,7 +257,9 @@ class AudioTurnCapture(
                         // (build 1697, call ee63fa69). A genuine onset still invalidates
                         // once the detector confirms it (96 ms confirmation window).
                         if (pendingEndpoint && decision.isSpeech) {
-                            (transcriber as? SegmentedTranscriber)?.resumeAfterEndpoint()
+                            val segmented = transcriber as? SegmentedTranscriber
+                            segmented?.resumeAfterEndpoint()
+                            resumedProposalSegmentCount = segmented?.segments
                             pendingEndpoint = false
                             asrRecoveryAttempts = 0
                             finalNativeEndpointGuard = null
@@ -406,7 +409,9 @@ class AudioTurnCapture(
                     val rawCoverage = frame.rawDecision.rawCoverage
                     val exactCollectorCoverage = rawCoverage != null && rawCoverage.receivedPcmBytes == audioBytes &&
                         rawCoverage.classifiedThroughSample * 2 == audioBytes
-                    val unsegmented = (transcriber as? SegmentedTranscriber)?.segments?.let { it == 0 } != false
+                    val segmentCount = (transcriber as? SegmentedTranscriber)?.segments
+                    val unsegmented = segmentCount == null || segmentCount == 0 ||
+                        segmentCount == resumedProposalSegmentCount
                     val nativeEligibility = NativePauseEndpointPolicy.eligibility(hasSpeech,
                         nativeSpeechEvidence.snapshot().strongMs, quietEvidenceUsed, audioAt - lastSpeechAt,
                         frame.rawDecision.rawCoverage, awaitingConfirmation, speechQueue.bufferedAudioMs, audioIsComplete)
@@ -428,19 +433,10 @@ class AudioTurnCapture(
                     // Caption retirement and native speculation keep their separate guards.
                     val smartRouteAllowed = (!captionOnly || unsegmented) && audioIsComplete &&
                         canUseSmartTurn(firstSpeechCaptureAtMs)
-                    // On the Whisper/ASR route the verdict is the endpoint authority and
-                    // only input sanity gates it. The native-audio route keeps the full
-                    // native eligibility conjunction for its Smart Turn decisions.
-                    // DEADLINE captures use input sanity on every route: the native
-                    // conjunction above survives only as the native-pause speculation
-                    // gate (nativeEligibility) and the legacy arbitration below.
-                    val smartEligibility = if (turnStopPolicy == TurnStopPolicy.DEADLINE)
-                        NativePauseEndpointPolicy.smartTurnSanity(hasSpeech,
-                            smartDecision.modelThroughSample, lastSpeechSample)
-                    else if (captionOnly) NativePauseEndpointPolicy.eligibility(hasSpeech,
-                        nativeSpeechEvidence.snapshot().strongMs, quietEvidenceUsed, audioAt - lastSpeechAt,
-                        rawCoverage, awaitingConfirmation, speechQueue.bufferedAudioMs, audioIsComplete)
-                    else NativePauseEndpointPolicy.smartTurnSanity(hasSpeech,
+                    // A Smart Turn verdict needs only a real speech span covered by
+                    // its snapshot. Caption text cannot veto COMPLETE; native routes
+                    // separately require exact raw coverage of any retained suffix.
+                    val smartEligibility = NativePauseEndpointPolicy.smartTurnSanity(hasSpeech,
                         smartDecision.modelThroughSample, lastSpeechSample)
                     val legacyArbitratedEndpoint = SmartTurnEndpointPolicy.decision(acousticEndpoint, smartDecision,
                         smartEligibility, smartRouteAllowed, rawCoverage, audioBytes, audioAt - lastSpeechAt,
@@ -554,7 +550,7 @@ class AudioTurnCapture(
                             retainedPreRollSampleCount = null
                             followupEvidence.reset(); followupAdmittedWithoutLiveWords = false; initialEvidenceAvailable = false; recoveryAudio.clear(); asrRecoveryAttempts = 0
                             lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
-                            pendingEndpoint = false; finalNativeEndpointGuard = null
+                            pendingEndpoint = false; resumedProposalSegmentCount = null; finalNativeEndpointGuard = null
                             pendingAudio.clear(); recognitionIssue = null
                             firstSpeechCaptureAtMs = null; firstSpeechAt = null; firstPartialAfterSpeechMs = null; lastPartial = ""
                             quietEvidence.reset(); quietEvidenceUsed = false; turnEnd.reset()
@@ -591,6 +587,27 @@ class AudioTurnCapture(
                                 captionOnly && !unsegmented -> "worker_busy_or_unsupported"
                                 captionOnly -> "clean_native_idle_finalized"
                                 else -> "worker_busy_or_unsupported"
+                            }
+                            // A deferred proposal has already sealed this segment. At a
+                            // guarded endpoint its post-proposal frames were held outside
+                            // ASR, so commit the proposal and feed that tail into a fresh
+                            // segment before producing the final record. Confirmed resumed
+                            // speech clears pendingEndpoint and moves the buffer into
+                            // resumedAudio earlier in this frame; that transition is
+                            // mutually exclusive with this rescue.
+                            val rescuePendingTail = pendingEndpoint && reason != "trailing_silence"
+                            if (rescuePendingTail) {
+                                val segmented = transcriber as? SegmentedTranscriber
+                                if (segmented != null) {
+                                    segmented.resumeAfterEndpoint()
+                                    val tail = pendingAudio.snapshot()
+                                    transcriber?.observeSpeech(true)
+                                    if (tail.isNotEmpty()) transcriber?.accept(tail, allowPartial = false)
+                                }
+                                pendingAudio.clear()
+                                pendingEndpoint = false
+                                resumedProposalSegmentCount = null
+                                finalNativeEndpointGuard = null
                             }
                             // Provisional display words never become final request/echo/control
                             // evidence. Native PCM is already the request on this eligible path.
@@ -754,6 +771,7 @@ class AudioTurnCapture(
                                 firstPartialAfterSpeechMs = null
                                 lastPartial = ""
                                 pendingEndpoint = false
+                                resumedProposalSegmentCount = null
                                 finalNativeEndpointGuard = null
                                 lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
                                 asrRecoveryAttempts = 0

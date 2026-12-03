@@ -252,7 +252,7 @@ class NativeCaptionCaptureTest {
             assertEquals("finalized", fixture.capture.finalAsrStatus)
             assertEquals("endpoint_explicit_stop", fixture.capture.captionFinalizationReason)
             assertEquals("Verified final request", fixture.capture.finalTranscript)
-            assertEquals(1, decoder.finishes)
+            assertEquals(2, decoder.finishes) // Proposal seal plus the rescued pending tail's final segment.
             assertArrayEquals(fixture.capture.stop().drop(44).toByteArray(), decoder.received.toByteArray())
             assertFalse(decoder.partialPermissions.last())
         } finally { fixture.capture.stop() }
@@ -271,7 +271,7 @@ class NativeCaptionCaptureTest {
             assertEquals("gemma_audio_request_exceeds_limit", fixture.capture.recognitionIssue)
             assertEquals("endpoint_audio_input_limit", fixture.capture.captionFinalizationReason)
             assertEquals("finalized", fixture.capture.finalAsrStatus)
-            assertEquals(1, decoder.finishes)
+            assertEquals(2, decoder.finishes) // Proposal seal plus the rescued pending tail's final segment.
             assertEquals(700 * 32, decoder.received.size())
             assertArrayEquals(fixture.capture.stop().drop(44).toByteArray(), decoder.received.toByteArray())
             assertFalse(decoder.partialPermissions.last())
