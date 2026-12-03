@@ -50,8 +50,8 @@ object ActionControlPolicy {
         val name = request.name.lowercase()
         return when {
             name in paymentActions || name.contains("payment") || hasPaymentMarker(request) -> ActionClass.PAYMENT
-            name in passwordActions || request.arguments.keys.any { isPasswordField(it) } -> ActionClass.CREDENTIAL
-            request.arguments["field_type"]?.equals("password", ignoreCase = true) == true -> ActionClass.CREDENTIAL
+            name in passwordActions || request.arguments.keys.any { isPasswordField(it) } ||
+                request.arguments["field_type"]?.equals("password", ignoreCase = true) == true -> ActionClass.CREDENTIAL
             name in codeRetrievalActions -> ActionClass.VERIFICATION_CODE
             name in setOf("send", "send_message", "send_email", "post_notification", "delete", "delete_item") ->
                 ActionClass.EXTERNAL_EFFECT

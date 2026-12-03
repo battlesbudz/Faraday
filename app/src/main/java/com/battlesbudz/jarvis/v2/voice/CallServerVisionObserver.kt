@@ -169,12 +169,7 @@ internal class CallServerVisionObserver(
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
-                        if (captureGeneration.get() == generation) {
-                            holder.recordFailure(
-                                errorText = error.message ?: error.javaClass.simpleName,
-                                latencyMs = clockMs() - startedMs,
-                            )
-                        }
+                        if (captureGeneration.get() == generation) recordDetectFailure(error, startedMs)
                     } finally {
                         // Only this generation's request may release the
                         // flag, under the same lock as admission and the
@@ -195,29 +190,36 @@ internal class CallServerVisionObserver(
                 synchronized(captureLock) {
                     if (captureGeneration.get() == generation) inFlight = false
                 }
-                holder.recordFailure(
-                    errorText = error.message ?: error.javaClass.simpleName,
-                    latencyMs = clockMs() - startedMs,
-                )
+                recordDetectFailure(error, startedMs)
             }
+        }
+    }
+
+    /** Shared failure recording for a detect that errored; the caller decides the fence. */
+    private fun recordDetectFailure(error: Exception, startedMs: Long) {
+        holder.recordFailure(
+            errorText = error.message ?: error.javaClass.simpleName,
+            latencyMs = clockMs() - startedMs,
+        )
+    }
+
+    /** Every lifecycle transition advances the generation and releases the flag under the lock. */
+    private fun advanceCaptureGeneration() {
+        synchronized(captureLock) {
+            captureGeneration.incrementAndGet()
+            inFlight = false
         }
     }
 
     /** A new call's capture is live: the previous call's proof is wiped. */
     fun onCaptureStarted() {
-        synchronized(captureLock) {
-            captureGeneration.incrementAndGet()
-            inFlight = false
-        }
+        advanceCaptureGeneration()
         holder.reset()
     }
 
     /** The owning call's capture ended: no result may read as current. */
     fun onCaptureEnded() {
-        synchronized(captureLock) {
-            captureGeneration.incrementAndGet()
-            inFlight = false
-        }
+        advanceCaptureGeneration()
         holder.clear()
     }
 
@@ -229,10 +231,7 @@ internal class CallServerVisionObserver(
      */
     fun close() {
         closed = true
-        synchronized(captureLock) {
-            captureGeneration.incrementAndGet()
-            inFlight = false
-        }
+        advanceCaptureGeneration()
         scope.cancel()
     }
 }

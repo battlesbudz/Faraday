@@ -207,15 +207,8 @@ internal fun readConversationAttachments(imageUri: Uri?, audioUri: Uri?,
                                         open: (Uri) -> InputStream?): ConversationAttachments {
     val started = System.nanoTime()
     if (imageUri != null || audioUri != null) benchmark.mark("attachment_preparation_started")
-    val image = imageUri?.let { uri ->
-        open(uri)?.use(AttachmentPolicy::readBounded)
-            ?: error("The selected image could not be read.")
-    }
-    val audio = audioUri?.let { uri ->
-        open(uri)?.use(AttachmentPolicy::readBounded)
-            ?.also(AttachmentPolicy::validateAudio)
-            ?: error("The selected audio could not be read.")
-    }
+    val image = readAttachment(imageUri, "image", validateAudio = false, open)
+    val audio = readAttachment(audioUri, "audio", validateAudio = true, open)
     if (imageUri != null || audioUri != null) {
         benchmark.mark("attachment_preparation_finished")
         benchmark.metric("attachment_preparation_ms", (System.nanoTime() - started) / 1_000_000)
@@ -224,6 +217,13 @@ internal fun readConversationAttachments(imageUri: Uri?, audioUri: Uri?,
         benchmark.configuration("native_multimodal_encoder_timing", "unavailable_in_sdk")
     }
     return ConversationAttachments(image, audio)
+}
+
+/** Reads and bounds one attachment, validating audio bytes; null when no URI was given. */
+private fun readAttachment(uri: Uri?, label: String, validateAudio: Boolean, open: (Uri) -> InputStream?): ByteArray? = uri?.let {
+    open(it)?.use(AttachmentPolicy::readBounded)
+        ?.also { bytes -> if (validateAudio) AttachmentPolicy.validateAudio(bytes) }
+        ?: error("The selected $label could not be read.")
 }
 
 /** Content providers may offer only an asset descriptor; preserve both original resolver paths. */

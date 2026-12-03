@@ -105,10 +105,6 @@ class ReferenceGroundingClient(
         previousUserQuestion: String?,
         previousAssistantMessage: String? = null
     ): String? {
-        val normalized = currentPrompt.lowercase()
-            .replace(Regex("[^a-z\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
         val confirmation = isLookupConfirmation(currentPrompt)
         val offeredLookup = previousAssistantMessage?.lowercase()?.let {
             it.contains("search wikipedia") ||
@@ -129,12 +125,10 @@ class ReferenceGroundingClient(
     fun buildAutomaticFallbackQuery(
         currentPrompt: String,
         previousUserQuestion: String?
-    ): String {
-        return listOfNotNull(
+    ): String = listOfNotNull(
             previousUserQuestion?.takeIf { it.isNotBlank() && it != currentPrompt },
             currentPrompt
         ).joinToString("\n")
-    }
 
     fun isInsufficientAnswer(answer: String): Boolean {
         val text = answer.lowercase().trim()

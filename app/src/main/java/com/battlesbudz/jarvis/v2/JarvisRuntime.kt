@@ -948,7 +948,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     private val pendingVoiceCorrection get() = voiceCallState.pendingVoiceCorrection
     private val callInputQueue get() = voiceCallState.inputQueue
     private val pendingTypedHandoff get() = voiceCallState.pendingTypedHandoff
-    private val preparingTypedInput get() = voiceCallState.preparingTypedInput
     private val resumeCommandCue get() = voiceCallState.resumeCommandCue
     internal fun freshMemoryTurnContext(query: String, maxChars: Int,
                                         maxEntryChars: Int = Int.MAX_VALUE): MemoryTurnContext? =

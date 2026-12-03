@@ -45,7 +45,7 @@ internal class VoiceTurnOutputFactory(
             log = {
                 comparison?.log("tts $it")
                 if (it.startsWith("tts_session_finished"))
-                    diagnosticRecorder.recordTurnEvidence(asrTurnId, if (it.startsWith("tts_session")) "supply" else "pcm", it)
+                    diagnosticRecorder.recordTurnEvidence(asrTurnId, "supply", it)
                 if (it.startsWith("audio_underrun") ||
                     it.startsWith("audio_supply_gap")) diagnosticRecorder.recordSummary("Voice TTS turn=$asrTurnId: $it")
                 if (it.startsWith("audio_underrun") || it.startsWith("audio_supply_gap") ||

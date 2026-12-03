@@ -26,18 +26,18 @@ import java.util.UUID
                 out.toByteArray()
             } } finally { bitmap.recycle() }
         } else { AttachmentPolicy.validateAudio(raw); raw }
-        val directory = File(context.filesDir, "chat-media").apply { mkdirs() }
-        val target = File(directory, UUID.randomUUID().toString() + if (kind == AttachmentKind.IMAGE) ".jpg" else ".wav")
-        try { target.writeBytes(data) } catch (error: Exception) { target.delete(); throw error }
-        return ChatAttachment(Uri.fromFile(target).toString(), kind)
+        return store(context, data, if (kind == AttachmentKind.IMAGE) ".jpg" else ".wav", kind)
     }
     fun prepareVoiceNote(context: Context, pcm: ByteArray): ChatAttachment {
         val wav = com.battlesbudz.jarvis.v2.voice.WavEncoder.pcm16Mono(pcm)
         AttachmentPolicy.validateAudio(wav)
+        return store(context, wav, ".wav", AttachmentKind.AUDIO)
+    }
+    private fun store(context: Context, data: ByteArray, suffix: String, kind: AttachmentKind): ChatAttachment {
         val directory = File(context.filesDir, "chat-media").apply { mkdirs() }
-        val target = File(directory, UUID.randomUUID().toString() + ".wav")
-        try { target.writeBytes(wav) } catch (error: Exception) { target.delete(); throw error }
-        return ChatAttachment(Uri.fromFile(target).toString(), AttachmentKind.AUDIO)
+        val target = File(directory, UUID.randomUUID().toString() + suffix)
+        try { target.writeBytes(data) } catch (error: Exception) { target.delete(); throw error }
+        return ChatAttachment(Uri.fromFile(target).toString(), kind)
     }
     fun discard(context: Context, attachment: ChatAttachment) {
         val uri = Uri.parse(attachment.uri)

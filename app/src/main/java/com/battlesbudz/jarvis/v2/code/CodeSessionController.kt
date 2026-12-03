@@ -135,16 +135,15 @@ class CodeSessionController(
             engine.codeModeActive &&
             sessionChars + shortPrompt.length + budget.replyReserveChars <= budget.limitChars
 
-        val prompt: String
-        if (reused) {
-            prompt = shortPrompt
+        val prompt: String = if (reused) {
+            shortPrompt
         } else {
             engine.prepareCodeConversation()
             val snapshot = ProjectSnapshotBuilder.build(store, project, budget)
-            prompt = snapshotPrompt(snapshot, request)
             sessionChars = CodeSystemPrompt.TEXT.length
             recordedGeneration = engine.conversationGeneration
             openProjectId = project.id
+            snapshotPrompt(snapshot, request)
         }
 
         val live = StringBuilder()
@@ -159,20 +158,20 @@ class CodeSessionController(
                 )
             )
         }
-        val raw: String = try {
-            var text = engine.generate(prompt) { token ->
+        val generate: suspend (String) -> String = { promptText ->
+            engine.generate(promptText) { token ->
                 live.append(token)
                 reportProgress()
             }.text
+        }
+        val raw: String = try {
+            var text = generate(prompt)
             sessionChars += prompt.length + text.length
             while (continuations < CodeContinuation.MAX_CONTINUATIONS &&
                 CodeContinuation.looksCutOff(text)
             ) {
                 val continuationPrompt = CodeContinuation.continuationPrompt(text)
-                val next = engine.generate(continuationPrompt) { token ->
-                    live.append(token)
-                    reportProgress()
-                }.text
+                val next = generate(continuationPrompt)
                 sessionChars += continuationPrompt.length + next.length
                 text = CodeContinuation.appendContinuation(text, next)
                 continuations++

@@ -68,6 +68,8 @@ internal class AcceptedVoiceActionCoordinator(
 ) {
     val queue = AcceptedActionQueue<AcceptedVoiceInvocation>(scope = scope)
     private val lease = AcceptedActionLease()
+    private val terminalActionStates = setOf(AcceptedActionState.COMPLETED,
+        AcceptedActionState.FAILED, AcceptedActionState.CANCELLED, AcceptedActionState.INTERRUPTED)
     private val controller get() = controllerProvider()
     private val callStore get() = callStoreProvider()
     private val benchmarkStore get() = benchmarkStoreProvider()
@@ -77,17 +79,11 @@ internal class AcceptedVoiceActionCoordinator(
         // for queue idle means active cancellation has joined its exact native child first.
         scope.launch {
             queue.events.collect { event ->
-                if (event.task.state in setOf(AcceptedActionState.COMPLETED,
-                        AcceptedActionState.FAILED,
-                        AcceptedActionState.CANCELLED,
-                        AcceptedActionState.INTERRUPTED)) {
+                if (event.task.state in terminalActionStates) {
                     scope.launch {
                         queue.awaitIdle()
                         queue.tasks.value.forEach { terminal ->
-                            if (terminal.state in setOf(AcceptedActionState.COMPLETED,
-                                    AcceptedActionState.FAILED,
-                                    AcceptedActionState.CANCELLED,
-                                    AcceptedActionState.INTERRUPTED)) {
+                            if (terminal.state in terminalActionStates) {
                                 persistTerminalActionReply(terminal)
                                 val benchmarkId = "${terminal.value.replyId}:action"
                                 if (terminal.id == event.task.id && benchmarkStore.samples.value.none { it.turnId == benchmarkId }) {
@@ -302,22 +298,21 @@ internal class AcceptedVoiceActionCoordinator(
     }
 
     private fun AcceptedActionState.isTerminalActionState(): Boolean =
-        this in setOf(AcceptedActionState.COMPLETED,
-            AcceptedActionState.FAILED,
-            AcceptedActionState.CANCELLED,
-            AcceptedActionState.INTERRUPTED)
+        this in terminalActionStates
 
-    fun acceptedVoiceSummary(callId: String, replyIds: Set<String>, includeTerminalText: Boolean = false): String {
-        if (includeTerminalText) return callStore.list().firstOrNull { it.id == callId }?.transcript
+    /** Completed reply text for [replyIds], or null when no generation-complete text exists. */
+    private fun completedReplyText(callId: String, replyIds: Set<String>): String? =
+        callStore.list().firstOrNull { it.id == callId }?.transcript
             ?.filter { it.replyId in replyIds && it.generationComplete && it.text.isNotBlank() }
             ?.joinToString(" ") { it.text }?.takeIf { it.isNotBlank() }
+
+    fun acceptedVoiceSummary(callId: String, replyIds: Set<String>, includeTerminalText: Boolean = false): String {
+        if (includeTerminalText) return completedReplyText(callId, replyIds)
             ?: "I couldn't complete the accepted phone action."
         val outcomes = callStore.list().firstOrNull { it.id == callId }?.transcript
             ?.filter { it.replyId in replyIds }?.flatMap { it.actions }.orEmpty()
         return outcomes.takeIf { it.isNotEmpty() }?.joinToString(" ") { it.message }
-            ?: callStore.list().firstOrNull { it.id == callId }?.transcript
-                ?.filter { it.replyId in replyIds && it.generationComplete && it.text.isNotBlank() }
-                ?.joinToString(" ") { it.text }?.takeIf { it.isNotBlank() }
+            ?: completedReplyText(callId, replyIds)
             ?: "I couldn't complete the accepted phone action."
     }
 

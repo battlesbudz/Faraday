@@ -249,10 +249,8 @@ object CallVisualContext {
             "box=(${box.x1.toInt()},${box.y1.toInt()})-(${box.x2.toInt()},${box.y2.toInt()}) $presence"
     }
 
-    private fun agePhrase(ageMs: Long): String {
-        val seconds = ageMs / 1_000
-        return if (seconds <= 1) "about a second ago" else "$seconds seconds ago"
-    }
+    private fun agePhrase(ageMs: Long): String =
+        if (ageMs / 1_000 <= 1) "about a second ago" else "${ageMs / 1_000} seconds ago"
 
     private fun compose(
         snapshot: ServerVisionTracker.Snapshot,

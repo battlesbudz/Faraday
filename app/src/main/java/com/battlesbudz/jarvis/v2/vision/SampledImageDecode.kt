@@ -69,12 +69,11 @@ internal object SampledImageDecode {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
         val sample = sampleSizeFor(bounds.outWidth, bounds.outHeight, maxLongestEdge)
-        if (sample <= 1) {
-            val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return null
-            return Decoded(bitmap, bitmap.width, bitmap.height)
-        }
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        // The no-options decode is the same call with null options; only the
+        // reported source size differs (decoded size when unsampled).
+        val options = if (sample <= 1) null else BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options) ?: return null
-        return Decoded(bitmap, bounds.outWidth, bounds.outHeight)
+        return if (sample <= 1) Decoded(bitmap, bitmap.width, bitmap.height)
+        else Decoded(bitmap, bounds.outWidth, bounds.outHeight)
     }
 }

@@ -324,16 +324,7 @@ class ModelStore @JvmOverloads constructor(
                 }
             }
             check(temporary.renameTo(destination)) { "Unable to finalize the downloaded model." }
-            val key = fingerprintKey(spec)
-            preferences.edit()
-                .putString(key, actualSha256)
-                .putLong("${key}_length", destination.length())
-                .putLong("${key}_modified", destination.lastModified())
-                .putBoolean("${key}_invalid", false)
-                .putBoolean("${key}_enforce_catalog_hash", true)
-                .putBoolean(smokeTestKey(spec), false)
-                .putBoolean("smoke_test_attempted_${spec.id}", false)
-                .commit().also { check(it) { "The model was installed but its verification state could not be saved. Check the installed model again." } }
+            persistFingerprint(spec, destination, actualSha256, enforceCatalogHash = true, commit = true)
             destination
         } finally {
             operations.endDownload(spec.id)
@@ -408,16 +399,7 @@ class ModelStore @JvmOverloads constructor(
             ) return@runCatching null
             val destination = fileFor(spec)
             check(temporary.renameTo(destination)) { "Unable to finalize the existing model file." }
-            val key = fingerprintKey(spec)
-            preferences.edit()
-                .putString(key, actualSha256)
-                .putLong("${key}_length", destination.length())
-                .putLong("${key}_modified", destination.lastModified())
-                .putBoolean("${key}_invalid", false)
-                .putBoolean("${key}_enforce_catalog_hash", true)
-                .putBoolean(smokeTestKey(spec), false)
-                .putBoolean("smoke_test_attempted_${spec.id}", false)
-                .apply()
+            persistFingerprint(spec, destination, actualSha256, enforceCatalogHash = true, commit = false)
             destination
         }.onFailure { if (it is CancellationException) throw it }.getOrNull().also {
             if (it == null) temporary.delete()
@@ -475,16 +457,7 @@ class ModelStore @JvmOverloads constructor(
                 // Gemma smoke test below, not forced to match the catalog's
                 // download hash. This makes “import your own compatible Gemma” supported.
                 check(temporary.renameTo(destination)) { "Unable to finalize model file." }
-                val fingerprint = fingerprintKey(spec)
-                preferences.edit()
-                    .putString(fingerprint, actualSha256)
-                    .putLong("${fingerprint}_length", destination.length())
-                    .putLong("${fingerprint}_modified", destination.lastModified())
-                    .putBoolean("${fingerprint}_invalid", false)
-                    .putBoolean("${fingerprint}_enforce_catalog_hash", false)
-                    .putBoolean(smokeTestKey(spec), false)
-                .putBoolean("smoke_test_attempted_${spec.id}", false)
-                    .apply()
+                persistFingerprint(spec, destination, actualSha256, enforceCatalogHash = false, commit = false)
                 destination
             } finally {
                 temporary.delete()
@@ -507,6 +480,29 @@ class ModelStore @JvmOverloads constructor(
             .putLong("${key}_modified", modified)
             .putBoolean("${key}_invalid", true)
             .apply()
+    }
+
+    private fun persistFingerprint(
+        spec: LocalModelSpec,
+        destination: File,
+        actualSha256: String,
+        enforceCatalogHash: Boolean,
+        commit: Boolean
+    ) {
+        val key = fingerprintKey(spec)
+        val editor = preferences.edit()
+            .putString(key, actualSha256)
+            .putLong("${key}_length", destination.length())
+            .putLong("${key}_modified", destination.lastModified())
+            .putBoolean("${key}_invalid", false)
+            .putBoolean("${key}_enforce_catalog_hash", enforceCatalogHash)
+            .putBoolean(smokeTestKey(spec), false)
+            .putBoolean("smoke_test_attempted_${spec.id}", false)
+        if (commit) {
+            editor.commit().also { check(it) { "The model was installed but its verification state could not be saved. Check the installed model again." } }
+        } else {
+            editor.apply()
+        }
     }
 
 
