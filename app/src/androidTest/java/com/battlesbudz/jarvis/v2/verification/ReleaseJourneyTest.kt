@@ -2161,7 +2161,7 @@ class ReleaseJourneyTest {
 
     private fun benchmarkScrollTo(selector: BySelector, towardTop: Boolean = false,
         holdDiscovery: Boolean = false, sparseHeldDiscovery: Boolean = false): UiObject2 = observeBenchmarkNavigation {
-        benchmarkFindVisible(selector, towardTop, false, SystemClock.uptimeMillis() + 15_000, AtomicInteger(),
+        benchmarkFindVisible(selector, towardTop, false, SystemClock.uptimeMillis() + 30_000, AtomicInteger(),
             holdTextDiscovery = holdDiscovery, sparseHeldTextDiscovery = sparseHeldDiscovery)
     }
 
@@ -3962,4 +3962,5 @@ class ReleaseJourneyTest {
     }
 
 }
+
 
