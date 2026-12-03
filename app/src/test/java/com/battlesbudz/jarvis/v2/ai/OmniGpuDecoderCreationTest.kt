@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.ai
 
 import com.google.ai.edge.litert.CompiledModel
 import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -80,7 +81,7 @@ class OmniGpuDecoderCreationTest {
     }
 
     @Test fun variantListIntegrity() {
-        val serializationDir = createTempDir(prefix = "omni-gpu-cache-")
+        val serializationDir = Files.createTempDirectory("omni-gpu-cache-").toFile()
         val variants = OmniGpuDecoderVariants.list(serializationDir, "test-key")
 
         assertEquals(6, variants.size)
