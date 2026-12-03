@@ -513,7 +513,7 @@ class AudioTurnCapture(
                         // On an eligible native COMPLETE at that same PCM boundary,
                         // let the next real frame enter the retained audio before sealing.
                         // The verdict remains latched and is evaluated again on that frame.
-                        captionOnly && turnStopPolicy != TurnStopPolicy.DEADLINE && isModelWake &&
+                        captionOnly && transcriber != null && turnStopPolicy != TurnStopPolicy.DEADLINE && isModelWake &&
                             smartComplete && nativeVerdictEligible &&
                             smartDecision.modelThroughSample == audioBytes / 2 -> null
                         hasSpeech && endpointSilenceMs >= endpoint.silenceMs &&
