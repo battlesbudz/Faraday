@@ -97,8 +97,21 @@ class ReleaseJourneyConversationUiTest {
         val forceChatConsumed = AtomicInteger(); val forceChatAck = java.util.concurrent.CountDownLatch(1)
         val activeScreen = mutableStateOf<(@androidx.compose.runtime.Composable () -> Unit)?>(null)
         val screenRevision = mutableIntStateOf(0)
-        compose.setContent { MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) { key(screenRevision.intValue) { activeScreen.value?.invoke() } } } }
-        fun show(content: @androidx.compose.runtime.Composable () -> Unit) { compose.runOnIdle { activeScreen.value = content; screenRevision.intValue++ }; compose.waitForIdle() }
+        val committedRevision = AtomicInteger(-1)
+        compose.setContent { MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+            key(screenRevision.intValue) { activeScreen.value?.invoke() }
+            androidx.compose.runtime.SideEffect { committedRevision.set(screenRevision.intValue) }
+        } } }
+        fun show(content: @androidx.compose.runtime.Composable () -> Unit) {
+            // Dispose the outgoing screen and its BackHandlers before installing the next fixture.
+            val disposalRevision = screenRevision.intValue + 1
+            compose.runOnIdle { activeScreen.value = null; screenRevision.intValue = disposalRevision }
+            compose.waitUntil(5_000) { committedRevision.get() == disposalRevision }
+            compose.runOnIdle { activeScreen.value = content; screenRevision.intValue++ }
+            val contentRevision = disposalRevision + 1
+            compose.waitUntil(5_000) { committedRevision.get() == contentRevision }
+            compose.waitForIdle()
+        }
         try {
             show {
                 var showingMemory by remember { mutableStateOf(false) }
