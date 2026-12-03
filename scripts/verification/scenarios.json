@@ -10,6 +10,7 @@
     "test18_naturalActionRoutingSubmitsSettingsAndStopsBeforeBattery",
     "test20_followupQueuesWhileAcceptedAndroidActionRuns",
     "test24_memoryManagerReviewsCorrectsSearchesAndErases",
+    "test27_controlledConversationSurfaceKeepsCallUntilExplicitEnd",
     "test32_installedModelAndCompletedDownloadSurviveStoreRecreation",
     "test43_conditionalAndCommaPlansUseRealAndroidWithoutModelCalls",
     "test44_backgroundAssistantSubmitsLaunchAndStopsPlanWithoutTap",

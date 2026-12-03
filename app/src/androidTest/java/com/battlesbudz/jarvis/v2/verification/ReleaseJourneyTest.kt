@@ -1362,6 +1362,233 @@ class ReleaseJourneyTest {
         }
     }
 
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test fun test27_controlledConversationSurfaceKeepsCallUntilExplicitEnd() {
+        // Controlled StateFlows exercise the production Compose navigation surface. They do not
+        // start audio capture, load weights, or represent a microphone/model result.
+        val prefs = context.getSharedPreferences("release-conversation-surface", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val history = ConversationHistory(prefs)
+        val busy = MutableStateFlow(false)
+        val callState = MutableStateFlow(VoiceSessionState.ACTIVELY_LISTENING)
+        val ends = AtomicInteger(0)
+        val sends = AtomicInteger(0)
+        val memoryBacks = AtomicInteger(0)
+        val memoryFile = File(context.cacheDir, "release-memory-overlay.json").apply { delete() }
+        val queueFull = AtomicBoolean(true)
+        val forceChat = androidx.compose.runtime.mutableStateOf(false)
+        val forceChatConsumed = AtomicInteger(0)
+        val forceChatAcknowledged = java.util.concurrent.CountDownLatch(1)
+        try {
+            activity.onActivity { host -> host.setContent {
+                MaterialTheme {
+                    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                    ConversationScreen(
+                        history = history,
+                        busy = busy,
+                        callState = callState,
+                        onSend = { _, attachment ->
+                            sends.incrementAndGet()
+                            if (attachment != null) "Attachments are unavailable while a Voice Call is active."
+                            else if (queueFull.get()) "Voice Call input queue is full. Wait for the current turn." else null
+                        },
+                        selectedModel = LocalModelSpec("release-fixture", "release-fixture.bin", recommendedGpu = false),
+                        onSelectConversation = { null },
+                        onEndVoice = { done -> ends.incrementAndGet(); done("Voice Call ended.") },
+                        onOpenVoiceCalls = {},
+                        resumedVoice = false,
+                        forceChatDestination = forceChat.value,
+                        onForceChatConsumed = {
+                            forceChatConsumed.incrementAndGet()
+                            forceChat.value = false
+                            forceChatAcknowledged.countDown()
+                        },
+                        voiceContent = { visible, _, _, _ ->
+                            if (visible) VoiceCallOverlay.Bubble(
+                                phase = "Listening",
+                                status = VoiceSessionUi.status.value.ifBlank { "Voice Call is listening" },
+                                level = 0.2f,
+                                active = true,
+                                microphonePaused = false,
+                                canStart = false,
+                                stopReplyAvailable = false,
+                                onStart = {},
+                                onStopReply = {},
+                                onToggleMicrophone = {},
+                                onEndCall = { ends.incrementAndGet() },
+                                transcriptSpeaker = "",
+                                transcript = ""
+                            )
+                        },
+                    )
+                    }
+                }
+            } }
+            VoiceSessionUi.status.value = "Voice Call is listening — controlled fixture with a deliberately long status that must not hide End call on a narrow screen."
+            VoiceSessionUi.armed.value = true
+            assertNotNull(find(By.res("voice_call_overlay")))
+            device.pressBack()
+            device.waitForIdle()
+            assertEquals("Back must not end the active call", 0, ends.get())
+            assertNotNull("Back keeps the floating call bubble over chat", find(By.res("voice_call_overlay")))
+            assertNotNull(find(By.res("voice_call_status")))
+            val endBounds = find(By.res("voice_call_end")).visibleBounds
+            assertTrue("End call must remain visible beside a long status", endBounds.width() > 0 && endBounds.right <= device.displayWidth)
+            assertFalse("Unified chat has no mode tabs", device.hasObject(By.res("voice_tab")))
+            assertEquals("Unified chat has no mode tabs", false, device.hasObject(By.res("chat_tab")))
+            find(By.res("voice_call_open")).click()
+            assertNotNull(find(By.res("voice_call_overlay")))
+            device.pressBack()
+            device.waitForIdle()
+            assertEquals("Back leaves the call bubble open without ending the call", 0, ends.get())
+            assertNotNull(find(By.res("voice_call_overlay")))
+            activity.onActivity { forceChat.value = true }
+            // These views already exist in unified chat; wait for the new request itself.
+            assertTrue("Memory return must be consumed before checking the shared call surface",
+                forceChatAcknowledged.await(15, java.util.concurrent.TimeUnit.SECONDS))
+            assertNotNull(find(By.res("chat_composer")))
+            assertTrue(device.wait(Until.hasObject(By.res("voice_call_overlay")), 15_000))
+            assertEquals("Returning from Memory preserves the active overlay", 1, forceChatConsumed.get())
+            assertEquals(0, ends.get())
+            assertNotNull(find(By.res("voice_call_status")))
+            assertNotNull(find(By.text("Attachments are unavailable during a voice call. End the call to add one.")))
+            enterText(By.res("chat_composer"), "Synthetic typed call follow-up")
+            clickEnabled(By.res("chat_send"))
+            assertEquals(1, sends.get())
+            assertNotNull(find(By.text("Voice Call input queue is full. Wait for the current turn.")))
+            assertEquals("Synthetic typed call follow-up", find(By.res("chat_composer")).text)
+            queueFull.set(false)
+            clickEnabled(By.res("chat_send"))
+            assertEquals(2, sends.get())
+            assertFalse("Successful armed admission must clear the draft", find(By.res("chat_send")).isEnabled)
+            find(By.res("voice_call_end")).click()
+            assertEquals(1, ends.get())
+            VoiceSessionUi.armed.value = false
+
+            // Mount the shipping parent with an isolated, explicitly seeded ready-state store.
+            // Its inert callbacks deliberately avoid native model, microphone, and download work.
+            val fixtureRoot = File(context.cacheDir, "release-jarvis-app-memory-route").apply { deleteRecursively(); mkdirs() }
+            val fixtureContext = object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = File(fixtureRoot, "files").apply { mkdirs() }
+                override fun getCacheDir(): File = File(fixtureRoot, "cache").apply { mkdirs() }
+                override fun getSharedPreferences(name: String, mode: Int) = context.getSharedPreferences("release-jarvis-app-$name", mode)
+            }
+            val fixtureStore = ModelStore(fixtureContext)
+            val fixtureSpec = ModelCatalog.gemma4E2b
+            val fixturePrefs = fixtureContext.getSharedPreferences("model_setup", Context.MODE_PRIVATE)
+            fixturePrefs.edit().clear().commit()
+            val fixtureFile = fixtureStore.fileFor(fixtureSpec).apply { parentFile?.mkdirs(); writeText("ready-state fixture") }
+            fixturePrefs.edit()
+                .putString("selected_model", fixtureSpec.id)
+                .putString("sha256_${fixtureSpec.id}", "ready-state-fixture")
+                .putLong("sha256_${fixtureSpec.id}_length", fixtureFile.length())
+                .putLong("sha256_${fixtureSpec.id}_modified", fixtureFile.lastModified())
+                .putBoolean("sha256_${fixtureSpec.id}_invalid", false)
+                .putBoolean("smoke_test_passed_${fixtureSpec.id}", true)
+                .commit()
+            assertTrue("The isolated fixture must reach JarvisApp's ready branch", fixtureStore.isUsable() && fixtureStore.smokeTestPassed())
+            val appHistory = ConversationHistory(fixtureContext.getSharedPreferences("conversation-history", Context.MODE_PRIVATE))
+            val combinedTaskFile = File(fixtureRoot, "combined-tasks.json")
+            val combinedTaskStore = FileToolTaskStore(combinedTaskFile)
+            val combinedLedger = ToolTaskLedger(combinedTaskStore)
+            val combinedApprovals = ActionApprovalStore(combinedTaskStore)
+            val combinedGroup = combinedLedger.admit(listOf(ActionRequest("set_volume", mapOf("level" to "25"))),
+                appHistory.current.value.id, ToolAuthority.EXACT_APPROVAL)
+            val combinedChoice = ActionDispatchGate(combinedApprovals, combinedLedger)
+                .prepare(checkNotNull(combinedLedger.get(combinedGroup.attemptIds.single())))
+            val combinedJournal = MutableStateFlow<ToolTaskJournal?>(combinedLedger.journal())
+            val callsBeforeRoute = ends.get()
+            activity.onActivity { host -> host.setContent {
+                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                    JarvisApp(
+                        store = fixtureStore, conversationHistory = appHistory, chatBusy = busy, callState = callState,
+                        onSendChat = { _, _ -> null }, onSelectConversation = { null }, onSelectModel = { null }, onDeleteModel = { null },
+                        voicePlayback = MutableStateFlow(VoicePlaybackFrame()), voiceModelStore = TtsModelStore(fixtureContext),
+                        phoneTasks = combinedJournal,
+                        onPhoneTaskAction = { id, generation, command ->
+                            val attempt = combinedLedger.get(id)?.takeIf { it.generation == generation }
+                            if (command == "deny") attempt?.approvalId?.let { combinedApprovals.deny(it) }
+                            combinedJournal.value = combinedLedger.journal()
+                        },
+                        initialVoiceCalls = emptyList(), onRunModelSmokeTest = { done -> done("Ready-state fixture") },
+                        onRunReliabilityCheck = { _, _, _, done ->
+                            done(kotlin.Result.failure(IllegalStateException("Reliability checks are disabled in this route fixture.")))
+                        },
+                        onVoiceTurn = { _, _, _, done -> done("Voice is disabled in this route fixture.") },
+                        onEndVoiceCall = { done -> ends.incrementAndGet(); done("") },
+                        onResumeVoiceCall = { _, done -> done(null) }, onDeleteVoiceCall = {}, onRefreshVoiceCalls = { emptyList() },
+                        onDownloadGemma = { _, _, _, done -> done("Downloads are disabled in this route fixture.") },
+                        onCancelModelDownload = {},
+                        onImportModel = { _, _, done -> done("Imports are disabled in this route fixture.") },
+                        onCopyDiagnostics = {},
+                    )
+                } }
+            } }
+            assertNotNull("Wisp is present before starting a call", find(By.res("jarvis_wisp")))
+            VoiceSessionUi.armed.value = true
+            assertNotNull(find(By.res("voice_call_overlay")))
+            assertNotNull(find(By.res("voice_call_status")))
+            // The assistant-status banner is a popup: it overlays until dismissed.
+            // Clear it like a user would before exercising the header behind it.
+            if (device.hasObject(By.text("Dismiss"))) {
+                find(By.text("Dismiss")).click()
+                device.waitForIdle()
+            }
+            clickEnabled(By.res("memory_open"))
+            assertNotNull("Wisp stays present while reviewing memory", find(By.res("jarvis_wisp")))
+            assertNotNull(find(By.text("Memory")))
+            clickFixedMemoryControl(By.res("memory_nav_chat"))
+            assertNotNull(find(By.res("chat_composer")))
+            assertEquals("The parent Memory-to-Chat route must preserve an active call", callsBeforeRoute, ends.get())
+            // Approvals render inline in the conversation thread now —
+            // no tasks-panel trip. The card shows the exact action.
+            assertNotNull(find(By.res("inline_approval_${combinedChoice.task.id}")))
+            assertNotNull(find(By.text("Set media volume to 25%")))
+            assertNotNull(find(By.text("Waiting for your approval")))
+            clickEnabled(By.res("task_deny_${combinedChoice.task.id}"))
+            assertEquals(ToolTaskState.CANCELLED, combinedLedger.get(combinedChoice.task.id)?.state)
+            assertNotNull(find(By.res("voice_call_overlay")))
+            assertEquals("Task approval UI must not end the active call", callsBeforeRoute, ends.get())
+            assertNotNull(find(By.res("voice_call_overlay")))
+            clickEnabled(By.res("memory_open"))
+            clickFixedMemoryControl(By.res("memory_nav_voice"))
+            assertNotNull(find(By.res("voice_call_overlay")))
+            assertNotNull("Voice and Chat now share the same transcript", find(By.res("chat_composer")))
+            assertEquals("Memory-to-Voice must preserve the same call", callsBeforeRoute, ends.get())
+            VoiceSessionUi.armed.value = false
+            fixtureRoot.deleteRecursively()
+
+            activity.onActivity { host -> host.setContent {
+                MaterialTheme {
+                    Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                        Box(Modifier.fillMaxSize()) {
+                            androidx.compose.material3.Text("Underlying call surface")
+                            MemoryScreen(
+                                memoryOs = MemoryOs(memoryFile),
+                                onBack = { memoryBacks.incrementAndGet() },
+                                callActive = true,
+                                callStatus = "A deliberately long controlled call status that must keep the End call action visible on a narrow screen.",
+                                onEndCall = { done -> ends.incrementAndGet(); done("Voice Call ended.") },
+                            )
+                        }
+                    }
+                }
+            } }
+            assertNotNull(find(By.text("Memory")))
+            stableFixedMemoryControl(By.res("memory_back"))
+            val memoryEndBounds = find(By.res("voice_call_end")).visibleBounds
+            assertTrue("Memory must keep End call visible beside a long status", memoryEndBounds.width() > 0 && memoryEndBounds.right <= device.displayWidth)
+            device.pressBack()
+            device.waitForIdle()
+            assertEquals("Memory overlay must consume system Back before its underlying call surface", 1, memoryBacks.get())
+        } finally {
+            VoiceSessionUi.armed.value = false
+            VoiceSessionUi.status.value = ""
+            memoryFile.delete()
+        }
+    }
+
     @Test fun test32_installedModelAndCompletedDownloadSurviveStoreRecreation() = runBlocking {
         val bytes = ByteArray(4097) { (it % 251).toByte() }
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
