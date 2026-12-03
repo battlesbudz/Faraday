@@ -151,6 +151,13 @@ android {
             isIncludeAndroidResources = true
         }
     }
+    lint {
+        abortOnError = true
+        baseline = file("lint-baseline.xml")
+        checkReleaseBuilds = true
+        xmlReport = true
+        htmlReport = true
+    }
     buildTypes {
         release {
             isMinifyEnabled = true

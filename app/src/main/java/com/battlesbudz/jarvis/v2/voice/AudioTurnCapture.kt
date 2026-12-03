@@ -782,7 +782,7 @@ class AudioTurnCapture(
                                 }
                                 shadow { it.onInvalidated("candidate_discarded") }
                                 nativePause?.invalidate(NativePauseInvalidation.CANDIDATE_DISCARDED)
-                            if (nativePause?.encoderFrozen != true) retainedPcmObserver?.onCandidateDiscarded()
+                                if (nativePause?.encoderFrozen != true) retainedPcmObserver?.onCandidateDiscarded()
                                 retainedPreRollSampleCount = null
                                 firstSpeechCaptureAtMs = null; firstSpeechAt = null
                                 firstPartialAfterSpeechMs = null

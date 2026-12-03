@@ -419,12 +419,23 @@ jobs:
           echo "Unit-test selection reason: ${{ steps.unit-test-selection.outputs.reason }}"
           GRADLE_PROPS=(-PlitertLmBridgeAar="$AAR" -PlitertLmBridgeProvenance="$PROVENANCE" -PlitertLmBridgeSha256="$STREAMING_AAR_SHA256" -PlitertLmBridgeProvenanceSha256="$STREAMING_PROVENANCE_SHA256" -PlitertLmBridgeProducerAttempt="$STREAMING_PRODUCER_ATTEMPT")
           if [ "${{ steps.unit-test-selection.outputs.mode }}" = "full" ]; then
-            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" testReleaseUnitTest assembleRelease assembleReleaseAndroidTest
+            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" testReleaseUnitTest assembleRelease assembleReleaseAndroidTest lintRelease
           else
             read -ra TEST_ARGS <<< "${{ steps.unit-test-selection.outputs.gradle_test_args }}"
             bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" :app:testReleaseUnitTest "${TEST_ARGS[@]}"
-            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" assembleRelease assembleReleaseAndroidTest
+            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" assembleRelease assembleReleaseAndroidTest lintRelease
           fi
+
+      - name: Retain lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-lint-reports
+          path: |
+            app/build/reports/lint-results-release.xml
+            app/build/reports/lint-results-release.html
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Record per-package unit-test pass markers
         if: success()

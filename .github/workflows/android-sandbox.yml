@@ -289,3 +289,24 @@ jobs:
           else
             echo 'FAIL: emulator infrastructure did not produce a verification report.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Publish startup and first-response timings (report only)
+        if: always() && matrix.id == '30-phone-normal'
+        continue-on-error: true
+        run: |
+          python3 scripts/verification/extract_timings.py \
+            --evidence verification-evidence \
+            --profile "${{ matrix.id }}" \
+            --out timings.json \
+            --summary timings-summary.md || true
+          if [ -f timings-summary.md ]; then cat timings-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Retain timing report
+        if: always() && matrix.id == '30-phone-normal'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-timings-${{ matrix.id }}
+          path: |
+            timings.json
+            timings-summary.md
+          if-no-files-found: warn
+          retention-days: 14

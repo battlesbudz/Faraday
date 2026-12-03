@@ -21,7 +21,6 @@ BENCHMARK = "app/src/main/java/com/battlesbudz/jarvis/v2/diagnostics/PipelineBen
 ALWAYS = [
     "test01_setupRequiresAnInstalledModel",
     "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel",
-    "test90_modelSelectionPersistsAcrossRecreation",
 ]
 REDUCED = ["30-phone-normal", "35-phone-compact", "36-phone-normal"]
 ALL = REDUCED + ["36-foldable-compact", "36-16k-normal"]
@@ -114,22 +113,20 @@ class JourneyScopeSelectorTest(unittest.TestCase):
         self.assertEqual(REDUCED, result["profiles"])
         self.assertIn("tests=" + ",".join(expected), output)
 
-    def test_memory_and_memory_store_union_and_all_profiles(self):
+    def test_memory_paths_scope_to_the_remaining_memory_journey(self):
+        # Test-suite round 2 moved most memory journeys to JVM coverage.
+        # The memory-store area was removed (an area must name at least one
+        # journey, and all of its journeys moved), but test24 returned to
+        # the instrumented suite, so the memory area scopes memory paths to
+        # it plus the always-run anchors; the JVM suite always runs in full.
         rel = "app/src/main/java/com/battlesbudz/jarvis/v2/memory/SQLiteMemoryStore.kt"
         self.add_path(rel)
         result, _ = self.select()
         self.assertEqual("scoped", result["mode"])
-        self.assertEqual(["memory-store", "memory"], result["areas"])
+        self.assertEqual(["memory"], result["areas"])
         self.assertEqual(ALL, result["profiles"])
         self.assertEqual(ALWAYS + [
-            "test34_sqliteMigrationPreservesHistoryAndEraseAcrossReopen",
-            "test35_sqliteCorruptMigrationAndFailedEraseDoNotLoseData",
-            "test36_sqliteExceedsLegacyByteLimitAndSerializesSeparateWriters",
-            "test37_sourceArchiveRetainsExplicitHistoryAndExpiresWithoutFactLoss",
-            "test38_sourceArchiveUpgradesV1RejectsSecretsAndRollsBackFailure",
             "test24_memoryManagerReviewsCorrectsSearchesAndErases",
-            "test25_finalizedTextAndVoiceMemoryIsImmediatelyAvailableToPrompts",
-            "test26_memoryCorrectionAndEraseRefreshApprovedPacket",
         ], result["tests"])
 
     def test_model_store_uses_all_profiles(self):

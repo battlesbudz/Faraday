@@ -574,6 +574,12 @@ def verify(args):
         if gc_setup is not None:
             gc_setup.verify_app(PACKAGE)
         device.snapshot("first-launch")
+        # Test-suite round 2 moved test31 to JVM coverage; on device it was
+        # the journey that granted RECORD_AUDIO mid-suite, and later
+        # journeys (test48's microphone foreground service) rely on that
+        # persisted grant. Establish it here, after the ungranted
+        # first-launch checks above and before the journey phase.
+        device.shell("pm", "grant", PACKAGE, "android.permission.RECORD_AUDIO")
         main_contract = dict(scenarios, tests=main_tests)
         report["instrumentation"], _ = instrument_phase(main_contract, "instrumentation.txt",
                                                        timeout=profile["instrumentation_timeout"],

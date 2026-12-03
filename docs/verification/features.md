@@ -7502,3 +7502,43 @@ device audio. The previously observed 8,381 ms capture completion remains
 unexplained at the predicate level; this change deliberately adds no drain
 timeout and does not alter the finalization drain.
 
+
+
+## Test-suite round 2 migration checkpoint — 2 December 2026
+
+Fifty-seven release journey methods have moved to JVM/Robolectric coverage
+across batches 1–3 (sixty-one moved; four returned during the repair
+rounds). The migrated suite is in `ReleaseJourneyActionShadowTest`,
+`ReleaseJourneyApprovalUiTest`, `ReleaseJourneyConversationUiTest`,
+`ReleaseJourneyMemoryUiTest`,
+`ReleaseJourneyModelUiTest`, `ReleaseJourneyReminderShadowTest`,
+`ReleaseJourneyMemoryLogicTest`, `ReleaseJourneyTaskLogicTest` and
+`ReleaseJourneyProviderLogicTest` (`ReleaseJourneyMediaStoreShadowTest` is
+an empty shell — both of its journeys returned). Twenty-six journeys remain
+instrumented (including test13, test24, test27 and test32, returned during
+the repair rounds — test13 because Robolectric's ImageDecoder shadow accepts
+the corrupt-image fixture the journey requires the platform decoder to
+reject; test24 and test32 per the FIXRUN5 note below; test27 because its
+multi-phase screen replacements with a live call overlay interfere in the
+Robolectric harness — back-handler disposal and composition-idle timing
+shifted across six repair rounds while every other assertion passed) for
+real audio, LiteRT, GPU, telephony, accessibility, virtual-display,
+process-death, upgrade and layout contracts, plus the test01 setup anchor and
+test45 benchmark host. Lint runs on every build (evidence run triaged in
+docs/lint-burndown.md; abortOnError on with a shrink-only baseline); the
+memory-store journey-scope area was removed once its journeys moved, and
+the memory area now names only test24. The timing report is
+non-gating, and nightly monkey fuzz remains scheduled.
+
+### FIXRUN5 migration repair classification — 3 December 2026
+
+Harness fixes preserve tests 27, 31 and 39: test27 initializes WorkManager
+before its first production mount, test31 queries the playback affordance by
+its content description, and test39 searches up to ten ancestors from
+`user.dir` while retaining the nullable code-source anchor. Test24 and test32
+are class C and remain instrumented: test24's MemoryScreen lifecycle observer
+sets its refresh-loop flag on `ON_CREATE` even when the injected owner is only
+`CREATED`, leaving Robolectric Compose idling with a recurring refresh; test32
+seeds `MediaStore.Downloads` through insert/write, but Robolectric does not
+provide the inserted bytes to `ModelStore.importModel`'s subsequent
+`openInputStream` copy. No alternate import route is substituted.
