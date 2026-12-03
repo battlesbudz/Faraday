@@ -412,10 +412,13 @@ class AudioTurnCapture(
                     val segmentCount = (transcriber as? SegmentedTranscriber)?.segments
                     val unsegmented = segmentCount == null || segmentCount == 0 ||
                         segmentCount == resumedProposalSegmentCount
-                    val nativeEligibility = NativePauseEndpointPolicy.eligibility(hasSpeech,
+                    val nativeAcousticEligibility = NativePauseEndpointPolicy.eligibility(hasSpeech,
                         nativeSpeechEvidence.snapshot().strongMs, quietEvidenceUsed, audioAt - lastSpeechAt,
                         frame.rawDecision.rawCoverage, awaitingConfirmation, speechQueue.bufferedAudioMs, audioIsComplete)
-                        .let { if (!captionOnly || nativePause == null || !unsegmented || !canUseNativePause(firstSpeechCaptureAtMs))
+                    val nativeVerdictEligible = captionOnly && unsegmented && canUseNativePause(firstSpeechCaptureAtMs) &&
+                        nativeAcousticEligibility.allowed
+                    val nativeEligibility = nativeAcousticEligibility.let {
+                        if (!captionOnly || nativePause == null || !unsegmented || !canUseNativePause(firstSpeechCaptureAtMs))
                             NativePauseEndpointPolicy.Eligibility(false, "route_or_playback_guard") else it }
                     val legacyEndpoint = trailingSilenceMs?.let { AdaptiveTurnEnd.Decision(it, "fixed") }
                         ?: turnEnd.decision(now).let {
@@ -431,8 +434,8 @@ class AudioTurnCapture(
                         baseEndpoint, nativeEligibility, frame.rawDecision.rawCoverage, audioBytes, legacyEndpoint) else baseEndpoint
                     // Smart Turn observes retained PCM, independently of ASR segment seams.
                     // Caption retirement and native speculation keep their separate guards.
-                    val smartRouteAllowed = (!captionOnly || unsegmented) && audioIsComplete &&
-                        canUseSmartTurn(firstSpeechCaptureAtMs)
+                    val smartRouteAllowed = (!captionOnly || unsegmented) && finalNativeEndpointGuard == null &&
+                        audioIsComplete && canUseSmartTurn(firstSpeechCaptureAtMs)
                     // A Smart Turn verdict needs only a real speech span covered by
                     // its snapshot. Caption text cannot veto COMPLETE; native routes
                     // separately require exact raw coverage of any retained suffix.
@@ -471,8 +474,8 @@ class AudioTurnCapture(
                         else SmartTurnEndpointPolicy.deadlineDecision(smartDecision, smartEligibility,
                             audioBytes, lastSpeechSample, deadlineVetoHold)
                     val smartComplete = endpoint.cue == "smart_turn_complete"
-                    // Smart-Turn COMPLETE binds on the native route or under DEADLINE;
-                    // caption-only legacy routes retain their acoustic-clock gate.
+                    // Smart-Turn COMPLETE binds on the ASR route or under DEADLINE;
+                    // native caption captures keep their eligibility and transcript gates.
                     val smartVerdictBinding = smartComplete &&
                         (turnStopPolicy == TurnStopPolicy.DEADLINE || !captionOnly)
                     if (nativeEligibility.allowed) nativeEligibleFrames++
@@ -506,6 +509,13 @@ class AudioTurnCapture(
                         rawCoverage, audioBytes, lastSpeechSample, audioAt - lastSpeechAt)
                     var reason = when {
                         endRequested -> "explicit_stop"
+                        // A model-ready wake only replays the last classified frame.
+                        // On an eligible native COMPLETE at that same PCM boundary,
+                        // let the next real frame enter the retained audio before sealing.
+                        // The verdict remains latched and is evaluated again on that frame.
+                        captionOnly && turnStopPolicy != TurnStopPolicy.DEADLINE && isModelWake &&
+                            smartComplete && nativeVerdictEligible &&
+                            smartDecision.modelThroughSample == audioBytes / 2 -> null
                         hasSpeech && endpointSilenceMs >= endpoint.silenceMs &&
                             !awaitingConfirmation && (speechQueue.bufferedAudioMs == 0L || smartVerdictBinding) -> "trailing_silence"
                         rejectAtAudioLimit && hasSpeech && capturedPcmBytes >= maxAudioDurationMs.toLong() * 32 -> "audio_input_limit"
@@ -615,14 +625,13 @@ class AudioTurnCapture(
                             finalDecodeMs += nowMs() - finishAt
                             currentCoroutineContext().ensureActive()
                             if (turnCompleted.isCompleted) return@collect
-                            // This guard arbitrates acoustic-clock endpoints only. A
-                            // Smart-Turn COMPLETE is final on both routes, as it already
-                            // was wherever the verdict bound.
+                            // Weak/ineligible native audio keeps the final-caption cue
+                            // gate even when Smart Turn supplied the short proposal.
                             // DEADLINE never lets the final transcript defer or
                             // re-lengthen an endpoint: it is an ingredient of the
                             // seal (produced by finish() above), never a re-judgment.
                             if (reason == "trailing_silence" && turnStopPolicy != TurnStopPolicy.DEADLINE &&
-                                !smartVerdictBinding && !smartComplete &&
+                                !smartVerdictBinding && (!smartComplete || (captionOnly && !nativeVerdictEligible)) &&
                                 endpoint.silenceMs < legacyEndpoint.silenceMs &&
                                 rawFinal.isNotBlank() && !TranscriptContent.isSoundOnly(rawFinal)) {
                                 val finalCue = AdaptiveTurnEnd().also { it.update(TranscriptContent.speech(rawFinal), nowMs()) }.decision(nowMs())
@@ -652,7 +661,15 @@ class AudioTurnCapture(
                             // final words as a segment and continue on the same hardware reader.
                             fun frontierDrainPending(): Boolean =
                                 (if (nativePause != null || endpointObserver != null) speechQueue.requiresNativeEndpointDrain(audioBytes) else speechQueue.requiresEndpointDrain(audioAt)) &&
-                                (transcriber is SegmentedTranscriber || endpointObserver != null)
+                                (transcriber is SegmentedTranscriber || endpointObserver != null) ||
+                                    // The ready-listener re-enters this owner with the last
+                                    // classified frame; it cannot pull PCM already queued by
+                                    // the microphone producer. On native LEGACY COMPLETE,
+                                    // keep the seal pending while the reader still reports an
+                                    // unacknowledged frontier so that frame is classified and
+                                    // retained before the next endpoint evaluation.
+                                    (captionOnly && turnStopPolicy != TurnStopPolicy.DEADLINE && smartComplete &&
+                                        input.stoppedUnconsumedPcmBytes?.let { it > 0 } == true)
                             fun needsFinalizationDrain(): Boolean = reason == "trailing_silence" &&
                                 (if (smartVerdictBinding)
                                     // The verdict keeps endpoint authority, but the seal still
