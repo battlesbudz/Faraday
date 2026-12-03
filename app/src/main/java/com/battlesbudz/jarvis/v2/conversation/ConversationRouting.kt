@@ -220,10 +220,14 @@ internal class ConversationRouting(
                     verdict.source, verdict.pAct, verdict.pRead, verdict.pChat))
             }
         } else null
-        val operatedStart = startOperatedTaskIfEligible(actionPlan, frontDoorVerdict, planningText,
-            request.conversationId, operatedTask, request.speakerActionEligible) {
-            diagnostics.record("speaker_gate operated_blocked")
-        }
+        // A direct-audio verdict is only an offer for the authoritative
+        // generation pass. It does not start a durable operated task here.
+        val operatedStart = if (!request.directVoiceAudio) {
+            startOperatedTaskIfEligible(actionPlan, frontDoorVerdict, planningText,
+                request.conversationId, operatedTask, request.speakerActionEligible) {
+                diagnostics.record("speaker_gate operated_blocked")
+            }
+        } else null
         if (operatedStart != null) {
             val (task, outcome) = operatedStart
             if (outcome != null) {

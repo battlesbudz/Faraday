@@ -547,9 +547,12 @@ class ConversationGenerationTest {
 
     @Test fun speakerDowngradeConjoinsFrontDoorOfferForDirectAudioAndFailOpen() = runBlocking {
         val offer = frontDoorVerdict(toolsOffered = true)
-        val (_, downgradedOffer) = generate(audio = byteArrayOf(1), asrTranscript = "Play music",
+        val (downgradedDraft, downgradedOffer) = generate(audio = byteArrayOf(1), asrTranscript = "Play music",
             frontDoor = offer, speakerActionEligible = false)
-        assertEquals(listOf(false), downgradedOffer.tools)
+        assertFalse("the authoritative generation must have tools disabled", downgradedOffer.tools.last())
+        assertEquals(1, downgradedOffer.requests.size)
+        assertTrue("speaker downgrade must discard model calls", downgradedDraft.generated.toolCalls.isEmpty())
+        assertNull(downgradedDraft.actionResultMessage)
         val (_, eligibleOffer) = generate(audio = byteArrayOf(1), asrTranscript = "Play music",
             frontDoor = offer, speakerActionEligible = true)
         assertEquals(listOf(true), eligibleOffer.tools)

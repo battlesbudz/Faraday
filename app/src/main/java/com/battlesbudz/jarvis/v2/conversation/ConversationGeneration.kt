@@ -509,6 +509,7 @@ internal class ConversationGeneration(
         if (!invocation.directVoiceAudio || draft.generated.toolCalls.isEmpty()) return null
         val steps = draft.generated.toolCalls.mapNotNull { call ->
             val request = NativeActionDecoder.decodeStrict(call) ?: return@mapNotNull null
+            if (!audioToolAllowed(request)) return@mapNotNull null
             if (!nativeToolIntentAllows(invocation, request)) {
                 diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
                     "reason=does_not_match_current_intent")
@@ -519,6 +520,14 @@ internal class ConversationGeneration(
         if (steps.isEmpty()) return null
         diagnostics.summary("Audio-native tool plan steps=${steps.map { it.request.name }}")
         return ActionTurnPlan.Ready(steps)
+    }
+
+    /** Direct-audio calls are limited to tools with an established audio path. */
+    private fun audioToolAllowed(request: ActionRequest): Boolean = when (request.name) {
+        // Read-only phone status and media controls are the direct-audio
+        // allowlist. Other tools require a transcript-backed routed plan.
+        "read_battery", "media_control" -> true
+        else -> false
     }
 
     /**
@@ -559,16 +568,15 @@ internal class ConversationGeneration(
      * audio focus. When the turn carries a final ASR transcript,
      * [FinalVoiceToolGuard] — the same spoken-request check routed and
      * frozen voice plans already pass — must also admit the step before it
-     * may execute. Two bounds are deliberate. run_in_sandbox is exempt: a
-     * model-proposed sandbox call never dispatches from the plan;
-     * it parks for Battles's exact approval of the
-     * command text, which is its verification. And with no transcript
-     * there is no recognized text to match against, so a voice
-     * turn fails closed.
+     * may execute. With no transcript, only the established direct-audio
+     * allowlist remains eligible; a model-emitted sandbox command therefore
+     * cannot form a plan. Routed sandbox commands use the separate literal
+     * extraction path and are unaffected.
      */
     private fun nativeToolIntentAllows(invocation: ConversationInvocation, request: ActionRequest): Boolean {
-        if (request.name == "run_in_sandbox") return true
-        val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() } ?: return invocation.voiceAudio == null
+        val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() }
+            ?: return invocation.voiceAudio == null ||
+                (invocation.directVoiceAudio && audioToolAllowed(request))
         return FinalVoiceToolGuard.allows(recognized, request.name, request.arguments)
     }
 
@@ -644,7 +652,17 @@ internal class ConversationGeneration(
         val audioPlan = if (routedPlan == null) audioPlanFromCalls(draft) else null
         val frontDoorPlan = if (routedPlan == null && audioPlan == null) frontDoorPlanFromCalls(draft) else null
         val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
-            ?: return ExecutedActions(emptyList(), emptyList())
+        if (plan == null) {
+            // A direct-audio model call without recognized text fails closed
+            // as an explicit unverified-action handback. With final ASR, a
+            // call that mismatches intent simply remains a no-plan draft;
+            // it must not acquire an action result or a retry-generated plan.
+            if (invocation.directVoiceAudio && invocation.asrTranscript.isNullOrBlank() &&
+                draft.generated.toolCalls.isNotEmpty()) {
+                draft.actionResultMessage = "I couldn't verify the requested phone actions."
+            }
+            return ExecutedActions(emptyList(), emptyList())
+        }
         if (draft.generated.toolCalls.isEmpty()) {
             draft.actionResultMessage = "I couldn't verify the requested phone actions."
             return ExecutedActions(plan.steps, emptyList())
@@ -753,6 +771,7 @@ internal class ConversationGeneration(
         if (draft.generated.toolCalls.isEmpty() ||
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
             AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
+        if (invocation.directVoiceAudio && draft.generated.toolCalls.isNotEmpty()) return
         val answer = draft.answer
         modelSession.reset()
         answer.engine.setToolsEnabled(false)
