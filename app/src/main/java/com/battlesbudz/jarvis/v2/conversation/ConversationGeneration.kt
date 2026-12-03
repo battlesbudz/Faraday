@@ -643,19 +643,18 @@ internal class ConversationGeneration(
             frontDoorPlanFromCalls(draft) else null
         val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
         if (plan == null) {
-            // A blank no-ASR app-open proposal is the established direct-
-            // audio verification handback. Rejected calls with recognized
-            // speech and other no-ASR call types have no result here, so the
-            // invalid-draft retry can answer without tools. Battery remains
-            // an explicit no-ASR handback regardless of draft text.
-            val emptyNoTranscriptAppOpen = invocation.directVoiceAudio &&
+            // An empty no-ASR direct-audio tool proposal is a terminal
+            // verification handback, regardless of the proposed tool name.
+            // Recognized speech keeps its null-result policy when the call
+            // fails admission; battery remains an explicit no-ASR handback
+            // even when the model also produced answer text.
+            val emptyNoTranscriptDirectAudioCall = invocation.directVoiceAudio &&
                 invocation.asrTranscript.isNullOrBlank() &&
                 draft.generated.toolCalls.isNotEmpty() &&
-                AssistantText.forDisplay(draft.generated.text).isBlank() &&
-                draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it)?.name == "open_app" }
+                AssistantText.forDisplay(draft.generated.text).isBlank()
             val unverifiedBatteryCall = invocation.directVoiceAudio && invocation.asrTranscript.isNullOrBlank() &&
                 draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it)?.name == "read_battery" }
-            if (emptyNoTranscriptAppOpen || unverifiedBatteryCall) {
+            if (emptyNoTranscriptDirectAudioCall || unverifiedBatteryCall) {
                 draft.actionResultMessage = "I couldn't verify the requested phone actions."
             }
             return ExecutedActions(emptyList(), emptyList())
@@ -765,12 +764,14 @@ internal class ConversationGeneration(
             invocation.nativeSpeculation != null && invocation.asrTranscript?.isNotBlank() == true &&
             draft.actionName == null && draft.generated.toolCalls.isNotEmpty() &&
             AssistantText.forDisplay(draft.generated.text).isBlank()
-        val retryableNoTranscriptDirectAudioCall = invocation.directVoiceAudio &&
-            invocation.asrTranscript.isNullOrBlank() && draft.actionResultMessage == null &&
-            draft.generated.toolCalls.isNotEmpty()
+        val rejectedRecognizedVoiceCallWithoutAnswer = invocation.voiceAudio != null &&
+            invocation.nativeSpeculation == null && invocation.asrTranscript?.isNotBlank() == true &&
+            draft.actionName == null && draft.generated.toolCalls.isNotEmpty() &&
+            AssistantText.forDisplay(draft.generated.text).isBlank()
         if (draft.generated.toolCalls.isEmpty() ||
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
-            (AssistantText.forDisplay(draft.generated.text).isNotBlank() && !retryableNoTranscriptDirectAudioCall)) return
+            rejectedRecognizedVoiceCallWithoutAnswer ||
+            AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
         val answer = draft.answer
         modelSession.reset()
         answer.engine.setToolsEnabled(false)
