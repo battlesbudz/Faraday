@@ -141,14 +141,16 @@ class VoiceSessionController(
 
     /** Atomically records one Omni user/audio turn and its stable paired reply. */
     @Synchronized internal fun appendOmniTurn(callId: String, replyId: String, userText: String, replyText: String,
-        latency: com.battlesbudz.jarvis.v2.diagnostics.TurnLatency): Boolean {
+        latency: com.battlesbudz.jarvis.v2.diagnostics.TurnLatency,
+        metrics: com.battlesbudz.jarvis.v2.diagnostics.ReplyMetrics): Boolean {
         if (activeCall?.id != callId || replyId.isBlank()) return false
         val call = requireActiveCall()
         if (call.transcript.any { it.replyId == replyId }) return false
         val now = nowMs()
         val entries = call.transcript + TranscriptEntry("You", userText, now, complete = true) +
             TranscriptEntry("Jarvis", replyText, now, complete = true, latency = latency, replyId = replyId,
-                delivery = SpeechDelivery(replyId, state = SpeechDeliveryState.COMPLETED), generationComplete = true)
+                delivery = SpeechDelivery(replyId, state = SpeechDeliveryState.COMPLETED), generationComplete = true,
+                metrics = metrics)
         activeCall = call.copy(transcript = entries)
         captionInputVersion++
         checkpoint()

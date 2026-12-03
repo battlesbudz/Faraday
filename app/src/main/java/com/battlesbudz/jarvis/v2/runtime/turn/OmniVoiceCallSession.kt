@@ -92,6 +92,8 @@ internal interface OmniCallSpeechOutput : AutoCloseable {
     val firstSoundAtMonotonicMs: Long?
     /** Shorts written to the track since [beginTurn]; 0 when the output does not track writes. */
     val writtenShortsThisTurn: Long get() = 0L
+    /** Speech frames the playback head has actually passed since [beginTurn]; 0 when the output cannot measure playback. */
+    val playedFramesThisTurn: Long get() = 0L
     /** Playback starvations (AudioTrack underruns) observed so far this turn; 0 when the output cannot measure them. */
     val supplyGapsThisTurn: Int get() = 0
     val rebufferCountThisTurn: Int get() = 0
@@ -326,7 +328,9 @@ internal class OmniVoiceCallSession(
     /** Runs one turn. With U6 wired, the capture runs for the whole call and a
      * confirmed barge-in stops the answer at its next step boundary; the
      * interrupting turn is then the next turn. A barged-in answer is recorded
-     * as the assistant message up to the tokens it generated. */
+     * as the assistant message only up to what was actually played (the engine
+     * trims a stopped turn's text to the played frames), so the history never
+     * contains words the user did not hear. */
     suspend fun runTurn(): OmniCallAnswer {
         check(started && !closed) { "omni_call_session_not_active" }
         if (!isCallActive()) throw CancellationException("omni_voice_call_ended")

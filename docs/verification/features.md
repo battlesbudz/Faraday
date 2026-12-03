@@ -1,5 +1,19 @@
 # Feature and acceptance map
 
+## LFM3-Omni GPU LM + transcript/metrics fix round — implementation status
+
+On Qualcomm devices, the LM decoder is attempted on GPU with FP16 and
+quantized-FC operations allowed; runner creation automatically retries with
+the existing CPU options after any GPU failure. Runtime-path diagnostics now
+report the LM path actually selected. Stopped Omni turns record only the text
+portion covered by played frames, measured from the playback head and
+snapshotted at flush. Omni replies now carry `ReplyMetrics`, so the per-message
+footer renders.
+
+Device validation pending — GPU speed (RTF on a 250+ frame generation), the
+heard-only transcript after an interruption, and the footer on device are NOT
+yet validated; CI/emulator coverage does not measure GPU performance.
+
 ## LFM3-Omni build 1997 fix round — implementation status
 
 The Omni PCM queue is bounded at eight chunks and uses producer backpressure;

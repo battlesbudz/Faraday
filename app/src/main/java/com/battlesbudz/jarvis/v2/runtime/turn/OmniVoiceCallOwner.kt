@@ -12,6 +12,7 @@ import com.battlesbudz.jarvis.v2.ai.OmniAudioEncoder
 import com.battlesbudz.jarvis.v2.ai.OmniBundleComponents
 import com.battlesbudz.jarvis.v2.ai.OmniChatPrompt
 import com.battlesbudz.jarvis.v2.ai.OmniCodecStatePlan
+import com.battlesbudz.jarvis.v2.ai.OmniHeardText
 import com.battlesbudz.jarvis.v2.ai.OmniRuntime
 import com.battlesbudz.jarvis.v2.ai.OmniSpeechGenerator
 import com.battlesbudz.jarvis.v2.ai.OmniSpeechOutputFactory
@@ -320,6 +321,7 @@ internal class OmniVoiceCallOwnerImpl(
                             val userText = event.transcriptText ?: pendingOmniTranscripts.remove(turnId).orEmpty()
                             if (callId != null) voiceSessionController.appendOmniTurn(
                                 callId, turnId, userText, answer.text, turnLatency,
+                                OmniTurnLatency.replyMetrics(event.endpointAtMs, turnLatency),
                             )
                         }
                     }
@@ -468,7 +470,7 @@ internal class OmniVoiceCallOwnerImpl(
             val engine = OmniCallEngineImpl(components, encoder, speechStack, sink, dispatchToolCalls)
             // U8: record the concrete driver/accelerator actually selected for this call.
             diagnosticRecorder.recordOmniRuntimePath(
-                "CompiledModel depth=${depthAcceleratorLabel()} lm=CPU audio-encoder=CPU codec=CPU"
+                "CompiledModel depth=${depthAcceleratorLabel()} lm=${components.lmAcceleratorLabel} audio-encoder=CPU codec=CPU"
             )
             diagnosticRecorder.recordOmniPrep("stackReady model=${spec.id}")
             // The full stack built: the weight caches this load wrote are
@@ -713,6 +715,8 @@ internal class OmniCallEngineImpl(
         // come from the same catalog the resident profile attaches for Gemma.
         val tools = MobileActionToolDefinitions.all()
         val textIds = ArrayList<Int>()
+        // The turn's interleaved generation sequence (text tokens plus one AUDIO_OUT per speech frame, control tokens dropped) — the basis for trimming a stopped turn to what was played.
+        val sequence = ArrayList<Int>()
         var lastToken = -1
         // Decoded text of the current generation round only; the watch and
         // the per-round parse both read this, while textIds keeps the whole
@@ -810,6 +814,9 @@ internal class OmniCallEngineImpl(
                         )
                         observedPositions = components.runner.pos
                         speechFrames += result.frames.size
+                        for (token in result.tokens) {
+                            if (token == OmniSpeechTokens.AUDIO_OUT || token !in CONTROL_TOKENS) sequence += token
+                        }
                         generationFinished = result.finished
                         generationStopped = result.stopped
                     }
@@ -863,7 +870,20 @@ internal class OmniCallEngineImpl(
         // Tool-call markup is never answer text: strip complete blocks and
         // any trailing incomplete block, so neither the transcript nor the
         // spoken continuation can carry it.
-        val text = stripToolCallMarkup(components.tokenizer.decode(textIds.toIntArray())).trim()
+        val fullText = stripToolCallMarkup(components.tokenizer.decode(textIds.toIntArray())).trim()
+        // A stopped turn (barge-in, hang-up, cap) records only what was
+        // actually played: the full generated text was never all heard, and
+        // history must not carry words the user never heard. Uninterrupted
+        // turns record the full text exactly as before.
+        val text = if (generationStopped || shouldStop()) {
+            stripToolCallMarkup(
+                components.tokenizer.decode(
+                    OmniHeardText.heardTokenIds(sequence, output.playedFramesThisTurn).toIntArray()
+                )
+            ).trim()
+        } else {
+            fullText
+        }
         return OmniCallAnswer(
             text = text,
             graphTimingsMs = mapOf(
@@ -970,6 +990,7 @@ internal class OmniAudioTrackOutput(
     @Volatile private var playCalledAt: Long? = null
     @Volatile private var firstWriteCompleteAt: Long? = null
     @Volatile private var firstHeadBaseline = 0L
+    @Volatile private var playedFramesSnapshot: Long? = null
     @Volatile private var rebufferCount = 0
     @Volatile private var rebufferStartedAt: Long? = null
     @Volatile private var rebufferTotalMs = 0L
@@ -1009,6 +1030,15 @@ internal class OmniAudioTrackOutput(
     override val rebufferTotalMsThisTurn: Long get() = rebufferTotalMs
     override val writtenShortsThisTurn: Long
         get() = synchronized(lock) { writtenFrames - turnStartWrittenFrames }
+    // The playback head shares the written-frames domain documented on pendingPcm;
+    // stopAndFlush snapshots it because flush resets the head.
+    override val playedFramesThisTurn: Long
+        get() {
+            playedFramesSnapshot?.let { return it }
+            val audioTrack = synchronized(lock) { track } ?: return 0L
+            val head = runCatching { audioTrack.playbackHeadPosition.toLong() }.getOrDefault(firstHeadBaseline)
+            return (head - firstHeadBaseline).coerceAtLeast(0)
+        }
     override val supplyGapsThisTurn: Int
         get() {
             val audioTrack = synchronized(lock) { track } ?: return 0
@@ -1020,6 +1050,7 @@ internal class OmniAudioTrackOutput(
         synchronized(lock) {
             turnStartWrittenFrames = writtenFrames
             firstHeadBaseline = turnStartWrittenFrames
+            playedFramesSnapshot = null
             stopped = false
             firstSound = null
             playCalledAt = null
@@ -1185,6 +1216,10 @@ internal class OmniAudioTrackOutput(
             stopped = true
             playbackPolicy.stop()
             firstHeadJob?.cancel()
+            track?.let { audioTrack ->
+                val head = runCatching { audioTrack.playbackHeadPosition.toLong() }.getOrDefault(firstHeadBaseline)
+                playedFramesSnapshot = (head - firstHeadBaseline).coerceAtLeast(0)
+            }
             // flush() resets the playback head to zero: flushed audio never
             // renders, so drop it and restart frame accounting.
             pendingPcm.clear()

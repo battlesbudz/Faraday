@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.battlesbudz.jarvis.v2.diagnostics.ReplyMetrics
 import com.battlesbudz.jarvis.v2.runtime.turn.OmniCallAnswer
 import com.battlesbudz.jarvis.v2.runtime.turn.OmniTurnLatency
 
@@ -12,10 +13,12 @@ class VoiceSessionControllerTest {
         val controller = VoiceSessionController(MemoryStore())
         val call = controller.beginCall()
         val latency = OmniTurnLatency.build(1L, null, emptyMap(), 2L, OmniCallAnswer("reply"))
-        assertTrue(controller.appendOmniTurn(call.id, "omni-1", "", "reply", latency))
+        val metrics = ReplyMetrics(estimatedTokensPerSecond = 2.0)
+        assertTrue(controller.appendOmniTurn(call.id, "omni-1", "", "reply", latency, metrics))
         assertTrue(controller.updateUserTranscriptForReply(call.id, "omni-1", "recognized" , expectedText = ""))
         assertEquals(listOf("recognized", "reply"), controller.currentTranscript().map { it.text })
-        assertFalse(controller.appendOmniTurn(call.id, "omni-1", "duplicate", "duplicate", latency))
+        assertEquals(metrics, controller.currentTranscript().last().metrics)
+        assertFalse(controller.appendOmniTurn(call.id, "omni-1", "duplicate", "duplicate", latency, metrics))
         assertFalse(controller.updateUserTranscriptForReply("stale", "omni-1", "wrong"))
     }
 

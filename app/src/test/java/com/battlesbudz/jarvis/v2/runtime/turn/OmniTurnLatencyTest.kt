@@ -35,6 +35,14 @@ class OmniTurnLatencyTest {
         assertEquals(8, pass.estimatedTokens)
         assertEquals(2.0, pass.estimatedTokensPerSecond!!, 0.0)
         assertEquals(false, pass.prepared)
+
+        val metrics = OmniTurnLatency.replyMetrics(1234L, latency)
+        assertEquals(1234L, metrics.modelSubmittedAtMs)
+        assertEquals(1534L, metrics.firstRawTokenAtMs)
+        assertEquals(1234L, metrics.speechEndedAtMs)
+        assertEquals(1801L, metrics.firstReplyPlaybackAtMs)
+        assertEquals(2.0, metrics.estimatedTokensPerSecond!!, 0.0)
+        assertNull(metrics.estimatedOutputTokens)
     }
 
     @Test fun missingTimingsRemainUnknownAndNonPositiveGenerationHasNoSpeed() {
@@ -50,6 +58,14 @@ class OmniTurnLatencyTest {
         assertNull(missing.passes.single().firstTokenMs)
         assertNull(missing.passes.single().totalMs)
         assertNull(missing.passes.single().estimatedTokensPerSecond)
+        val missingMetrics = OmniTurnLatency.replyMetrics(1234L, missing)
+        assertEquals(1234L, missingMetrics.modelSubmittedAtMs)
+        assertEquals(1234L, missingMetrics.speechEndedAtMs)
+        assertNull(missingMetrics.firstRawTokenAtMs)
+        assertNull(missingMetrics.firstReplyPlaybackAtMs)
+        assertNull(missingMetrics.estimatedTokensPerSecond)
+        assertNull(missingMetrics.estimatedOutputTokens)
+        assertNull(missingMetrics.nativeAudioTiming)
 
         val zeroGeneration = OmniTurnLatency.build(
             endpointAtMs = 2L,

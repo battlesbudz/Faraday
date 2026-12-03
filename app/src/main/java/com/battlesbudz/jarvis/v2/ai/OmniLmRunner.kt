@@ -39,7 +39,13 @@ internal class OmniLmRunner(
     onStage: (String) -> Unit = {},
 ) : AutoCloseable {
     private val decoder = createOmniGraph(decoderFile, options, environment, "decoder", onStage)
-    private val embedder = createOmniGraph(embedderFile, embedderOptions, environment, "embedder", onStage)
+    private val embedder = try {
+        createOmniGraph(embedderFile, embedderOptions, environment, "embedder", onStage)
+    } catch (failure: Throwable) {
+        // A partially constructed GPU runner must release its decoder before the CPU retry.
+        runCatching { decoder.close() }
+        throw failure
+    }
     val prefillLengths = knownPrefill.sortedArrayDescending()
     private val stateNames = knownState
     // No getInputTensorType calls anywhere in this init: builds 1944–1965
@@ -52,23 +58,30 @@ internal class OmniLmRunner(
     val hiddenSize = statePlan.hiddenSize
     val cacheLength = statePlan.cacheLength
     private val sets: Array<Map<String, TensorBuffer>> = run {
-        // Build 1947 went silent somewhere in this init tail (state-buffer
-        // creation + reset) after embedderCreated, with no managed failure
-        // on record. Breadcrumb each phase — with the total state
-        // footprint — so a recurrence names the exact step it died in.
-        val totalStateBytes = stateSizes.values.sumOf { it.toLong() } * 4L
-        onStage("stage1=stateTypesReady count=${stateNames.size} totalBytes=$totalStateBytes")
-        onStage("stage1=stateBuffersStarted")
-        val created = arrayOf(stateNames.associateWith { decoder.createOutputBuffer(it, "decode") })
-        onStage("stage1=stateBuffersCreated")
-        created
+        try {
+            // Build 1947 went silent somewhere in this init tail (state-buffer
+            // creation + reset) after embedderCreated, with no managed failure
+            // on record. Breadcrumb each phase — with the total state
+            // footprint — so a recurrence names the exact step it died in.
+            val totalStateBytes = stateSizes.values.sumOf { it.toLong() } * 4L
+            onStage("stage1=stateTypesReady count=${stateNames.size} totalBytes=$totalStateBytes")
+            onStage("stage1=stateBuffersStarted")
+            val created = arrayOf(stateNames.associateWith { decoder.createOutputBuffer(it, "decode") })
+            onStage("stage1=stateBuffersCreated")
+            created
+        } catch (failure: Throwable) {
+            // Construction can fail after both native graphs exist; the runtime retries on CPU.
+            runCatching { decoder.close() }
+            runCatching { embedder.close() }
+            throw failure
+        }
     }
     private val zeros = HashMap<Int, FloatArray>()
-    private val decEmb = decoder.createInputBuffer("embeddings", "decode")
-    private val decPos = decoder.createInputBuffer("input_pos", "decode")
-    private val decMask = decoder.createInputBuffer("mask", "decode")
-    private val decHidden = decoder.createOutputBuffer("hidden", "decode")
-    private val decLogits = decoder.createOutputBuffer("logits", "decode")
+    private val decEmb = constructionStep { decoder.createInputBuffer("embeddings", "decode") }
+    private val decPos = constructionStep { decoder.createInputBuffer("input_pos", "decode") }
+    private val decMask = constructionStep { decoder.createInputBuffer("mask", "decode") }
+    private val decHidden = constructionStep { decoder.createOutputBuffer("hidden", "decode") }
+    private val decLogits = constructionStep { decoder.createOutputBuffer("logits", "decode") }
     private val decMaskRow = FloatArray(cacheLength) { MASK_FILL }
     private val decodeMaps: Pair<Map<String, TensorBuffer>, Map<String, TensorBuffer>> = run {
         val inputs = HashMap<String, TensorBuffer>(stateNames.size + 3)
@@ -80,20 +93,33 @@ internal class OmniLmRunner(
     }
     private class Prefill(val emb: TensorBuffer, val pos: TensorBuffer, val mask: TensorBuffer, val hidden: TensorBuffer, val maskData: FloatArray)
     private val prefills = HashMap<Int, Prefill>()
-    private val embIn = embedder.createInputBuffer("token_ids", "embedder")
-    private val embOut = embedder.createOutputBuffer("embeddings", "embedder")
+    private val embIn = constructionStep { embedder.createInputBuffer("token_ids", "embedder") }
+    private val embOut = constructionStep { embedder.createOutputBuffer("embeddings", "embedder") }
     var pos: Int = 0
         private set
     private var logitsValid = false
 
+    /** A later native buffer failure must release both graphs before a CPU retry. */
+    private fun <T> constructionStep(create: () -> T): T = try {
+        create()
+    } catch (failure: Throwable) {
+        runCatching { close() }
+        throw failure
+    }
+
     init {
-        require(prefillLengths.isNotEmpty() && prefillLengths.last() == 1) { "invalid decoder prefill signatures" }
-        require(stateNames.isNotEmpty()) { "decoder has no KV/conv state" }
-        onStage("stage1=ioBuffersReady")
-        onStage("stage1=resetStarted")
-        reset()
-        onStage("stage1=resetDone")
-        onStage("stage1=runnerReady")
+        try {
+            require(prefillLengths.isNotEmpty() && prefillLengths.last() == 1) { "invalid decoder prefill signatures" }
+            require(stateNames.isNotEmpty()) { "decoder has no KV/conv state" }
+            onStage("stage1=ioBuffersReady")
+            onStage("stage1=resetStarted")
+            reset()
+            onStage("stage1=resetDone")
+            onStage("stage1=runnerReady")
+        } catch (failure: Throwable) {
+            runCatching { close() }
+            throw failure
+        }
     }
 
     fun reset() {

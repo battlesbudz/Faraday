@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.ai
 
 import android.content.Context
+import android.os.Build
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -61,6 +62,26 @@ internal object OmniRuntime {
                 ).absolutePath,
             )
         }
+
+    /**
+     * GPU attempt for the LM decoder only; the embedder and every other Omni
+     * graph stay on the existing CPU options. Any failure falls back to the
+     * exact CPU options used before this round (see [OmniLmPathSelection]).
+     */
+    fun gpuLmOptions(): CompiledModel.Options =
+        CompiledModel.Options(Accelerator.GPU).apply {
+            gpuOptions = CompiledModel.GpuOptions(
+                precision = CompiledModel.GpuOptions.Precision.FP16,
+                allowSrcQuantizedFcConvOps = true,
+            )
+        }
+
+    /** Same Qualcomm eligibility predicate as the call owner's depth graph. */
+    fun lmGpuEligible(): Boolean {
+        val hardware = Build.HARDWARE ?: ""
+        val soc = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL ?: "" else ""
+        return hardware.contains("qcom", ignoreCase = true) || soc.contains("SM8")
+    }
 
     private const val CACHE_EPOCH_FILE = "cache_epoch"
     private const val STACK_LOAD_FLAG_FILE = "stack_load_in_progress"
@@ -318,13 +339,29 @@ internal object OmniRuntime {
             worker.submit<OmniBundleComponents> {
                 val env = createEnvironment()
                 onStage("stage1=environmentReady")
-                val runner = OmniLmRunner(
-                    decoder, embedder,
-                    cpuOptions(decoder, "decoder", weightCacheDir),
-                    cpuOptions(embedder, "embedder", weightCacheDir),
-                    env, knownPrefill, knownState, statePlan, onStage,
+                val (runner, lmAcceleratorLabel) = OmniLmPathSelection.create(
+                    gpuEligible = lmGpuEligible(),
+                    createGpu = {
+                        OmniLmRunner(
+                            decoder, embedder,
+                            gpuLmOptions(),
+                            cpuOptions(embedder, "embedder", weightCacheDir),
+                            env, knownPrefill, knownState, statePlan, onStage,
+                        )
+                    },
+                    createCpu = {
+                        OmniLmRunner(
+                            decoder, embedder,
+                            cpuOptions(decoder, "decoder", weightCacheDir),
+                            cpuOptions(embedder, "embedder", weightCacheDir),
+                            env, knownPrefill, knownState, statePlan, onStage,
+                        )
+                    },
+                    onFallback = { failure ->
+                        onStage("stage1=decoderGpuFallback reason=${failure.javaClass.simpleName}:${failure.message ?: "unknown"}")
+                    },
                 )
-                OmniBundleComponents(tokenizer, runner, env, worker)
+                OmniBundleComponents(tokenizer, runner, env, worker, lmAcceleratorLabel)
             }.get(CREATE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (failure: Throwable) {
             worker.shutdownNow()
@@ -348,6 +385,7 @@ internal class OmniBundleComponents(
     val runner: OmniLmRunner,
     val environment: Environment,
     internal val worker: ExecutorService,
+    val lmAcceleratorLabel: String,
 ) {
     internal val dispatcher: CoroutineDispatcher get() = worker.asCoroutineDispatcher()
 
@@ -365,6 +403,34 @@ internal class OmniBundleComponents(
 
     private companion object {
         const val CLOSE_TIMEOUT_MS = 30_000L
+    }
+}
+
+/** Which accelerator path built the LM runner, and the fallback between them. */
+internal object OmniLmPathSelection {
+    const val GPU_LABEL = "GPU-fp16"
+    const val CPU_LABEL = "CPU"
+
+    /**
+     * Builds the LM runner on the GPU path when [gpuEligible]; any failure
+     * from the GPU attempt is reported to [onFallback] and the CPU build
+     * runs instead, so a device whose GPU delegate rejects the decoder
+     * graph behaves exactly as it did before the GPU attempt existed. A
+     * failure of the CPU build itself propagates.
+     */
+    fun <T> create(
+        gpuEligible: Boolean,
+        createGpu: () -> T,
+        createCpu: () -> T,
+        onFallback: (Throwable) -> Unit,
+    ): Pair<T, String> {
+        if (!gpuEligible) return createCpu() to CPU_LABEL
+        return try {
+            createGpu() to GPU_LABEL
+        } catch (failure: Throwable) {
+            onFallback(failure)
+            createCpu() to CPU_LABEL
+        }
     }
 }
 
