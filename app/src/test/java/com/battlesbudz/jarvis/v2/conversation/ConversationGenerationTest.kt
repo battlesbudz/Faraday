@@ -50,12 +50,20 @@ class ConversationGenerationTest {
         override fun inputContextDescription() = "fake"
         // Real flip semantics: a transition returns true, a no-op returns false.
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             events.add("tools:$enabled")
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode): Boolean {
+            if (liveConversationModeTag == mode) return false
+            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+            liveConversationModeTag = mode
+            return true
         }
         private fun result(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, audio, benchmarkPurpose))
@@ -83,11 +91,19 @@ class ConversationGenerationTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.UNKNOWN
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode): Boolean {
+            if (liveConversationModeTag == mode) return false
+            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+            liveConversationModeTag = mode
+            return true
         }
         private fun result(prompt: String, emit: (String) -> Unit): GenerationResult {
             requests.add(prompt)
@@ -467,7 +483,7 @@ class ConversationGenerationTest {
         assertTrue(events.none { it.startsWith("execute:") })
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("could not be read"))
-        assertEquals(listOf(true, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertEquals("A fresh answer.", draft.generated.text)
         assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
         assertNull(draft.actionName)
@@ -500,7 +516,7 @@ class ConversationGenerationTest {
         val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3))
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("could not be read"))
-        assertEquals(listOf(true, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertEquals("A fresh answer.", draft.generated.text)
         assertNull(draft.actionResultMessage)
     }
@@ -585,7 +601,7 @@ class ConversationGenerationTest {
         // function of the same inputs the production path uses, so
         // computing it here yields the identical string.
         val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
-        val submitted = probePrompt.assemble("Hello", null, emptyList(), true, null, null, null, 10_000).text
+        val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
         var resets = 0
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
@@ -609,7 +625,7 @@ class ConversationGenerationTest {
         // the tools-enabled authoritative pass that can emit the action.
         // The turn must drain the speculation and run that pass instead.
         val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
-        val submitted = probePrompt.assemble("Hello", null, emptyList(), true, null, null, null, 10_000).text
+        val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
         var resets = 0
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
@@ -625,7 +641,7 @@ class ConversationGenerationTest {
         assertEquals("promoted prose must never stand in for the authoritative tools-enabled pass",
             2, backend.requests.size)
         assertTrue(backend.requests.all { it.audio === wav })
-        assertEquals(listOf(true, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertTrue(candidate.closeAndDrain())
     }
 
@@ -648,7 +664,7 @@ class ConversationGenerationTest {
             val events = mutableListOf<String>()
             val backend = Backend(events)
             val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
-            val submitted = probePrompt.assemble("Hello", null, emptyList(), true, null, null, null, 10_000).text
+            val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             var rollbacks = 0
@@ -705,7 +721,7 @@ class ConversationGenerationTest {
             assertEquals("rejected speculation must fall through to the authoritative tools-enabled pass",
                 2, backend.requests.size)
             // The policy transition runs only after the blocked rollback drained.
-            assertEquals(listOf(true, false), backend.tools)
+            assertEquals(listOf(true), backend.tools)
             assertTrue(events.indexOf("rollback_returned") < events.indexOf("tools:true"))
             assertEquals(1, rollbacks)
             assertTrue(candidate.closeAndDrain())

@@ -19,6 +19,7 @@ import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkProvenance
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkSubmission
 import com.battlesbudz.jarvis.v2.memory.MemoryDeliveryFence
+import com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -99,11 +100,19 @@ class AudioAccessRefusalTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.UNKNOWN
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode): Boolean {
+            if (liveConversationModeTag == mode) return false
+            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+            liveConversationModeTag = mode
+            return true
         }
         private fun result(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, audio, benchmarkPurpose))
@@ -172,8 +181,9 @@ class AudioAccessRefusalTest {
         assertEquals(3, backend.requests.size)
         assertTrue(backend.requests.all { it.audio === audio })
         assertTrue(backend.requests.last().prompt.contains("IS attached to this message"))
+        assertFalse(backend.requests.last().prompt.contains(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
-        assertEquals(listOf(true, false, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertEquals("A fresh answer.", draft.generated.text)
         assertNull(draft.actionResultMessage)
     }
@@ -198,8 +208,9 @@ class AudioAccessRefusalTest {
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.all { it.audio === audio })
         assertTrue(backend.requests.last().prompt.contains("IS attached to this message"))
+        assertFalse(backend.requests.last().prompt.contains(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
-        assertEquals(listOf(true, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertEquals("What don't you want, sir? Tell me and I will stop.", draft.generated.text)
         assertNull(draft.actionResultMessage)
     }
@@ -359,7 +370,8 @@ class AudioAccessRefusalTest {
         assertEquals(1, f.backend.requests.size)
         assertSame(audio, f.backend.requests.single().audio)
         assertTrue(f.backend.requests.single().prompt.contains("IS attached to this message"))
-        assertEquals(listOf(false), f.backend.tools)
+        assertFalse(f.backend.requests.single().prompt.contains(GemmaAudioInputPolicy.REQUEST))
+        assertEquals(listOf(true), f.backend.tools)
         assertEquals(1, f.resets)
         assertEquals("A fresh answer.", draft.cleanedResponse)
     }
@@ -373,6 +385,7 @@ class AudioAccessRefusalTest {
         assertEquals(1, f.backend.requests.size)
         assertSame(audio, f.backend.requests.single().audio)
         assertTrue(f.backend.requests.single().prompt.contains("IS attached to this message"))
+        assertFalse(f.backend.requests.single().prompt.contains(GemmaAudioInputPolicy.REQUEST))
         assertEquals(AudioAccessRefusal.FALLBACK, draft.cleanedResponse)
     }
 

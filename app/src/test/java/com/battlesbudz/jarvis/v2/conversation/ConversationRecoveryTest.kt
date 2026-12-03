@@ -272,14 +272,14 @@ class ConversationRecoveryTest {
         assertTrue(f.backend.tools.isEmpty())
     }
 
-    @Test fun repetitionRepairDisablesToolsRetainsDirectAudioAndClearsNativeContext() = runBlocking {
+    @Test fun repetitionRepairRetainsDirectAudioModeAndClearsNativeContext() = runBlocking {
         val guard = VoiceRepetitionGuard("Tell me something useful.", "Old answer.") {}
         val audio = byteArrayOf(1, 2, 3)
         val f = Fixture(guard = guard, directAudio = true, voiceAudio = audio)
         f.backend.outputs += result("A fresh answer.")
         val draft = f.draft("Old answer.")
         f.recovery.recover(draft)
-        assertEquals(listOf(false), f.backend.tools)
+        assertEquals(listOf(true), f.backend.tools)
         assertEquals("audio", f.backend.requests.single().mode)
         assertArrayEquals(audio, f.backend.requests.single().bytes)
         assertEquals(PipelineBenchmarkPurpose.RETRY, f.backend.requests.single().purpose)

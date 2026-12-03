@@ -17,11 +17,11 @@ class CaptionPublicationFenceTest {
         val call = controller.beginCall("conversation")
         val boundary = queue.captionBoundary(call.id)
         init {
-            controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT)
-            controller.beginReply(call.id, "answer")
+            controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "capture")
+            controller.beginReply(call.id, "answer", captureId = "capture")
             controller.updateReplyText(call.id, "answer", "Already delivered answer", finished = true)
         }
-        val ticket = requireNotNull(controller.captionTicket(call.id, "answer", GemmaAudioInputPolicy.PENDING_TRANSCRIPT))
+        val ticket = requireNotNull(controller.captionTicket(call.id, "answer", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "capture"))
         var farewellEffects = 0
         suspend fun oldFarewell(beforeCommit: () -> Unit = {}) = fence.publishWhenResolved({ controller.currentCallId() == call.id }) { claim ->
             beforeCommit()

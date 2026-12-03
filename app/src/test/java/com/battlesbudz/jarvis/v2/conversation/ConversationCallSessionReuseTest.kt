@@ -31,6 +31,7 @@ import org.junit.Test
 class ConversationCallSessionReuseTest {
     private class Backend(script: List<GenerationResult>) : ConversationBackend {
         val requests = mutableListOf<String>()
+        val audioInputs = mutableListOf<ByteArray>()
         val tools = mutableListOf<Boolean>()
         private val results = ArrayDeque(script)
         override val modelId = "fake"
@@ -40,6 +41,7 @@ class ConversationCallSessionReuseTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.UNKNOWN
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
@@ -50,7 +52,7 @@ class ConversationCallSessionReuseTest {
             requests.add(prompt); return results.removeFirst()
         }
         override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
-            requests.add(prompt); return results.removeFirst()
+            requests.add(prompt); audioInputs.add(audioBytes); return results.removeFirst()
         }
         override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
             error("Unexpected image input")
@@ -98,7 +100,7 @@ class ConversationCallSessionReuseTest {
         }
     }
 
-    @Test fun residentDirectAudioTurnSubmitsOnlyTheCurrentRequest() = runBlocking {
+    @Test fun residentDirectAudioTurnSubmitsAudioWithoutUserRoleBoilerplate() = runBlocking {
         val backend = Backend(listOf(GenerationResult("A fresh answer.", 1, null)))
         val h = Harness(backend, resident = true, toolsOn = true)
         val history = listOf(ChatEntry("You", "Tell me a joke."), ChatEntry("Jarvis", "A joke about a lake."))
@@ -106,8 +108,8 @@ class ConversationCallSessionReuseTest {
         // The whole submission is the current request: persona, dialogue and
         // the call-start supporting context already live in the resident
         // native conversation and are not re-prefilled.
-        assertEquals(listOf(GemmaAudioInputPolicy.REQUEST), backend.requests)
-        assertTrue(backend.requests.single().length < 600)
+        assertEquals(listOf(""), backend.requests)
+        assertArrayEquals(byteArrayOf(1, 2, 3), backend.audioInputs.single())
         // Tools were already enabled, so the turn performed no policy flip
         // and no reset: the one setToolsEnabled call is the no-op check.
         assertEquals(listOf(true), backend.tools)
@@ -117,13 +119,13 @@ class ConversationCallSessionReuseTest {
         assertEquals("A fresh answer.", draft.generated.text)
     }
 
-    @Test fun freshDirectAudioTurnSubmitsTheFullPromptAndFlipsToolsOn() = runBlocking {
+    @Test fun freshDirectAudioTurnSeedsTheFullPromptWithoutRequestBoilerplate() = runBlocking {
         val backend = Backend(listOf(GenerationResult("A fresh answer.", 1, null)))
         val h = Harness(backend, resident = false, toolsOn = false)
         h.generate(GemmaAudioInputPolicy.REQUEST, byteArrayOf(1, 2, 3))
         val prompt = backend.requests.single()
         assertTrue(prompt.contains(VoiceResponsePolicy.instructions))
-        assertTrue(prompt.contains("Current user message:\n" + GemmaAudioInputPolicy.REQUEST))
+        assertFalse(prompt.contains(GemmaAudioInputPolicy.REQUEST))
         assertTrue(prompt.length > 1_200)
         assertEquals(listOf(true), backend.tools)
     }
@@ -136,11 +138,11 @@ class ConversationCallSessionReuseTest {
         val h = Harness(backend, resident = true, toolsOn = true)
         val draft = h.generate(GemmaAudioInputPolicy.REQUEST, byteArrayOf(1, 2, 3))
         assertEquals(2, backend.requests.size)
-        assertEquals(GemmaAudioInputPolicy.REQUEST, backend.requests[0])
+        assertEquals("", backend.requests[0])
         // The guard reset before regenerating, so its retry re-seeds the
         // full prompt (persona + request) and appends the correction.
         assertTrue(backend.requests[1].contains(VoiceResponsePolicy.instructions))
-        assertTrue(backend.requests[1].contains(GemmaAudioInputPolicy.REQUEST))
+        assertFalse(backend.requests[1].contains(GemmaAudioInputPolicy.REQUEST))
         assertTrue(backend.requests[1].endsWith(AudioAccessRefusal.CORRECTION))
         assertEquals(1, h.resets)
         assertEquals("A clear answer.", draft.generated.text)
@@ -153,7 +155,7 @@ class ConversationCallSessionReuseTest {
         val h = Harness(backend, resident = true, toolsOn = true)
         val draft = h.generate(GemmaAudioInputPolicy.REQUEST, byteArrayOf(1, 2, 3))
         assertEquals(2, backend.requests.size)
-        assertEquals(GemmaAudioInputPolicy.REQUEST, backend.requests[0])
+        assertEquals("", backend.requests[0])
         assertTrue(backend.requests[1].contains(VoiceResponsePolicy.instructions))
         assertTrue(backend.requests[1].contains("The previous output contained an invalid tool call."))
         assertEquals(1, h.resets)

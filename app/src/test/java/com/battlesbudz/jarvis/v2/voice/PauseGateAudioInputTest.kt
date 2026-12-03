@@ -23,7 +23,11 @@ class PauseGateAudioInputTest {
     }
 
     @Test fun acousticGateHasNoTranscriberOrConfirmationCallbackInItsApi() {
-        val names = PauseGateAudioInput::class.java.constructors.single().parameterTypes.map { it.name }
+        val publicConstructors = PauseGateAudioInput::class.java.constructors.filterNot { constructor ->
+            constructor.parameterTypes.lastOrNull()?.name == "kotlin.jvm.internal.DefaultConstructorMarker"
+        }
+        assertEquals(1, publicConstructors.size)
+        val names = publicConstructors.single().parameterTypes.map { it.name }
         assertFalse(names.any { it.contains("Transcriber") || it.contains("onConfirmed", ignoreCase = true) })
         assertFalse(PauseGateAudioInput::class.java.methods.any { it.name.contains("confirm", ignoreCase = true) })
     }

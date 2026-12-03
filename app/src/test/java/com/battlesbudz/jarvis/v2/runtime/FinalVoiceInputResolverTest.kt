@@ -25,19 +25,32 @@ import org.junit.Test
  */
 class FinalVoiceInputResolverTest {
     private class FakeEngine(
-        override val hasFixedVoicePreface: Boolean = false,
+        val hasFixedVoicePreface: Boolean = false,
         private val behaviour: suspend (call: Int) -> GenerationResult
     ) : FinalVoiceTranscriptionEngine {
         override val modelId = "fake-model"
         override val audioEnabled = true
         override var benchmarkPurpose = PipelineBenchmarkPurpose.ANSWER
         val toolPolicyCalls = mutableListOf<Boolean>()
+        val modes = mutableListOf<com.battlesbudz.jarvis.v2.ai.NativeConversationMode>()
+        var liveMode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         var generateCalls = 0
         override suspend fun setToolsEnabled(enabled: Boolean) { toolPolicyCalls += enabled }
         override suspend fun generateAudio(prompt: String, audioPcm: ByteArray,
             onStreamToken: (String) -> Unit): GenerationResult {
             generateCalls++
             return behaviour(generateCalls)
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode) {
+            if (liveMode == mode) return
+            liveMode = mode
+            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+        }
+        override suspend fun generateAudio(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+            prompt: String, audioPcm: ByteArray, onStreamToken: (String) -> Unit): GenerationResult {
+            modes += mode
+            return generateAudio(prompt, audioPcm, onStreamToken)
         }
     }
 
@@ -149,12 +162,13 @@ class FinalVoiceInputResolverTest {
         assertEquals(2, resets.get())
     }
 
-    @Test fun residentFlagIgnoredForFixedVoicePrefaceConversation() {
+    @Test fun residentFixedPrefaceConfirmationKeepsTheDirectAudioMode() {
         val resets = AtomicInteger()
         val engine = FakeEngine(hasFixedVoicePreface = true) { words("what time is it") }
         val result = confirm(resolver(engine, resets), resident = true)
         assertEquals(GemmaAudioInputPolicy.REQUEST, result.text)
-        assertEquals(listOf(false), engine.toolPolicyCalls)
-        assertEquals(2, resets.get())
+        assertTrue(engine.toolPolicyCalls.isEmpty())
+        assertEquals(listOf(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO), engine.modes)
+        assertEquals(0, resets.get())
     }
 }

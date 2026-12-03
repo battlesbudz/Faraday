@@ -186,11 +186,19 @@ class VisionPerceptionClaimTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.UNKNOWN
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode): Boolean {
+            if (liveConversationModeTag == mode) return false
+            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+            liveConversationModeTag = mode
+            return true
         }
         private fun result(prompt: String, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, benchmarkPurpose))
@@ -378,7 +386,7 @@ class VisionPerceptionClaimTest {
         f.recovery.recover(draft)
         assertEquals(1, f.backend.requests.size)
         assertTrue(f.backend.requests.single().prompt.contains("cannot see anything right now"))
-        assertEquals(listOf(false), f.backend.tools)
+        assertEquals(listOf(true), f.backend.tools)
         assertEquals(1, f.resets)
         assertEquals(HONEST_REGEN, draft.cleanedResponse)
     }
@@ -592,7 +600,8 @@ class VisionPerceptionClaimTest {
         val draft = generateDirectAudio(backend, summaryLines = lines)
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.contains("cannot see anything right now"))
-        assertEquals(listOf(true, false), backend.tools)
+        assertFalse(backend.requests.last().prompt.contains(GemmaAudioInputPolicy.REQUEST))
+        assertEquals(listOf(true), backend.tools)
         assertEquals(HONEST_REGEN, draft.generated.text)
         assertTrue(lines.any { it.contains("outcome=regenerated stage=generation " +
             "trigger=direct_audio_claim") })
@@ -638,7 +647,7 @@ class VisionPerceptionClaimTest {
             GenerationResult(HONEST_REGEN, 1, null)))
         val draft = generateDirectAudio(backend, summaryLines = lines)
         assertEquals(3, backend.requests.size)
-        assertEquals(listOf(true, false, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertTrue(lines.any { it.contains("does_not_match_current_intent") })
         assertEquals(HONEST_REGEN, draft.generated.text)
         assertTrue(lines.any { it.contains("outcome=regenerated stage=generation " +
@@ -653,6 +662,7 @@ class VisionPerceptionClaimTest {
         val draft = generateDirectAudio(backend, summaryLines = lines)
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.contains("cannot see anything right now"))
+        assertFalse(backend.requests.last().prompt.contains(GemmaAudioInputPolicy.REQUEST))
         assertEquals(HONEST_REGEN, draft.generated.text)
         assertTrue(lines.any { it.contains("outcome=regenerated stage=generation " +
             "trigger=direct_audio_claim") })

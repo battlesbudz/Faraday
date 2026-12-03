@@ -151,10 +151,12 @@ class ConversationContextPreparationTest {
         val voiceRouted = requireNotNull(router.route(voice, f.reply, actions) {})
         assertSame(cold, voiceRouted.frontDoor)
         assertEquals(listOf("Play some music" to "new topic"), seen)
-        assertTrue(summaries.single().startsWith("Front door verdict label=cold toolsOffered=true"))
+        assertTrue(summaries.single().startsWith("Front door verdict label=cold toolsOffered=false"))
 
         val blank = request("audio request boilerplate", "  ", direct = true)
-        assertNull(requireNotNull(router.route(blank, f.reply, actions) {}).frontDoor)
+        val blankVerdict = requireNotNull(router.route(blank, f.reply, actions) {}).frontDoor
+        assertEquals("caption_gate", blankVerdict?.source)
+        assertFalse(requireNotNull(blankVerdict).toolsOffered)
         assertEquals(1, seen.size)
         val absent = request("audio request boilerplate", null, direct = true)
         assertNull(requireNotNull(router.route(absent, f.reply, actions) {}).frontDoor)
@@ -361,7 +363,7 @@ class ConversationContextPreparationTest {
         // Voice turns cap the packet total and each record; other turns keep
         // the general snapshot (asserted by every pre-existing test here,
         // whose fixtures record no capped call).
-        assertEquals(listOf(Triple(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST,
+        assertEquals(listOf(Triple("",
             ConversationContextPreparation.VOICE_MEMORY_BUDGET_MAX_CHARS,
             ConversationContextPreparation.VOICE_MEMORY_ENTRY_MAX_CHARS)), f.memory.cappedCalls)
         assertEquals(800, ConversationContextPreparation.VOICE_MEMORY_BUDGET_MAX_CHARS)

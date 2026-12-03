@@ -40,7 +40,7 @@ internal class ConversationRecovery(
     private suspend fun recoverLocalFactuality(draft: ConversationDraft) {
         draft.answer.turnOwnership?.checkCurrent()
         val answer = draft.answer
-        val prompt = answer.invocation.prompt
+        val prompt = if (answer.directAudio) "" else answer.invocation.prompt
         val engine = answer.engine
         val reply = answer.reply
         val turnPrompt = answer.turnPrompt
@@ -140,7 +140,7 @@ internal class ConversationRecovery(
     private suspend fun recoverReferenceGap(draft: ConversationDraft) {
         draft.answer.turnOwnership?.checkCurrent()
         val answer = draft.answer
-        val prompt = answer.invocation.prompt
+        val prompt = if (answer.directAudio) "" else answer.invocation.prompt
         val engine = answer.engine
         val reply = answer.reply
         val turnPrompt = answer.turnPrompt
@@ -270,7 +270,7 @@ internal class ConversationRecovery(
     private suspend fun recoverRepetition(draft: ConversationDraft) {
         draft.answer.turnOwnership?.checkCurrent()
         val answer = draft.answer
-        val prompt = answer.invocation.prompt
+        val prompt = if (answer.directAudio) "" else answer.invocation.prompt
         val engine = answer.engine
         val reply = answer.reply
         val turnPrompt = answer.turnPrompt
@@ -360,7 +360,7 @@ internal class ConversationRecovery(
         val engine = answer.engine
         resetNative("recovery_audio_access_refusal")
         answer.repetitionGuard?.discardPending()
-        val prompt = answer.turnPrompt.build(answer.invocation.prompt, null, answer.promptHistory,
+        val prompt = answer.turnPrompt.build(if (answer.directAudio) "" else answer.invocation.prompt, null, answer.promptHistory,
             seedContext = true) + AudioAccessRefusal.CORRECTION
         engine.ensureMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
@@ -436,7 +436,7 @@ internal class ConversationRecovery(
         val engine = answer.engine
         resetNative("recovery_vision_perception_claim")
         answer.repetitionGuard?.discardPending()
-        val prompt = answer.turnPrompt.build(answer.invocation.prompt, null, answer.promptHistory,
+        val prompt = answer.turnPrompt.build(if (answer.directAudio) "" else answer.invocation.prompt, null, answer.promptHistory,
             seedContext = true) + VisionPerceptionClaim.CORRECTION
         engine.ensureMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY

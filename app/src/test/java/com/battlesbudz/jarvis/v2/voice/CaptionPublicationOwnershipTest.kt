@@ -18,10 +18,10 @@ class CaptionPublicationOwnershipTest {
         val call = controller.beginCall("conversation")
         val boundary = queue.captionBoundary(call.id)
         init {
-            controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT)
-            controller.beginReply(call.id, "reply")
+            controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "capture")
+            controller.beginReply(call.id, "reply", captureId = "capture")
         }
-        val ticket = requireNotNull(controller.captionTicket(call.id, "reply", GemmaAudioInputPolicy.PENDING_TRANSCRIPT))
+        val ticket = requireNotNull(controller.captionTicket(call.id, "reply", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "capture"))
         fun publish(text: String, farewell: Boolean = false, effect: () -> Unit = {}) =
             queue.publishWithoutNextInput(boundary) {
                 controller.publishCaption(ticket, text, { true }, farewell, effect)

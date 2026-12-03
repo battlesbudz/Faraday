@@ -36,6 +36,7 @@ class PiperVoiceOutputAudibilityTest {
         set(output, "audioTrack", track)
         set(output, "firstAudibleFrame", 100L)
         set(output, "playbackConfirmed", true)
+        set(output, "writtenFrames", 200L)
         assertFalse(output.hasAudiblePlayback) // Head at the first audible frame.
         track.head = 101
         assertTrue(output.hasAudiblePlayback)

@@ -21,7 +21,6 @@ internal data class ResolvedVoiceInput(val text: String, val recognitionIssue: S
 internal interface FinalVoiceTranscriptionEngine {
     val modelId: String
     val audioEnabled: Boolean
-    val hasFixedVoicePreface: Boolean
     var benchmarkPurpose: PipelineBenchmarkPurpose
     suspend fun setToolsEnabled(enabled: Boolean)
     suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode) {
@@ -41,7 +40,6 @@ internal class LiteRtFinalVoiceTranscriptionEngine(
 ) : FinalVoiceTranscriptionEngine {
     override val modelId: String get() = delegate.modelId
     override val audioEnabled: Boolean get() = delegate.audioEnabled
-    override val hasFixedVoicePreface: Boolean get() = delegate.hasFixedVoicePreface
     override var benchmarkPurpose: PipelineBenchmarkPurpose
         get() = delegate.benchmarkPurpose
         set(value) { delegate.benchmarkPurpose = value }
@@ -101,22 +99,13 @@ internal class FinalVoiceInputResolver(
             engine.benchmarkPurpose = PipelineBenchmarkPurpose.TRANSCRIPTION_FALLBACK
             reportStatus("Listening to your recorded speech with Gemma…")
             recordDiagnostic("Voice audio fallback: ${asrLabel} empty; Gemma receiving ${audio.size} bytes")
-            // Resident confirmation: on a persistent call turn (the caller only
-            // passes residentCallContext for a direct-audio turn whose session
-            // is reusable), the confirmation transcribes ON the resident
-            // conversation — no tool-policy flip (flipping resets the
-            // conversation) and no reset around the attempts — so the exchange
-            // joins the call history exactly like the post-answer resident
-            // caption does, and the answer that follows keeps its small delta
-            // prompt. On build 1785 the resets here were what forced the next
-            // answer back to a full-size prompt. The exchange is kept only
-            // when the confirmation completes normally with no tool-call
-            // output; any failure, timeout, cancellation, or tool call falls
-            // back to the reset below, so a partial or tool exchange can never
-            // survive into the call context. A fixed-voice-preface conversation
-            // excludes itself, as in the generation layer's reuse policy: its
-            // audio path rewrites the prompt, so it is never the resident one.
-            val resident = residentCallContext && !engine.hasFixedVoicePreface
+            // Resident confirmation stays in the call-owned direct-audio mode.
+            // That mode carries both the fixed voice instruction and tools in one
+            // native configuration; changing to ordinary text here would reset
+            // the live call context before the answer. Keep only a clean,
+            // tool-free completion. Any failure or tool-call output takes the
+            // reset path below so partial or tool exchanges cannot survive.
+            val resident = residentCallContext
             var completedCleanly = false
             var sawToolCalls = false
             return try {
@@ -131,7 +120,8 @@ internal class FinalVoiceInputResolver(
                             if (resident) "policy=resident_confirmation_no_reset" else "toolsEnabled=false")
                         comparison?.put("asr_attempts", attempt)
                         comparison?.mark("asr_submit")
-                        val heard = engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT,
+                        val heard = engine.generateAudio(if (resident) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+                            else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT,
                             VoiceTranscriptResolver.instructions, audio, { token ->
                                 if (token.isNotBlank()) comparison?.mark("asr_first_token")
                             })
