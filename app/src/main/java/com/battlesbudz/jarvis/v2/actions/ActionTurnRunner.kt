@@ -2,7 +2,6 @@ package com.battlesbudz.jarvis.v2.actions
 
 import com.battlesbudz.jarvis.v2.ai.ToolCall
 import java.util.concurrent.CancellationException
-import org.json.JSONObject
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.yield
@@ -147,18 +146,9 @@ class ActionTurnRunner(
      * still enforces the batch sequence afterwards, and no other tool or
      * argument gets this tolerance.
      */
-    private fun sanitizedOpenAppDecode(call: ToolCall, remaining: List<ActionTurnPlan.Step>): ActionRequest? {
-        if (call.name != "open_app") return null
-        val json = runCatching { JSONObject(call.arguments) }.getOrNull() ?: return null
-        val args = when {
-            json.has("args") && json.opt("args") is JSONObject && json.length() == 1 -> json.getJSONObject("args")
-            else -> json
-        }
-        if (!args.has("package")) return null
-        val stripped = JSONObject(args.toString()).apply { remove("package") }
-        val decoded = NativeActionDecoder.decodeStrict(ToolCall(call.name, stripped.toString())) ?: return null
-        return decoded.takeIf { candidate -> remaining.any { step -> same(candidate, step.request) } }
-    }
+    private fun sanitizedOpenAppDecode(call: ToolCall, remaining: List<ActionTurnPlan.Step>): ActionRequest? =
+        NativeActionDecoder.decodeOpenAppDroppingPackage(call)
+            ?.takeIf { candidate -> remaining.any { step -> same(candidate, step.request) } }
 }
 
 /** Complete explicit phone plans already have exact authority; no model acknowledgements are needed. */

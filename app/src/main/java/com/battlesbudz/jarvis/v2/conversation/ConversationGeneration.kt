@@ -511,7 +511,8 @@ internal class ConversationGeneration(
         val invocation = draft.answer.invocation
         if (!invocation.directVoiceAudio || draft.generated.toolCalls.isEmpty()) return null
         val steps = draft.generated.toolCalls.mapNotNull { call ->
-            val request = NativeActionDecoder.decodeStrict(call) ?: run {
+            val request = NativeActionDecoder.decodeStrict(call)
+                ?: NativeActionDecoder.decodeOpenAppDroppingPackage(call) ?: run {
                 recordToolRejection(draft, call.name, call.arguments,
                     "the tool call could not be read")
                 return@mapNotNull null
