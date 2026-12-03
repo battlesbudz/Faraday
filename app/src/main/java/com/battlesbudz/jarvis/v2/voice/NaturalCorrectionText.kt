@@ -28,7 +28,7 @@ object NaturalCorrectionText {
             .filter { clause ->
                 val normalized = RecognizedInterruptionWords.words(clause).joinToString(" ")
                 val playbackPhrase = " ${playback.joinToString(" ")} "
-                normalized.isNotBlank() && !PlaybackEchoText.resemblesPlayback(normalized, playback) &&
+                normalized.isNotBlank() && !PlaybackEchoText.resemblesPlayback(RecognizedInterruptionWords.words(normalized), playback) &&
                     !playbackPhrase.contains(" $normalized ")
             }.joinToString(" ").ifBlank { null }
     }
