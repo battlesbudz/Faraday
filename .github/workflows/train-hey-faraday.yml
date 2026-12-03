@@ -68,13 +68,18 @@ jobs:
           ls -la piper-sample-generator/models/
 
       - name: Pronunciation check (choose spelling by Whisper transcript)
-        if: inputs.spelling == ''
-        run: python training/hey-faraday/pipeline.py pronunciation
+        run: |
+          if [ -n "${{ inputs.spelling }}" ]; then
+            echo "${{ inputs.spelling }}" > "$WW_WORK/spelling.txt"
+            echo "spelling forced by input: ${{ inputs.spelling }}"
+          else
+            python training/hey-faraday/pipeline.py pronunciation
+          fi
 
       - name: Generate samples (positives, hard negatives, eval sets)
         run: |
-          if [ -n "${{ inputs.spelling }}" ]; then SPELL="--spelling ${{ inputs.spelling }}"; else SPELL=""; fi
-          python training/hey-faraday/pipeline.py generate --samples "${{ inputs.samples || '1500' }}" $SPELL
+          SAMPLES="${{ inputs.samples }}"; SAMPLES="${SAMPLES:-1500}"
+          python training/hey-faraday/pipeline.py generate --samples "$SAMPLES"
 
       - name: Download background and evaluation data
         run: python training/hey-faraday/pipeline.py backgrounds
@@ -83,7 +88,9 @@ jobs:
         run: python training/hey-faraday/pipeline.py features
 
       - name: Train MixedNet model
-        run: python training/hey-faraday/pipeline.py train --steps "${{ inputs.steps || '10000' }}"
+        run: |
+          STEPS="${{ inputs.steps }}"; STEPS="${STEPS:-10000}"
+          python training/hey-faraday/pipeline.py train --steps "$STEPS"
 
       - name: Evaluate streaming model (threshold sweep)
         run: python training/hey-faraday/pipeline.py evaluate
