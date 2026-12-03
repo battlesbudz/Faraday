@@ -506,14 +506,8 @@ class ConversationGenerationTest {
         val (draft, backend) = generate(audio)
         assertEquals(1, backend.requests.size)
         assertSame(audio, backend.requests.first().audio)
-        assertSame(audio, backend.requests.last().audio)
-        // Direct-audio intentionally offers tools on its first generation; the
-        // invalid draft retry disables them and preserves the generated answer.
-        assertEquals(listOf(true, false), backend.tools)
-        assertTrue("No-transcript direct audio keeps tools on for its first authoritative generation",
-            backend.tools.first())
-        assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
-        assertNull(draft.actionResultMessage)
+        assertEquals(listOf(true), backend.tools)
+        assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
     }
 
     @Test fun speakerIneligibleTurnDiscardsModelToolCallAndKeepsGeneratedAnswer() = runBlocking {

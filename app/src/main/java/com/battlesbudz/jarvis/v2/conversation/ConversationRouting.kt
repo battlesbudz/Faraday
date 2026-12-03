@@ -209,7 +209,11 @@ internal class ConversationRouting(
         val classifierText = if (request.directVoiceAudio) {
             request.asrTranscript?.takeIf { it.isNotBlank() }
         } else request.prompt
-        val frontDoorVerdict = if (actionPlan is ActionTurnPlan.NotAction &&
+        // Direct-audio classification always uses final ASR, even when the
+        // restored shared router has already formed a deterministic plan.
+        // Keep the classifier's verdict object intact for generation; it is
+        // an offer/veto signal, not a replacement for the routed plan.
+        val frontDoorVerdict = if ((request.directVoiceAudio || actionPlan is ActionTurnPlan.NotAction) &&
             classifierText != null && !request.comparisonActive &&
             !request.imageAttached && !request.audioAttached) {
             val previousUser = safeHistory.lastOrNull { it.role == "You" }?.text

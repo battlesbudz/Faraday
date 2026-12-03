@@ -26,7 +26,6 @@ import com.battlesbudz.jarvis.v2.vision.VisionContextFormatter
 import com.battlesbudz.jarvis.v2.vision.VisionServerSettings
 import com.battlesbudz.jarvis.v2.voice.CallVisualContext
 import com.battlesbudz.jarvis.v2.voice.FinalVoiceToolGuard
-import com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy
 import com.battlesbudz.jarvis.v2.voice.VoiceRepetitionGuard
 import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import com.battlesbudz.jarvis.v2.work.TurnOwnership
@@ -644,20 +643,19 @@ internal class ConversationGeneration(
             frontDoorPlanFromCalls(draft) else null
         val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
         if (plan == null) {
-            // Preserve the branch distinction between the canonical direct
-            // audio request and a caller that merely supplies audio to this
-            // generation entry point. The canonical blank no-ASR draft (and
-            // any blank rejected call with recognized speech) hands back for
-            // verification. Other no-ASR invalid-call drafts can reach the
-            // tools-off retry below; a battery call always retains its
-            // explicit handback.
-            val emptyInvalidAudioDraft = invocation.directVoiceAudio &&
+            // A blank no-ASR app-open proposal is the established direct-
+            // audio verification handback. Rejected calls with recognized
+            // speech and other no-ASR call types have no result here, so the
+            // invalid-draft retry can answer without tools. Battery remains
+            // an explicit no-ASR handback regardless of draft text.
+            val emptyNoTranscriptAppOpen = invocation.directVoiceAudio &&
+                invocation.asrTranscript.isNullOrBlank() &&
                 draft.generated.toolCalls.isNotEmpty() &&
                 AssistantText.forDisplay(draft.generated.text).isBlank() &&
-                (!invocation.asrTranscript.isNullOrBlank() || invocation.prompt == GemmaAudioInputPolicy.REQUEST)
+                draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it)?.name == "open_app" }
             val unverifiedBatteryCall = invocation.directVoiceAudio && invocation.asrTranscript.isNullOrBlank() &&
                 draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it)?.name == "read_battery" }
-            if (emptyInvalidAudioDraft || unverifiedBatteryCall) {
+            if (emptyNoTranscriptAppOpen || unverifiedBatteryCall) {
                 draft.actionResultMessage = "I couldn't verify the requested phone actions."
             }
             return ExecutedActions(emptyList(), emptyList())
