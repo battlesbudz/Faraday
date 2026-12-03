@@ -33,7 +33,9 @@ class ActionTurnRunner(
     fun validateBatch(plan: ActionTurnPlan.Ready, completed: List<Receipt>, calls: List<ToolCall>): Batch {
         if (plan.batteryCondition != null) return Batch.Rejected("A battery condition needs a fresh Android reading before dispatch.")
         val remaining = plan.steps.drop(completed.size)
-        val decoded = calls.map { NativeActionDecoder.decodeStrict(it) }
+        val decoded = calls.map { call ->
+            NativeActionDecoder.decodeStrict(call) ?: sanitizedOpenAppDecode(call, remaining)
+        }
         if (decoded.any { it == null }) return Batch.Rejected()
         val requests = decoded.filterNotNull()
         // Screen mutations (D23), browse_submit (D11) and run_in_sandbox
@@ -96,7 +98,8 @@ class ActionTurnRunner(
         val reported = mutableListOf<ActionRequest>()
         var next = 0
         for (request in requests) {
-            val expected = remaining.getOrNull(next)?.request
+            val expectedStep = remaining.getOrNull(next)
+            val expected = expectedStep?.request
             if (expected != null && same(request, expected)) {
                 accepted += request; reported += request; next++ // explicit repeated user steps take precedence
             } else if ((completed.map { it.request } + accepted).any { same(request, it) }) {
@@ -133,6 +136,19 @@ class ActionTurnRunner(
             left.arguments["text"] == right.arguments["text"]
         else -> false
     }
+
+    /**
+     * The direct-audio plan may sanitize a model open_app call by dropping
+     * an invented package argument (the spoken app name is the authority).
+     * The strict decoder rejects that call outright for its undeclared
+     * argument, so re-decode it without the package — but only when a
+     * remaining plan step is exactly the sanitized request. validateRest
+     * still enforces the batch sequence afterwards, and no other tool or
+     * argument gets this tolerance.
+     */
+    private fun sanitizedOpenAppDecode(call: ToolCall, remaining: List<ActionTurnPlan.Step>): ActionRequest? =
+        NativeActionDecoder.decodeOpenAppDroppingPackage(call)
+            ?.takeIf { candidate -> remaining.any { step -> same(candidate, step.request) } }
 }
 
 /** Complete explicit phone plans already have exact authority; no model acknowledgements are needed. */
