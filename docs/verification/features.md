@@ -7475,3 +7475,30 @@ the user only and do not answer questions about Jarvis. Unit coverage lives in
 `AssistantLaunchVerificationTest`, `ToolIntentHardBlockTest`,
 `FinalVoiceToolGuardTest`, `ConversationGenerationTest`, and memory packet tests.
 Physical device, real-model and acoustic coverage is not established here.
+## Whisper transcript-of-record finalization — 2 December 2026
+
+Every caption-only endpoint now calls `finish()` when its transcriber exists,
+including Smart Turn COMPLETE and the formerly idle-caption path. Smart Turn
+still binds the endpoint under DEADLINE; the final decode runs at the same
+finalization point as ordinary ASR, before the existing drain check. The drain,
+endpointing and capture frontier are unchanged, so this preserves their existing
+audio coverage and latency behavior. An empty last partial no longer counts as
+a final transcript when audio is held: `AsyncWhisperSession.finish()` performs
+a fresh decode; non-empty exact-window partial reuse remains intact. Blank-turn
+decode evidence now carries finalization status/reason, and every non-correction
+turn gets `caption_finalization` evidence.
+
+Pinned by JVM tests: `NativeCaptionCaptureTest` (idle and pending caption
+endpoints finalize decoded text; Smart Turn COMPLETE always finishes; no
+capture-level idle retirement), `SmartTurnAudioEndpointTest` (COMPLETE keeps
+the stop verdict and decodes the final text), `AsyncWhisperSessionTest` (blank
+partial triggers a fresh final decode while a non-blank exact-window partial is
+reused), and `FinalWhisperFarewellSnapshotTest` (idle-finalized evidence is
+eligible only with final decoded text). `IdleWhisperCaptionTest` continues to
+pin the transcriber-level retire/resume mechanism.
+
+Not established here: Android integration, real Whisper inference, or physical
+device audio. The previously observed 8,381 ms capture completion remains
+unexplained at the predicate level; this change deliberately adds no drain
+timeout and does not alter the finalization drain.
+

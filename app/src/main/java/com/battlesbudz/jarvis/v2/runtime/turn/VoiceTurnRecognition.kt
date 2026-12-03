@@ -203,9 +203,13 @@ internal class VoiceTurnRecognition(
                 "asr=$asrTranscript\nresolved=$transcript")
         if (asrTranscript.isBlank()) {
             diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_decode",
-                prepared.activeCapture.finalRecognitionEvidence ?: "attempted=0 decoded=0 emptyReason=no_segments noSpeechMeasure=unavailable")
+                (prepared.activeCapture.finalRecognitionEvidence ?: "attempted=0 decoded=0 emptyReason=no_segments noSpeechMeasure=unavailable") +
+                    " finalAsrStatus=${prepared.correction?.finalAsrStatus ?: prepared.activeCapture.finalAsrStatus}" +
+                    " captionFinalizationReason=${prepared.correction?.captionFinalizationReason ?: prepared.activeCapture.captionFinalizationReason}")
             diagnosticRecorder.recordImportant("Voice audio fallback finished: chars=${transcript.length} source=gemma")
         }
+        if (prepared.correction == null) diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "caption_finalization",
+            "finalAsrStatus=${prepared.activeCapture.finalAsrStatus} captionFinalizationReason=${prepared.activeCapture.captionFinalizationReason}")
         if (!prepared.directAudioTurn && recognitionIssue == null && transcript.isNotBlank()) {
             memory.capture(prepared.correction?.utteranceId ?: request.asrTurnId, conversationHistory.current.value.id,
                 prepared.expectedCallId, if (prepared.correction?.origin == com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED)
