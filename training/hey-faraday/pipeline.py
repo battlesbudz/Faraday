@@ -1,0 +1,843 @@
+#!/usr/bin/env python3
+"""Hey Faraday microWakeWord training pipeline.
+
+Replicates the upstream microWakeWord basic training notebook
+(ohf-voice/micro-wake-word @ 4665173) as scripted stages so it can run
+unattended on GitHub Actions:
+
+  pronunciation  Pick the piper-sample-generator spelling whose samples
+                 transcribe back as "hey faraday" most reliably (Whisper).
+  generate       Bulk positive samples + phonetically confusable hard
+                 negatives, plus held-out and cross-voice eval positives.
+  backgrounds    MIT RIRs + capped AudioSet / FMA background pools (16 kHz).
+  features       Augmented spectrogram feature sets (notebook recipe) and
+                 the pre-generated negative spectrogram sets.
+  train          MixedNet training via microwakeword.model_train_eval.
+  evaluate       Streaming quantized-model evaluation: threshold sweep for
+                 recall (held-out, noisy, cross-voice) and false accepts
+                 per hour on long-form negative audio.
+
+All data lives under $WW_WORK (default ~/ww-work); only final artifacts
+are copied into ./out for upload. Every stage prints the counts it
+produced; a stage that cannot do its job exits non-zero rather than
+silently degrading the dataset.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+WORK = Path(os.environ.get("WW_WORK", str(Path.home() / "ww-work")))
+PSG = WORK / "piper-sample-generator"  # rhasspy/piper-sample-generator clone
+SAMPLES_DIR = WORK / "generated_samples"
+NEG_CLIPS_DIR = WORK / "generated_negatives"
+EVAL_POS_DIR = WORK / "eval_pos_raw"
+EVAL_VOICE_DIR = WORK / "eval_pos_voices"
+OUT_DIR = Path(__file__).resolve().parent / "out"
+
+TARGET_TEXT = "hey faraday"
+SPELLING_CANDIDATES = ["hey faraday", "hey fairaday", "hey farraday", "hey faruhday"]
+HARD_NEGATIVE_PHRASES = [
+    "hey jarvis",
+    "hey faraway",
+    "hey fair day",
+    "hey friday",
+    "okay faraday",
+    "hey farad",
+    "hey sarah day",
+]
+
+
+def log(msg):
+    print(f"[pipeline] {msg}", flush=True)
+
+
+def run(cmd, cwd=None):
+    log("$ " + " ".join(str(c) for c in cmd) + (f"  (cwd={cwd})" if cwd else ""))
+    subprocess.run([str(c) for c in cmd], cwd=cwd, check=True)
+
+
+def generate_samples(phrase, count, batch, output_dir):
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    run(
+        [
+            sys.executable,
+            PSG / "generate_samples.py",
+            phrase,
+            "--max-samples",
+            count,
+            "--batch-size",
+            batch,
+            "--output-dir",
+            output_dir,
+        ],
+        cwd=WORK,
+    )
+    wavs = sorted(output_dir.glob("*.wav"))
+    log(f"generated {len(wavs)} clips for {phrase!r} in {output_dir}")
+    if len(wavs) < count * 0.9:
+        raise SystemExit(f"sample generation shortfall for {phrase!r}: {len(wavs)}/{count}")
+    return wavs
+
+
+def normalize_text(text):
+    import re
+
+    text = text.lower()
+    text = re.sub(r"[^a-z ]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+# ---------------------------------------------------------------- pronunciation
+def stage_pronunciation(args):
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel("base.en", device="cpu", compute_type="int8")
+    report = {}
+    best = None
+    for spelling in SPELLING_CANDIDATES:
+        out = WORK / "gen_check" / spelling.replace(" ", "_")
+        wavs = generate_samples(spelling, 24, 24, out)
+        exact = contains = 0
+        transcripts = []
+        for wav in wavs:
+            segments, _ = model.transcribe(str(wav), language="en", beam_size=1)
+            text = normalize_text(" ".join(s.text for s in segments))
+            transcripts.append(text)
+            if text == TARGET_TEXT:
+                exact += 1
+            if "faraday" in text and text.startswith("hey"):
+                contains += 1
+        rate = exact / len(wavs)
+        report[spelling] = {
+            "clips": len(wavs),
+            "exact_match_rate": rate,
+            "hey_faraday_contains_rate": contains / len(wavs),
+            "sample_transcripts": transcripts[:6],
+        }
+        log(f"spelling {spelling!r}: exact={rate:.2f} contains={contains/len(wavs):.2f}")
+        if best is None or rate > report[best]["exact_match_rate"]:
+            best = spelling
+    (WORK / "pronunciation_report.json").write_text(json.dumps(report, indent=2))
+    if report[best]["exact_match_rate"] < 0.5:
+        raise SystemExit(
+            f"no spelling transcribes reliably as {TARGET_TEXT!r}; best {best!r} "
+            f"at {report[best]['exact_match_rate']:.2f} - refusing to train on a "
+            "mispronounced phrase"
+        )
+    (WORK / "spelling.txt").write_text(best)
+    log(f"chosen spelling: {best!r}")
+
+
+# ---------------------------------------------------------------- generate
+def stage_generate(args):
+    spelling = args.spelling
+    if not spelling and (WORK / "spelling.txt").exists():
+        spelling = (WORK / "spelling.txt").read_text().strip()
+    if not spelling:
+        raise SystemExit("no spelling chosen; run pronunciation first or pass --spelling")
+    log(f"bulk positives with spelling {spelling!r}: {args.samples} clips")
+    wavs = generate_samples(spelling, args.samples, 100, SAMPLES_DIR)
+    # Deterministic held-out eval set: every 10th clip, capped at 200.
+    EVAL_POS_DIR.mkdir(parents=True, exist_ok=True)
+    held_out = wavs[9::10][:200]
+    for wav in held_out:
+        shutil.move(str(wav), EVAL_POS_DIR / wav.name)
+    log(f"held out {len(held_out)} eval positives; {len(wavs) - len(held_out)} remain for training")
+
+    total_neg = 0
+    per_phrase = max(50, args.samples // 8)
+    for phrase in HARD_NEGATIVE_PHRASES:
+        generate_samples(phrase, per_phrase, 50, NEG_CLIPS_DIR / phrase.replace(" ", "_"))
+        total_neg += per_phrase
+    log(f"generated ~{total_neg} hard-negative clips across {len(HARD_NEGATIVE_PHRASES)} phrases")
+
+    _generate_cross_voice_eval()
+
+
+def _generate_cross_voice_eval():
+    """Eval-only positives from piper-tts voices never used in training."""
+    import urllib.request
+
+    voices = {
+        "en_US-amy-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium",
+        "en_US-ryan-high": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high/en_US-ryan-high",
+        "en_GB-alan-medium": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/en_GB-alan-medium",
+    }
+    EVAL_VOICE_DIR.mkdir(parents=True, exist_ok=True)
+    voice_dir = WORK / "piper_voices"
+    voice_dir.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for name, base in voices.items():
+        onnx = voice_dir / f"{name}.onnx"
+        if not onnx.exists():
+            urllib.request.urlretrieve(base + ".onnx", onnx)
+            urllib.request.urlretrieve(base + ".onnx.json", str(onnx) + ".json")
+        for scale in ("0.9", "1.0", "1.1"):
+            for i in range(12):
+                out = EVAL_VOICE_DIR / f"{name}_{scale}_{i}.wav"
+                # piper reads text from stdin
+                subprocess.run(
+                    [sys.executable, "-m", "piper", "--model", str(onnx),
+                     "--length-scale", scale, "--output_file", str(out)],
+                    input="Hey Faraday.", text=True, cwd=WORK, check=True,
+                )
+                count += 1
+    log(f"generated {count} cross-voice eval positives")
+
+
+# ---------------------------------------------------------------- backgrounds
+def stage_backgrounds(args):
+    import numpy as np
+    import scipy.io.wavfile
+
+    WORK.mkdir(parents=True, exist_ok=True)
+
+    def write_wav(path, rate, array):
+        scipy.io.wavfile.write(str(path), rate, (np.clip(array, -1, 1) * 32767).astype(np.int16))
+
+    # MIT environmental impulse responses (streamed, capped).
+    rir_dir = WORK / "mit_rirs"
+    if not rir_dir.exists():
+        import datasets
+
+        rir_dir.mkdir(parents=True)
+        ds = datasets.load_dataset(
+            "davidscripka/MIT_environmental_impulse_responses", split="train", streaming=True
+        )
+        n = 0
+        for row in ds:
+            if n >= 600:
+                break
+            name = row["audio"]["path"].split("/")[-1]
+            write_wav(rir_dir / name, 16000, row["audio"]["array"])
+            n += 1
+        log(f"MIT RIRs saved: {n}")
+
+    # AudioSet balanced-train shard, capped conversion (long pool is unnecessary;
+    # the augmenter samples randomly).
+    audioset_dir = WORK / "audioset_16k"
+    if not audioset_dir.exists():
+        import tarfile
+        import urllib.request
+        import soundfile as sf
+
+        raw = WORK / "audioset"
+        raw.mkdir(exist_ok=True)
+        tar_path = raw / "bal_train09.tar"
+        if not tar_path.exists():
+            urllib.request.urlretrieve(
+                "https://huggingface.co/datasets/agkphysics/AudioSet/resolve/main/data/bal_train09.tar",
+                tar_path,
+            )
+        with tarfile.open(tar_path) as tar:
+            tar.extractall(raw)
+        audioset_dir.mkdir()
+        flacs = sorted(raw.glob("audio/**/*.flac"))
+        n = 0
+        for flac in flacs:
+            if n >= 5000:
+                break
+            try:
+                data, rate = sf.read(str(flac), dtype="float32", always_2d=False)
+            except Exception:
+                continue
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            data = _resample(data, rate, 16000)[: 30 * 16000]
+            write_wav(audioset_dir / (flac.stem + ".wav"), 16000, data)
+            n += 1
+        log(f"AudioSet 16k clips saved: {n} (of {len(flacs)} in shard)")
+
+    # Free Music Archive xsmall, capped conversion, 15 s per track.
+    fma_dir = WORK / "fma_16k"
+    if not fma_dir.exists():
+        import urllib.request
+        import zipfile
+        import soundfile as sf
+
+        raw = WORK / "fma"
+        raw.mkdir(exist_ok=True)
+        zip_path = raw / "fma_xs.zip"
+        if not zip_path.exists():
+            urllib.request.urlretrieve(
+                "https://huggingface.co/datasets/mchl914/fma_xsmall/resolve/main/fma_xs.zip",
+                zip_path,
+            )
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(raw)
+        fma_dir.mkdir()
+        mp3s = sorted(raw.glob("fma_small/**/*.mp3"))
+        n = 0
+        for mp3 in mp3s:
+            if n >= 2500:
+                break
+            try:
+                data, rate = sf.read(str(mp3), dtype="float32", always_2d=False)
+            except Exception:
+                continue
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            data = _resample(data, rate, 16000)[: 15 * 16000]
+            write_wav(fma_dir / (mp3.stem + ".wav"), 16000, data)
+            n += 1
+        log(f"FMA 16k clips saved: {n} (of {len(mp3s)} tracks)")
+
+    # LibriSpeech test-clean: evaluation-only negative speech (never trained on).
+    libri_dir = WORK / "neg_eval"
+    if not (libri_dir / "LibriSpeech" / "test-clean").exists():
+        import tarfile
+        import urllib.request
+
+        libri_dir.mkdir(parents=True, exist_ok=True)
+        tar_path = libri_dir / "test-clean.tar.gz"
+        if not tar_path.exists():
+            urllib.request.urlretrieve(
+                "https://www.openslr.org/resources/12/test-clean.tar.gz", tar_path
+            )
+        with tarfile.open(tar_path) as tar:
+            tar.extractall(libri_dir)
+        log("LibriSpeech test-clean extracted for the negative eval stream")
+    _disk_report()
+
+
+def _resample(data, src_rate, dst_rate):
+    if src_rate == dst_rate:
+        return data
+    from scipy.signal import resample_poly
+    from math import gcd
+
+    g = gcd(src_rate, dst_rate)
+    return resample_poly(data, dst_rate // g, src_rate // g).astype("float32")
+
+
+def _disk_report():
+    total, used, free = shutil.disk_usage(WORK)
+    log(f"disk: {free / 2**30:.1f} GiB free of {total / 2**30:.1f} GiB")
+
+
+# ---------------------------------------------------------------- features
+def _notebook_augmenter():
+    from microwakeword.audio.augmentation import Augmentation
+
+    return Augmentation(
+        augmentation_duration_s=3.2,
+        augmentation_probabilities={
+            "SevenBandParametricEQ": 0.1,
+            "TanhDistortion": 0.1,
+            "PitchShift": 0.1,
+            "BandStopFilter": 0.1,
+            "AddColorNoise": 0.1,
+            "AddBackgroundNoise": 0.75,
+            "Gain": 1.0,
+            "RIR": 0.5,
+        },
+        impulse_paths=[str(WORK / "mit_rirs")],
+        background_paths=[str(WORK / "fma_16k"), str(WORK / "audioset_16k")],
+        background_min_snr_db=-5,
+        background_max_snr_db=10,
+        min_jitter_s=0.195,
+        max_jitter_s=0.205,
+    )
+
+
+def _make_feature_set(clips_dir, out_dir, augmenter):
+    import os
+
+    from mmap_ninja.ragged import RaggedMmap
+    from microwakeword.audio.clips import Clips
+    from microwakeword.audio.spectrograms import SpectrogramGeneration
+
+    clips = Clips(
+        input_directory=str(clips_dir),
+        file_pattern="*.wav",
+        max_clip_duration_s=None,
+        remove_silence=False,
+        random_split_seed=10,
+        split_count=0.1,
+    )
+    out_dir = Path(out_dir)
+    for split, split_name, repetition, slide in (
+        ("training", "train", 2, 10),
+        ("validation", "validation", 1, 10),
+        ("testing", "test", 1, 1),
+    ):
+        split_dir = out_dir / split
+        split_dir.mkdir(parents=True, exist_ok=True)
+        spectrograms = SpectrogramGeneration(
+            clips=clips, augmenter=augmenter, slide_frames=slide, step_ms=10
+        )
+        RaggedMmap.from_generator(
+            out_dir=os.path.join(split_dir, "wakeword_mmap"),
+            sample_generator=spectrograms.spectrogram_generator(
+                split=split_name, repeat=repetition
+            ),
+            batch_size=100,
+            verbose=True,
+        )
+        log(f"feature set {out_dir.name}/{split} written")
+
+
+def stage_features(args):
+    import urllib.request
+    import zipfile
+
+    augmenter = _notebook_augmenter()
+    _make_feature_set(SAMPLES_DIR, WORK / "generated_augmented_features", augmenter)
+
+    # Hard negatives: one Clips over all confusable-phrase clips.
+    flat_neg = WORK / "generated_negatives_flat"
+    if not flat_neg.exists():
+        flat_neg.mkdir(parents=True)
+        for wav in sorted(NEG_CLIPS_DIR.rglob("*.wav")):
+            shutil.copy(str(wav), flat_neg / f"{wav.parent.name}_{wav.name}")
+    _make_feature_set(flat_neg, WORK / "generated_negative_features", augmenter)
+
+    # Pre-generated negative spectrogram sets (upstream HF dataset).
+    neg_root = WORK / "negative_datasets"
+    if not neg_root.exists():
+        neg_root.mkdir(parents=True)
+        base = "https://huggingface.co/datasets/kahrendt/microwakeword/resolve/main/"
+        always = ["dinner_party.zip", "dinner_party_eval.zip", "no_speech.zip"]
+        for fname in always:
+            _fetch_zip(base + fname, neg_root, fname)
+        # The speech set is large; include it only with comfortable disk headroom.
+        free_gib = shutil.disk_usage(WORK).free / 2**30
+        if free_gib > 12:
+            _fetch_zip(base + "speech.zip", neg_root, "speech.zip")
+            (WORK / "speech_negatives_included.txt").write_text("yes")
+            log("speech negative set included")
+        else:
+            (WORK / "speech_negatives_included.txt").write_text("no")
+            log(f"speech negative set SKIPPED: only {free_gib:.1f} GiB free (decision logged)")
+    _disk_report()
+
+
+def _fetch_zip(url, dest_dir, fname):
+    import urllib.request
+    import zipfile
+
+    zip_path = dest_dir / fname
+    if not zip_path.exists():
+        log(f"downloading {fname}")
+        urllib.request.urlretrieve(url, zip_path)
+    with zipfile.ZipFile(zip_path) as zf:
+        zf.extractall(dest_dir)
+    zip_path.unlink()
+
+
+# ---------------------------------------------------------------- train
+def stage_train(args):
+    import yaml
+
+    features = [
+        {
+            "features_dir": "generated_augmented_features",
+            "sampling_weight": 2.0,
+            "penalty_weight": 1.0,
+            "truth": True,
+            "truncation_strategy": "truncate_start",
+            "type": "mmap",
+        },
+        {
+            "features_dir": "generated_negative_features",
+            "sampling_weight": 5.0,
+            "penalty_weight": 2.0,
+            "truth": False,
+            "truncation_strategy": "truncate_start",
+            "type": "mmap",
+        },
+        {
+            "features_dir": "negative_datasets/dinner_party",
+            "sampling_weight": 10.0,
+            "penalty_weight": 1.0,
+            "truth": False,
+            "truncation_strategy": "random",
+            "type": "mmap",
+        },
+        {
+            "features_dir": "negative_datasets/no_speech",
+            "sampling_weight": 5.0,
+            "penalty_weight": 1.0,
+            "truth": False,
+            "truncation_strategy": "random",
+            "type": "mmap",
+        },
+        {
+            "features_dir": "negative_datasets/dinner_party_eval",
+            "sampling_weight": 0.0,
+            "penalty_weight": 1.0,
+            "truth": False,
+            "truncation_strategy": "split",
+            "type": "mmap",
+        },
+    ]
+    if (WORK / "speech_negatives_included.txt").exists() and (
+        WORK / "speech_negatives_included.txt"
+    ).read_text().strip() == "yes":
+        features.insert(
+            3,
+            {
+                "features_dir": "negative_datasets/speech",
+                "sampling_weight": 10.0,
+                "penalty_weight": 1.0,
+                "truth": False,
+                "truncation_strategy": "random",
+                "type": "mmap",
+            },
+        )
+    config = {
+        "window_step_ms": 10,
+        "train_dir": "trained_models/wakeword",
+        "features": features,
+        "training_steps": [args.steps],
+        "positive_class_weight": [1],
+        "negative_class_weight": [20],
+        "learning_rates": [0.001],
+        "batch_size": 128,
+        "time_mask_max_size": [0],
+        "time_mask_count": [0],
+        "freq_mask_max_size": [0],
+        "freq_mask_count": [0],
+        "eval_step_interval": 500,
+        "clip_duration_ms": 1500,
+        # Battles's priority: false accepts are the worse failure. First
+        # minimize ambient false accepts per hour toward the target, then
+        # maximize viable recall (upstream two-step weight selection).
+        "target_minimization": 1.0,
+        "minimization_metric": "ambient_false_positives_per_hour",
+        "maximization_metric": "average_viable_recall",
+    }
+    config_path = WORK / "training_parameters.yaml"
+    with open(config_path, "w") as fh:
+        yaml.dump(config, fh)
+    log(f"training config written: steps={args.steps}, feature sets={len(features)}")
+    run(
+        [
+            sys.executable, "-m", "microwakeword.model_train_eval",
+            "--training_config", config_path,
+            "--train", "1",
+            "--restore_checkpoint", "1",
+            "--test_tf_nonstreaming", "0",
+            "--test_tflite_nonstreaming", "0",
+            "--test_tflite_nonstreaming_quantized", "0",
+            "--test_tflite_streaming", "0",
+            "--test_tflite_streaming_quantized", "1",
+            "--use_weights", "best_weights",
+            "mixednet",
+            "--pointwise_filters", "64,64,64,64",
+            "--repeat_in_block", "1, 1, 1, 1",
+            "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]",
+            "--residual_connection", "0,0,0,0",
+            "--first_conv_filters", "32",
+            "--first_conv_kernel_size", "5",
+            "--stride", "3",
+        ],
+        cwd=WORK,
+    )
+    model = WORK / "trained_models/wakeword/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
+    if not model.exists():
+        raise SystemExit(f"trained model not found at {model}")
+    log(f"trained model: {model} ({model.stat().st_size} bytes)")
+
+
+# ---------------------------------------------------------------- evaluate
+THRESHOLDS = [0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.99]
+WINDOW = 5  # sliding_window_size, matches the app loader contract
+REFRACTORY_STEPS = 67  # ~2 s of 30 ms model steps after a detection
+
+
+class StreamingRunner:
+    """Runs the quantized streaming model exactly as the device does:
+    10 ms features from the C micro-frontend, 3 features per inference,
+    sliding-window average of the last 5 probabilities vs the cutoff."""
+
+    def __init__(self, model_path):
+        import tensorflow as tf
+
+        self.interp = tf.lite.Interpreter(model_path=str(model_path))
+        self.interp.allocate_tensors()
+        self.inp = self.interp.get_input_details()[0]
+        self.out = self.interp.get_output_details()[0]
+        assert list(self.inp["shape"]) == [1, 3, 40], self.inp["shape"]
+        self.scale, self.zp = self.inp["quantization"]
+        self.window = []
+
+    def _infer(self, feats3):
+        import numpy as np
+
+        q = np.clip(np.round(feats3 / self.scale) + self.zp, -128, 127).astype(np.int8)
+        self.interp.set_tensor(self.inp["index"], q.reshape(1, 3, 40))
+        self.interp.invoke()
+        out = self.interp.get_tensor(self.out["index"])
+        return float(out.reshape(-1)[0]) / 255.0
+
+    def probabilities(self, audio_int16):
+        """Full probability stream for a mono 16 kHz int16 clip."""
+        from microwakeword.audio.audio_utils import generate_features_for_clip
+
+        feats = generate_features_for_clip(audio_int16, step_ms=10)
+        probs = []
+        for i in range(0, len(feats) - 2, 3):
+            probs.append(self._infer(feats[i : i + 3]))
+        return probs
+
+    @staticmethod
+    def detections(probs, cutoff):
+        """Detection step indices under the device rule."""
+        hits = []
+        window = []
+        refractory_until = -1
+        for i, p in enumerate(probs):
+            window.append(p)
+            if len(window) > WINDOW:
+                window.pop(0)
+            if i <= refractory_until or len(window) < WINDOW:
+                continue
+            if sum(window) / WINDOW >= cutoff:
+                hits.append(i)
+                refractory_until = i + REFRACTORY_STEPS
+                window = []
+        return hits
+
+
+def _load_wav_16k(path):
+    import numpy as np
+    import soundfile as sf
+
+    data, rate = sf.read(str(path), dtype="int16", always_2d=False)
+    if data.ndim > 1:
+        data = data[:, 0]
+    if rate != 16000:
+        raise ValueError(f"{path}: sample rate {rate}, expected 16000")
+    return data.astype(np.int16)
+
+
+def _recall(model_path, clips, label):
+    """Per-clip recall at every threshold; fresh interpreter per clip."""
+    results = {t: 0 for t in THRESHOLDS}
+    n = 0
+    for clip in clips:
+        runner = StreamingRunner(model_path)
+        probs = runner.probabilities(clip)
+        for t in THRESHOLDS:
+            if StreamingRunner.detections(probs, t):
+                results[t] += 1
+        n += 1
+    log(f"recall[{label}]: n={n} " + " ".join(f"{t}:{results[t]/max(n,1):.3f}" for t in THRESHOLDS))
+    return {str(t): (results[t] / n if n else 0.0) for t in THRESHOLDS}, n
+
+
+def stage_evaluate(args):
+    import numpy as np
+
+    model = WORK / "trained_models/wakeword/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
+    if not model.exists():
+        raise SystemExit("no trained model to evaluate")
+
+    # --- positives: held-out libritts clips (clean + augmented) -------------
+    from microwakeword.audio.augmentation import Augmentation
+
+    clean_clips = [_load_wav_16k(p) for p in sorted(EVAL_POS_DIR.glob("*.wav"))]
+    augmenter = _notebook_augmenter()
+    noisy_clips = []
+    rng = np.random.default_rng(7)
+    for clip in clean_clips[:100]:
+        audio = (clip.astype(np.float32) / 32768.0)
+        noisy_clips.append(
+            np.clip(augmenter.augment_clip(audio) * 32768, -32768, 32767).astype(np.int16)
+        )
+    recall_clean, n_clean = _recall(model, clean_clips, "heldout-clean")
+    recall_noisy, _ = _recall(model, noisy_clips, "heldout-augmented")
+
+    # --- positives: cross-voice (piper-tts voices, resampled to 16 kHz) -----
+    voice_clips = []
+    for wav in sorted(EVAL_VOICE_DIR.glob("*.wav")):
+        import soundfile as sf
+
+        data, rate = sf.read(str(wav), dtype="float32", always_2d=False)
+        if data.ndim > 1:
+            data = data.mean(axis=1)
+        data = _resample(data, rate, 16000)
+        voice_clips.append(np.clip(data * 32767, -32768, 32767).astype(np.int16))
+    recall_voice, n_voice = _recall(model, voice_clips, "cross-voice")
+
+    # --- harness sanity: training-distribution positives must score high ---
+    train_clips = [_load_wav_16k(p) for p in sorted(SAMPLES_DIR.glob("*.wav"))[:60]]
+    sanity, _ = _recall(model, train_clips, "sanity-train-split")
+
+    # --- long-form negatives -------------------------------------------------
+    neg_audio = _build_negative_stream()
+    runner = StreamingRunner(model)
+    probs = runner.probabilities(neg_audio)
+    hours = len(neg_audio) / 16000 / 3600
+    fa = {}
+    for t in THRESHOLDS:
+        hits = StreamingRunner.detections(probs, t)
+        fa[str(t)] = {"detections": len(hits), "per_hour": len(hits) / hours}
+    log(f"negatives: {hours:.2f} h, " + " ".join(f"{t}:{fa[str(t)]['per_hour']:.2f}/h" for t in THRESHOLDS))
+
+    # --- threshold choice ----------------------------------------------------
+    chosen = None
+    for t in THRESHOLDS:
+        if (
+            fa[str(t)]["per_hour"] <= 0.2
+            and recall_clean[str(t)] >= 0.90
+            and recall_voice[str(t)] >= 0.90
+        ):
+            chosen = t
+            break
+    gate = "pass" if chosen is not None else "fail"
+    if chosen is None:
+        # Best effort record: quietest threshold still reaching 0.85 recall.
+        for t in reversed(THRESHOLDS):
+            if recall_clean[str(t)] >= 0.85 and recall_voice[str(t)] >= 0.85:
+                chosen = t
+                break
+    report = {
+        "model_bytes": model.stat().st_size,
+        "thresholds": THRESHOLDS,
+        "recall_heldout_clean": recall_clean,
+        "recall_heldout_augmented": recall_noisy,
+        "recall_cross_voice": recall_voice,
+        "recall_sanity_train_split": sanity,
+        "n_heldout": n_clean,
+        "n_cross_voice": n_voice,
+        "negative_hours": hours,
+        "false_accepts": fa,
+        "chosen_threshold": chosen,
+        "quality_gate": gate,
+        "speech_negatives_included": (WORK / "speech_negatives_included.txt").read_text().strip()
+        if (WORK / "speech_negatives_included.txt").exists()
+        else "unknown",
+        "spelling": (WORK / "spelling.txt").read_text().strip()
+        if (WORK / "spelling.txt").exists()
+        else args.spelling,
+    }
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "eval_report.json").write_text(json.dumps(report, indent=2))
+    shutil.copy(str(model), OUT_DIR / "hey_faraday.tflite")
+    if (WORK / "pronunciation_report.json").exists():
+        shutil.copy(str(WORK / "pronunciation_report.json"), OUT_DIR / "pronunciation_report.json")
+    manifest = {
+        "type": "micro",
+        "wake_word": "Hey Faraday",
+        "author": "Faraday project (microWakeWord training pipeline)",
+        "website": "https://github.com/ohf-voice/micro-wake-word",
+        "model": "hey_faraday.tflite",
+        "trained_languages": ["en"],
+        "version": 2,
+        "micro": {
+            "probability_cutoff": chosen if chosen is not None else 0.97,
+            "feature_step_size": 10,
+            "sliding_window_size": 5,
+            "tensor_arena_size": 22860,
+            "minimum_esphome_version": "2024.7.0",
+        },
+    }
+    (OUT_DIR / "hey_faraday.json").write_text(json.dumps(manifest, indent=2))
+    log(f"quality gate: {gate}; chosen threshold: {chosen}")
+    print(json.dumps(report, indent=2))
+
+
+def _build_negative_stream():
+    """~3.5-4 h of speech/music/noise that contains no wake phrase."""
+    import numpy as np
+
+    parts = []
+
+    def add(audio, seconds):
+        parts.append(audio[: int(seconds * 16000)])
+
+    # Conversational + read speech: LibriSpeech test-clean (held out from
+    # all training data; the pre-generated 'speech' negatives come from a
+    # different corpus split pipeline, and this stream is only for FA/h).
+    libri = WORK / "neg_eval" / "LibriSpeech" / "test-clean"
+    if libri.exists():
+        import soundfile as sf
+
+        total = 0.0
+        for flac in sorted(libri.rglob("*.flac")):
+            if total >= 2 * 3600:
+                break
+            data, rate = sf.read(str(flac), dtype="float32", always_2d=False)
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            data = _resample(data, rate, 16000)
+            add(np.clip(data * 32767, -32768, 32767).astype(np.int16), len(data) / 16000)
+            parts.append(np.zeros(4800, dtype=np.int16))  # 0.3 s gap
+            total += len(data) / 16000
+        log(f"negative stream: LibriSpeech {total/3600:.2f} h")
+
+    # Music: FMA tracks beyond the training conversion cap.
+    fma_raw = WORK / "fma"
+    if fma_raw.exists():
+        import soundfile as sf
+
+        mp3s = sorted(fma_raw.glob("fma_small/**/*.mp3"))[2500:4000]
+        total = 0.0
+        for mp3 in mp3s:
+            if total >= 3600:
+                break
+            try:
+                data, rate = sf.read(str(mp3), dtype="float32", always_2d=False)
+            except Exception:
+                continue
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            data = _resample(data, rate, 16000)[: 20 * 16000]
+            add(np.clip(data * 32767, -32768, 32767).astype(np.int16), len(data) / 16000)
+            total += len(data) / 16000
+        log(f"negative stream: FMA {total/3600:.2f} h")
+
+    # Mixed real-world noise/speech: AudioSet clips beyond the training cap.
+    audioset_raw = WORK / "audioset"
+    if audioset_raw.exists():
+        import soundfile as sf
+
+        flacs = sorted(audioset_raw.glob("audio/**/*.flac"))[5000:8000]
+        total = 0.0
+        for flac in flacs:
+            if total >= 2700:
+                break
+            try:
+                data, rate = sf.read(str(flac), dtype="float32", always_2d=False)
+            except Exception:
+                continue
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            data = _resample(data, rate, 16000)
+            add(np.clip(data * 32767, -32768, 32767).astype(np.int16), len(data) / 16000)
+            total += len(data) / 16000
+        log(f"negative stream: AudioSet {total/3600:.2f} h")
+
+    if not parts:
+        raise SystemExit("negative stream is empty - cannot measure false accepts")
+    stream = np.concatenate(parts)
+    log(f"negative stream total: {len(stream)/16000/3600:.2f} h")
+    return stream
+
+
+STAGES = {
+    "pronunciation": stage_pronunciation,
+    "generate": stage_generate,
+    "backgrounds": stage_backgrounds,
+    "features": stage_features,
+    "train": stage_train,
+    "evaluate": stage_evaluate,
+}
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("stage", choices=list(STAGES))
+    parser.add_argument("--samples", type=int, default=1500)
+    parser.add_argument("--steps", type=int, default=10000)
+    parser.add_argument("--spelling", default=None)
+    args = parser.parse_args()
+    WORK.mkdir(parents=True, exist_ok=True)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    STAGES[args.stage](args)

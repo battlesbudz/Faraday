@@ -1,0 +1,43 @@
+# Hey Faraday wake-word training
+
+Trains the "Hey Faraday" microWakeWord model with the upstream
+microWakeWord recipe (ohf-voice/micro-wake-word @ 4665173, the same
+MixedNet architecture and v2 manifest format as the bundled
+`hey_jarvis` model), entirely on GitHub Actions via
+`.github/workflows/train-hey-faraday.yml`.
+
+Stages (see `pipeline.py`):
+
+1. **pronunciation** — generates a few Piper samples per candidate
+   spelling of the phrase and transcribes them with Whisper; the
+   spelling whose samples most reliably transcribe back as
+   "hey faraday" (FARR-uh-day) is used for bulk generation.
+2. **generate** — bulk positives from the multi-speaker LibriTTS-R
+   Piper model, phonetically confusable hard negatives ("hey jarvis",
+   "hey faraway", ...), a held-out positive set, and cross-voice eval
+   positives from piper-tts voices that training never sees.
+3. **backgrounds** — MIT room impulse responses, capped AudioSet and
+   FMA background pools at 16 kHz, LibriSpeech test-clean for the
+   negative evaluation stream.
+4. **features** — the notebook augmentation recipe (background noise
+   at −5…10 dB SNR, RIR, EQ/distortion/pitch) into spectrogram mmap
+   sets, plus the pre-generated negative spectrogram sets
+   (dinner_party, dinner_party_eval, no_speech, and speech when disk
+   headroom allows — the decision is logged, never silent).
+5. **train** — MixedNet, 10k steps, negative class weight 20. Weight
+   selection first minimizes ambient false accepts per hour toward
+   1.0, then maximizes viable recall: false triggers are the worse
+   failure for this app.
+6. **evaluate** — the quantized streaming model is run exactly as the
+   device runs it (C micro-frontend features, 3 features per
+   inference, sliding-window average of 5 probabilities) over the
+   held-out positives (clean + augmented), the cross-voice positives,
+   and ~4 hours of speech/music/noise. `out/eval_report.json` records
+   recall and false-accepts-per-hour across a threshold sweep and the
+   chosen operating threshold (lowest threshold with ≤0.2 FA/h and
+   ≥90% recall on both synthetic positive sets; otherwise the quality
+   gate is recorded as failed with the numbers as measured).
+
+Note: the augmentation and negative datasets carry mixed licenses
+(see the upstream notebook); models trained with them are for
+non-commercial personal use.
