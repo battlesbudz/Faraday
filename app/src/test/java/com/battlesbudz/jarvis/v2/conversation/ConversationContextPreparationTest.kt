@@ -74,7 +74,7 @@ class ConversationContextPreparationTest {
             val finalPrompt = ConversationPrompt(builder, true, { model.contextTokens }, { reply.memoryContext })
             val request = ConversationTurnRequest(requestText, null,
                 listOf(ChatEntry("You", "nominal voice seed that is not post-cutoff authority")),
-                "conversation", false, false, true, true, false, null, null, false, requestText)
+                "conversation", false, false, true, true, false, null, null, false, null)
             val router = ConversationRouting({ currentHistory }, TurnOrchestrator(ReferenceGroundingClient()),
                 models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}))
             val actions = ConversationActions({ error("No action executor in direct audio") },
@@ -91,7 +91,7 @@ class ConversationContextPreparationTest {
         suspend fun prepare(text: String, plan: TurnPlan = TurnPlan(TurnKind.NORMAL_CHAT),
                             history: List<ChatEntry> = listOf(ChatEntry("You", "old retained context"))) = stage.prepare(
             ConversationTurnRequest(text, null, emptyList(), "conversation", false, false, false,
-                false, false, null, null, false),
+                false, false, null, null, false, null),
             RoutedConversation(history, plan, ActionTurnPlan.NotAction, null),
             reply, prompt, 10_000, { ticket, _ -> bound.add(ticket) })
     }
@@ -120,7 +120,7 @@ class ConversationContextPreparationTest {
             f.models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}),
             frontDoor = { current, previous -> seen.add(current to previous); cold })
         val request = ConversationTurnRequest("Send a message to Andrea saying testing", null, emptyList(),
-            "conversation", false, false, false, false, false, null, null, false)
+            "conversation", false, false, false, false, false, null, null, false, null)
         val actions = ConversationActions({ error("No Android executor") }, { _, _ -> error("No action admission") },
             { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
         val routed = requireNotNull(router.route(request, f.reply, actions) {})
@@ -143,7 +143,7 @@ class ConversationContextPreparationTest {
             { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
         fun request(prompt: String, asr: String?, direct: Boolean) = ConversationTurnRequest(
             prompt, asr, emptyList(), "conversation", false, false, direct, direct, false,
-            null, null, false)
+            null, null, false, asr)
 
         val voice = request("audio request boilerplate", "Play some music", direct = true)
         val voiceRouted = requireNotNull(router.route(voice, f.reply, actions) {})
@@ -291,7 +291,7 @@ class ConversationContextPreparationTest {
             { _, _ -> error("No action admission expected") }, { _, _, _, _ -> error("No action execution expected") },
             {}, "conversation", { _, _, _ -> })
         suspend fun plan(prompt: String, direct: Boolean): TurnPlan = requireNotNull(router.route(
-            ConversationTurnRequest(prompt, emptyList(), "conversation", false, false, true,
+            ConversationTurnRequest(prompt, utterance, emptyList(), "conversation", false, false, true,
                 direct, false, null, null, false, utterance), f.reply, actions) {}).plan
         assertEquals(plan(utterance, false), plan(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST, true))
     }
@@ -310,7 +310,7 @@ class ConversationContextPreparationTest {
 
     private fun directAudioRequest() = ConversationTurnRequest(
         com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST, null,
-        emptyList(), "conversation", false, false, true, true, false, null, null, false)
+        emptyList(), "conversation", false, false, true, true, false, null, null, false, null)
 
     private fun directAudioRouted() = RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT),
         ActionTurnPlan.NotAction, null)

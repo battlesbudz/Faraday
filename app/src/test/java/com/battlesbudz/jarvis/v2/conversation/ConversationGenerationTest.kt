@@ -105,11 +105,12 @@ class ConversationGenerationTest {
                              supportsTools: Boolean = true,
                              asrTranscript: String? = null,
                              frontDoor: FrontDoorVerdict? = null,
-                             speakerActionEligible: Boolean = true): Pair<ConversationDraft, Backend> {
+                             speakerActionEligible: Boolean = true,
+                             recognizedText: String? = null): Pair<ConversationDraft, Backend> {
         val diagnostics = ConversationDiagnostics({}, {}, {}, {})
         val memory = MemoryDeliveryFence()
         val input = ConversationInvocation("Hello", emptyList(), voiceAudio = audio, directVoiceAudio = audio != null,
-            nativeSpeculation = nativeSpeculation, asrTranscript = asrTranscript,
+            nativeSpeculation = nativeSpeculation, asrTranscript = recognizedText ?: asrTranscript,
             speakerActionEligible = speakerActionEligible)
         val callbacks = ConversationCallbacks({}, {})
         val reply = ConversationReply("generation", PipelineBenchmarkCapture("generation", "text", 0,
