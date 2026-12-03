@@ -218,33 +218,60 @@ def stage_backgrounds(args):
             n += 1
         log(f"MIT RIRs saved: {n}")
 
-    # AudioSet balanced train, streamed from the parquet-converted HF repo
-    # (the notebook-era bal_train09.tar no longer exists upstream). One
-    # pass fills the training background pool (first 5000 clips) and a
-    # disjoint held-out pool for the false-accept stream (next 2500).
+    # AudioSet balanced train, from the parquet-converted HF repo (the
+    # notebook-era bal_train09.tar no longer exists upstream). The datasets
+    # streaming reader over this repo is pathologically slow (run 5 sat in
+    # this stage over an hour), so read the auto-parquet shards directly:
+    # download one shard, decode its clips, delete it, repeat. One pass
+    # fills the training background pool (first 3000 clips) and a disjoint
+    # held-out pool for the false-accept stream (next 1500).
     audioset_dir = WORK / "audioset_16k"
     audioset_eval_dir = WORK / "audioset_eval_16k"
     if not audioset_dir.exists():
-        import datasets
+        import io
+        import json as _json
+        import urllib.request
+
+        import pyarrow.parquet as pq
+        import soundfile as sf
 
         audioset_dir.mkdir(parents=True)
         audioset_eval_dir.mkdir(parents=True)
-        ds = datasets.load_dataset(
-            "agkphysics/AudioSet", "balanced", split="train", streaming=True
-        )
+        with urllib.request.urlopen(
+            "https://huggingface.co/api/datasets/agkphysics/AudioSet/parquet",
+            timeout=120,
+        ) as response:
+            shard_urls = _json.loads(response.read())["balanced"]["train"]
         n_train = n_eval = 0
-        for row in ds:
-            if n_train >= 5000 and n_eval >= 2500:
+        for shard_url in shard_urls:
+            if n_train >= 3000 and n_eval >= 1500:
                 break
-            audio = row["audio"]
-            data = _resample(audio["array"], audio["sampling_rate"], 16000)
-            data = data[: 30 * 16000]
-            if n_train < 5000:
-                write_wav(audioset_dir / f"as_{n_train:05d}.wav", 16000, data)
-                n_train += 1
-            else:
-                write_wav(audioset_eval_dir / f"as_{n_eval:05d}.wav", 16000, data)
-                n_eval += 1
+            shard = WORK / "audioset_shard.parquet"
+            urllib.request.urlretrieve(shard_url, shard)
+            table = pq.read_table(shard, columns=["audio"])
+            shard.unlink()
+            for audio in table.column("audio").to_pylist():
+                if n_train >= 3000 and n_eval >= 1500:
+                    break
+                raw = audio.get("bytes") if isinstance(audio, dict) else None
+                if not raw:
+                    continue
+                try:
+                    data, rate = sf.read(io.BytesIO(raw), dtype="float32", always_2d=False)
+                except Exception:
+                    continue
+                if data.ndim > 1:
+                    data = data.mean(axis=1)
+                data = _resample(data, rate, 16000)
+                data = data[: 30 * 16000]
+                if n_train < 3000:
+                    write_wav(audioset_dir / f"as_{n_train:05d}.wav", 16000, data)
+                    n_train += 1
+                else:
+                    write_wav(audioset_eval_dir / f"as_{n_eval:05d}.wav", 16000, data)
+                    n_eval += 1
+                if (n_train + n_eval) % 250 == 0:
+                    log(f"AudioSet progress: {n_train} train pool, {n_eval} eval pool")
         log(f"AudioSet 16k clips saved: {n_train} train pool, {n_eval} eval pool")
 
     # Free Music Archive xsmall, capped conversion, 15 s per track.
