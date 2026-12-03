@@ -306,12 +306,7 @@ class ReleaseJourneyMemoryLogicTest {
     }
 
     @Test fun test39_referencePdfExtractionAndSavedAcknowledgmentUseReleaseCode() {
-        val userDirCandidates = listOf(
-            File("app/src/test/resources/reference-fixture.pdf"),
-            File("src/test/resources/reference-fixture.pdf")
-        )
-        val codeSource = File(javaClass.protectionDomain.codeSource.location.toURI())
-        val sourceCandidates = generateSequence(codeSource) { it.parentFile }
+        fun fixturesFrom(anchor: File) = generateSequence(anchor) { it.parentFile }
             .take(10)
             .flatMap { ancestor ->
                 sequenceOf(
@@ -319,7 +314,12 @@ class ReleaseJourneyMemoryLogicTest {
                     File(ancestor, "app/src/test/resources/reference-fixture.pdf")
                 )
             }
-        val fixture = (userDirCandidates.asSequence() + sourceCandidates).firstOrNull { it.isFile }
+        val userDir = File(System.getProperty("user.dir"))
+        val codeSourceLocation = javaClass.protectionDomain?.codeSource?.location
+        val anchors = sequenceOf(fixturesFrom(userDir)) + codeSourceLocation
+            ?.let { location -> sequenceOf(fixturesFrom(File(location.toURI()))) }
+            .orEmpty()
+        val fixture = anchors.flatten().firstOrNull { it.isFile }
         val bytes = requireNotNull(fixture) { "Missing reference-fixture.pdf in test resources." }.readBytes()
         val text = com.battlesbudz.jarvis.v2.ai.ReferencePdfText.read(context, bytes)
         assertTrue(text.contains("Fermented plant juice (FPJ)"))

@@ -113,17 +113,21 @@ class JourneyScopeSelectorTest(unittest.TestCase):
         self.assertEqual(REDUCED, result["profiles"])
         self.assertIn("tests=" + ",".join(expected), output)
 
-    def test_memory_paths_fall_back_to_full_without_instrumented_journeys(self):
-        # Test-suite round 2 moved every memory/memory-store journey to JVM
-        # coverage, so their scope areas were removed (an area must name at
-        # least one journey). Memory paths are now unclassified and must
-        # fail safe to the full gate; the JVM suite always runs in full.
+    def test_memory_paths_scope_to_the_remaining_memory_journey(self):
+        # Test-suite round 2 moved most memory journeys to JVM coverage.
+        # The memory-store area was removed (an area must name at least one
+        # journey, and all of its journeys moved), but test24 returned to
+        # the instrumented suite, so the memory area scopes memory paths to
+        # it plus the always-run anchors; the JVM suite always runs in full.
         rel = "app/src/main/java/com/battlesbudz/jarvis/v2/memory/SQLiteMemoryStore.kt"
         self.add_path(rel)
         result, _ = self.select()
-        self.assertEqual("full", result["mode"])
-        self.assertIsNone(result["tests"])
-        self.assertIn("unclassified path", result["reason"])
+        self.assertEqual("scoped", result["mode"])
+        self.assertEqual(["memory"], result["areas"])
+        self.assertEqual(ALL, result["profiles"])
+        self.assertEqual(ALWAYS + [
+            "test24_memoryManagerReviewsCorrectsSearchesAndErases",
+        ], result["tests"])
 
     def test_model_store_uses_all_profiles(self):
         self.add_path("app/src/main/java/com/battlesbudz/jarvis/v2/ai/ModelStore.kt")

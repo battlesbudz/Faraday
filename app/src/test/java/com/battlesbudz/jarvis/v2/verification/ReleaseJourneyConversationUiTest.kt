@@ -23,6 +23,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
@@ -43,6 +44,7 @@ import com.battlesbudz.jarvis.v2.voice.ChatDictation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,6 +61,24 @@ import java.util.concurrent.atomic.AtomicReference
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ReleaseJourneyConversationUiTest {
+    companion object {
+        @BeforeClass @JvmStatic fun initializeWorkManagerForHarness() {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val configuration = androidx.work.Configuration.Builder().build()
+            val helper = runCatching {
+                Class.forName("androidx.work.testing.WorkManagerTestInitHelper")
+            }.getOrNull()
+            if (helper != null) {
+                runCatching {
+                helper.getMethod("initializeTestWorkManager", Context::class.java, androidx.work.Configuration::class.java)
+                    .invoke(null, context, configuration)
+                }
+            } else {
+                runCatching { androidx.work.WorkManager.initialize(context, configuration) }
+            }
+        }
+    }
+
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private fun tag(value: String) = compose.onNodeWithTag(value, useUnmergedTree = true)
@@ -260,7 +280,7 @@ class ReleaseJourneyConversationUiTest {
         val beforeAudioSend = transcribes.get(); click("dictation_send"); compose.waitUntil(15_000) { sends.get() == 2 }; assertEquals(2, sends.get()); assertEquals("Send must include a transcript", beforeAudioSend + 1, transcribes.get())
         val saved = history.current.value.messages.last(); assertEquals("dictated words", saved.text); assertTrue(saved.spoken); assertNotNull(saved.attachment)
         val reloaded = ConversationHistory(prefs).current.value.messages.last(); assertEquals(saved.text, reloaded.text); assertEquals(saved.attachment, reloaded.attachment)
-        tag("chat_voice_input").assertExists(); text("Play voice message").assertExists()
+        tag("chat_voice_input").assertExists(); compose.onNodeWithContentDescription("Play voice message").assertExists()
         val attachment = requireNotNull(audioSent.get()); assertEquals(com.battlesbudz.jarvis.v2.chat.AttachmentKind.AUDIO, attachment.kind)
         val wav = File(requireNotNull(android.net.Uri.parse(attachment.uri).path)).readBytes(); com.battlesbudz.jarvis.v2.chat.AttachmentPolicy.validateAudio(wav)
         assertArrayEquals("Audio payload must preserve the recording", rawPcm, wav.copyOfRange(44, wav.size))

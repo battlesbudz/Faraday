@@ -1132,6 +1132,303 @@ class ReleaseJourneyTest {
 
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test fun test24_memoryManagerReviewsCorrectsSearchesAndErases() {
+        /*
+         * This mounts the shipping MemoryScreen on a real, file-backed MemoryOs.  The two
+         * ConversationMemory inputs are deliberately finalized fixtures: this proves the
+         * production capture boundary and memory UI without claiming microphone/ASR/model work.
+         * Since 2026-11-01 capture commits immediately (no review step): captured and
+         * manually added memories are approved at once and searchable in the wiki.
+         */
+        val file = File(context.cacheDir, "release-memory-wiki-journey.db").apply { delete() }
+        val store = SQLiteMemoryStore(file)
+        val memoryOs = MemoryOs(store)
+        val bridge = ConversationMemory(memoryOs)
+        val sapphire = "I prefer sapphire notebooks for verification"
+        val cobalt = "My favorite color is cobalt"
+        val atlas = "Project Atlas uses [[Cobalt]]."
+        val cobaltNotes = "Cobalt reference notes for verification."
+        val indigo = "I prefer indigo notebooks for verification"
+        val persistent = "I prefer persistent amber tea for verification"
+
+        fun mountMemoryWiki() {
+            activity.onActivity { host -> host.setContent {
+                MaterialTheme { Surface(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
+                    MemoryScreen(memoryOs = memoryOs, onBack = {})
+                } }
+            } }
+            assertNotNull(find(By.text("Memory")))
+        }
+        fun addManual(content: String, category: String, topic: String) {
+            clickFixedMemoryControl(By.res("memory_new"))
+            assertNotNull(find(By.text("Add a memory")))
+            enterText(By.res("memory_new_content"), content)
+            clickHorizontalChip(By.res("memory_category_picker"), By.res("memory_category_$category"))
+            enterText(By.res("memory_topic_input"), topic)
+            clickEnabled(By.res("memory_propose"))
+            assertTrue("Add dialog did not close after its saved memory", device.wait(
+                Until.gone(By.res("memory_new_content")), 15_000
+            ))
+        }
+
+        try {
+            // Keep the app-level entry and return route in the release journey before mounting
+            // the controlled, file-backed capture fixture below.
+            openFullSetup()
+            clickEnabled(By.res("memory_open"))
+            assertNotNull(find(By.text("Memory")))
+            clickEnabled(By.res("memory_back"))
+            assertNotNull(find(By.res("model_browse")))
+            mountMemoryWiki()
+
+            // Add remains a modal. Restricted content must stay visibly rejected in that modal.
+            clickFixedMemoryControl(By.res("memory_new"))
+            assertNotNull(find(By.text("Add a memory")))
+            enterText(By.res("memory_new_content"), "Bank account number 1234 5678 9012 3456")
+            clickEnabled(By.res("memory_propose"))
+            assertNotNull(find(By.res("memory_error")))
+            clickEnabled(By.text("Cancel"))
+
+            val now = System.currentTimeMillis()
+            assertEquals(ConversationMemoryOutcome.PROPOSED, bridge.capture(FinalMemoryInput(
+                "release-wiki-text", "release-wiki-thread", null, ConversationMemorySource.TEXT,
+                "Remember $sapphire.", now
+            )).outcome)
+            assertEquals(ConversationMemoryOutcome.PROPOSED, bridge.capture(FinalMemoryInput(
+                "release-wiki-voice", "release-wiki-thread", "release-wiki-call", ConversationMemorySource.VOICE,
+                "$cobalt.", now + 1
+            )).outcome)
+
+            // Captured memories commit immediately: there is no review tab, and
+            // both captures are part of Wiki search right away.
+            assertNull(device.findObject(By.res("memory_review_tab")))
+            searchMemory("sapphire notebooks", By.text(sapphire))
+            enterFixedMemorySearchText("")
+            captureEvidence("memory_wiki_capture_immediate")
+
+            // Exact wiki search opens the derived topic page; Sources exposes the capture provenance.
+            clickEnabled(By.res("memory_wiki_tab"))
+            searchMemory("sapphire notebooks", By.text(sapphire))
+            clickEnabled(By.text(sapphire))
+            assertNotNull(find(By.text("Preferences")))
+            clickEnabled(By.res("memory_sources_tab"))
+            assertNotNull(scrollTo(By.textStartsWith("Captured from Text conversation")))
+            clickEnabled(By.res("memory_article_back"))
+
+            // Explicit category/topic placement can be changed later and survives the store reload.
+            addManual(atlas, "projects", "Atlas")
+            addManual(cobaltNotes, "knowledge", "Cobalt")
+            clickEnabled(By.res("memory_wiki_tab"))
+            searchMemory("atlas", By.text(atlas))
+            clickEnabled(By.text(atlas))
+            assertNotNull(find(By.res("memory_article_tab")))
+            assertNotNull(find(By.text("Atlas")))
+            clickEnabled(By.text(atlas))
+            assertNotNull(find(By.text("Memory detail")))
+            clickEnabled(By.res("memory_organize"))
+            assertNotNull(find(By.text("Organize memory")))
+            clickHorizontalChip(By.res("memory_organize_category_picker"), By.res("memory_organize_category_knowledge"))
+            enterText(By.res("memory_organize_topic"), "Verified links")
+            captureEvidence("memory_wiki_organize_dialog")
+            clickEnabled(By.res("memory_assign"))
+            assertTrue("Organize dialog did not close after saving placement", device.wait(
+                Until.gone(By.res("memory_organize_topic")), 15_000
+            ))
+            // Assignment moved the record from Atlas to Verified links and refreshed the page index.
+            clickEnabled(By.res("memory_detail_back"))
+            searchMemory("atlas", By.text(atlas))
+            assertNotNull(find(By.text("Verified links")))
+            clickEnabled(By.text(atlas))
+            assertNotNull(find(By.text("Verified links")))
+            assertNotNull(scrollTo(By.text("Linked pages")))
+            clickEnabled(By.text("Cobalt"))
+            assertNotNull(find(By.text("Cobalt")))
+            assertNotNull(scrollTo(By.text("Backlinks")))
+            assertNotNull(scrollTo(By.text("Verified links")))
+            captureEvidence("memory_wiki_linked_article")
+            clickEnabled(By.res("memory_article_back"))
+
+            // Corrections apply on save and supersede the old search hit at once.
+            searchMemory("sapphire notebooks", By.text(sapphire))
+            clickEnabled(By.text(sapphire))
+            assertNotNull(find(By.res("memory_article_tab")))
+            clickEnabled(By.text(sapphire))
+            clickEnabled(By.res("memory_correct"))
+            assertNotNull(find(By.text("Correct memory")))
+            enterText(By.res("memory_new_content"), indigo)
+            clickEnabled(By.res("memory_propose"))
+            assertTrue("Correction dialog did not close after its saved memory", device.wait(
+                Until.gone(By.res("memory_new_content")), 15_000
+            ))
+            clickEnabled(By.res("memory_article_back"))
+            clickEnabled(By.res("memory_wiki_tab"))
+            searchMemory("sapphire notebooks", By.text("No approved memories match that search."))
+            searchMemory("indigo notebooks", By.text(indigo))
+            clickEnabled(By.text(indigo))
+            assertNotNull(find(By.res("memory_article_tab")))
+            clickEnabled(By.text(indigo))
+            assertNotNull(find(By.text("This is a correction of an earlier saved fact.")))
+            val indigoId = checkNotNull(memoryOs.read().snapshot).memories.first { it.content == indigo }.id
+            clickEnabled(By.res("memory_delete"))
+            assertNotNull(find(By.text("Erase this memory?")))
+            clickEnabled(By.res("memory_delete_cancel"))
+            assertTrue("Cancelled erase dialog must close before reopening", device.wait(
+                Until.gone(By.text("Erase this memory?")), 15_000
+            ))
+            assertNotNull(find(By.text(indigo)))
+            clickEnabled(By.res("memory_delete"))
+            // Await the modal before a scroll-capable helper can dispatch a gesture.
+            assertNotNull(find(By.res("memory_delete_confirm")))
+            clickEnabled(By.res("memory_delete_confirm"))
+            assertTrue("Deletion confirmation must finish before returning from a removed article", device.wait(
+                Until.gone(By.text("Erase this memory?")), 15_000
+            ))
+            assertTrue("The deleted detail must leave the UI before optional article navigation", device.wait(
+                Until.gone(By.res("memory_detail_$indigoId")), 15_000
+            ))
+            // A deletion can remove the page that was open. Return only when the page remains.
+            device.findObject(By.res("memory_article_back"))?.click()
+            stableFixedMemoryControl(By.res("memory_search_input"))
+            searchMemory("indigo notebooks", By.text("No approved memories match that search."))
+            searchMemory("sapphire notebooks", By.text("No approved memories match that search."))
+            enterFixedMemorySearchText("")
+
+            // Rejected records are retained only in History, never in the wiki
+            // index. There is no review UI anymore, so the rejection is driven
+            // through the MemoryOs lifecycle directly (the same shape as the
+            // ledger-only fixtures at the end of this journey).
+            val rejectedNote = checkNotNull(memoryOs.propose(MemoryProposal(
+                "Rejected private note for verification.",
+                MemorySource("release-rejected-note", "manual", now + 2),
+                wikiAssignment = MemoryWikiAssignment(WikiCategory.KNOWLEDGE, "Rejected"))).memory)
+            assertEquals(MemoryOutcome.REJECTED, memoryOs.reject(rejectedNote.id, rejectedNote.revision).outcome)
+            clickEnabled(By.res("memory_wiki_tab"))
+            searchMemory("rejected private note", By.text("No approved memories match that search."))
+            enterFixedMemorySearchText("")
+            clickFixedMemoryControl(By.res("memory_history_tab"))
+            awaitMemoryHistoryRow("Rejected private note for verification.")
+            assertNotNull(scrollTo(By.text("Rejected private note for verification.")))
+            assertNotNull(scrollTo(By.textStartsWith("Rejected ·")))
+
+            // A fresh approved record survives Activity recreation using the same real store.
+            addManual(persistent, "preferences", "Tea")
+            activity.recreate()
+            val reloaded = SQLiteMemoryStore(file).use { checkNotNull(it.read().snapshot) }
+            assertTrue("A separately opened store must retain the approved record after recreation",
+                reloaded.memories.any { it.content == persistent && it.reviewStatus == MemoryReviewStatus.APPROVED })
+            assertTrue("Manual category/topic organization must also survive a separate store reopen",
+                reloaded.memories.any { it.content == atlas && it.wikiAssignment == MemoryWikiAssignment(WikiCategory.KNOWLEDGE, "Verified links") })
+            mountMemoryWiki()
+            clickEnabled(By.res("memory_wiki_tab"))
+            searchMemory("persistent amber tea", By.text(persistent))
+            captureEvidence("memory_wiki_reloaded_search")
+            enterFixedMemorySearchText("")
+            clickEnabled(By.res("memory_erase_all"))
+            assertNotNull(find(By.text("Erase all memories?")))
+            clickModalAction(By.text("Cancel"))
+            assertTrue("Cancelled erase-all dialog must close before reopening", device.wait(
+                Until.gone(By.text("Erase all memories?")), 15_000
+            ))
+            searchMemory("persistent amber tea", By.text(persistent))
+            enterFixedMemorySearchText("")
+            clickEnabled(By.res("memory_erase_all"))
+            assertNotNull(find(By.text("Erase all memories?")))
+            clickModalAction(By.res("memory_delete_all_confirm"))
+            assertTrue("Erase-all confirmation must finish before checking the ledger", device.wait(
+                Until.gone(By.text("Erase all memories?")), 15_000
+            ))
+            clickFixedMemoryControl(By.res("memory_history_tab"))
+            assertNotNull(find(By.text("No memory history yet.")))
+            clickEnabled(By.res("memory_wiki_tab"))
+            searchMemory("persistent amber tea", By.text("No approved memories match that search."))
+
+            // History keeps the bulk action even when no approved page exists.
+            // Remounting preserves rememberSaveable state; leave the search explicitly first.
+            enterFixedMemorySearchText("")
+            val pendingOnly = checkNotNull(memoryOs.propose(MemoryProposal("Pending ledger-only note", MemorySource("release-pending-only", "manual", System.currentTimeMillis()))).memory)
+            val rejectedOnly = checkNotNull(memoryOs.propose(MemoryProposal("Rejected ledger-only note", MemorySource("release-rejected-only", "manual", System.currentTimeMillis() + 1))).memory)
+            assertEquals(MemoryOutcome.REJECTED, memoryOs.reject(rejectedOnly.id, rejectedOnly.revision).outcome)
+            mountMemoryWiki()
+            clickFixedMemoryControl(By.res("memory_history_tab"))
+            assertNotNull(scrollTo(By.text(pendingOnly.content)))
+            assertNotNull(scrollTo(By.text(rejectedOnly.content)))
+            clickEnabled(By.res("memory_erase_all"))
+            assertNotNull(find(By.text("Erase all memories?")))
+            clickModalAction(By.res("memory_delete_all_confirm"))
+            assertTrue("History erase confirmation must finish", device.wait(Until.gone(By.text("Erase all memories?")), 15_000))
+            assertNotNull(find(By.text("No memory history yet.")))
+        } finally {
+            store.close(); file.delete()
+        }
+    }
+
+    @Test fun test32_installedModelAndCompletedDownloadSurviveStoreRecreation() = runBlocking {
+        val bytes = ByteArray(4097) { (it % 251).toByte() }
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        val spec = LocalModelSpec(
+            id = "verification-storage", fileName = "verification-storage.litertlm",
+            expectedSha256 = hash, recommendedGpu = false, downloadBytes = bytes.size.toLong(),
+            downloadUrl = "https://127.0.0.1:9/must-not-download.litertlm"
+        )
+        val store = com.battlesbudz.jarvis.v2.ai.ModelStore(context)
+        val file = store.fileFor(spec)
+        val preferences = context.getSharedPreferences("model_setup", android.content.Context.MODE_PRIVATE)
+        val key = "sha256_${spec.id}"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, spec.fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+        }
+        val uri = checkNotNull(context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        try {
+            checkNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(bytes) }
+            assertTrue(store.importModel(uri, spec).isSuccess)
+            assertTrue(store.hasModel(spec))
+            assertTrue(com.battlesbudz.jarvis.v2.ai.ModelStore(context).isUsable(spec))
+            // Lose only verification metadata, as can happen on upgrade/restore.
+            preferences.edit().remove(key).remove("${key}_length").remove("${key}_modified").commit()
+            val restored = com.battlesbudz.jarvis.v2.ai.ModelStore(context)
+            assertTrue(restored.hasModel(spec))
+            assertFalse(restored.isUsable(spec))
+            assertTrue(restored.verifyIntegrity(spec))
+            assertTrue(restored.isUsable(spec))
+            assertTrue(restored.downloadOrReuse(spec).isSuccess)
+            assertArrayEquals(bytes, file.readBytes())
+            // Corrupt installed bytes must never be accepted as usable.
+            file.writeBytes(ByteArray(bytes.size))
+            preferences.edit().remove("${key}_modified").commit()
+            assertFalse(restored.verifyIntegrity(spec))
+            assertFalse(restored.isUsable(spec))
+            // A fully downloaded checkpoint installs without a network request.
+            file.delete()
+            File(file.parentFile, "${spec.fileName}.part").writeBytes(bytes)
+            context.contentResolver.delete(uri, null, null)
+            // Simulate the actual voice owner's native lease. Installing another
+            // model must neither reject the transfer nor release that lease.
+            val selectedId = restored.selectedModel().id
+            assertTrue(restored.tryBeginModelOperation())
+            try {
+                assertTrue(restored.downloadOrReuse(spec).isSuccess)
+                assertTrue("Download completion must preserve the voice owner's lock", restored.isModelOperationActive())
+                assertFalse(restored.tryBeginModelOperation())
+                assertEquals(selectedId, restored.selectedModel().id)
+            } finally { restored.endModelOperation() }
+            assertFalse(restored.isModelOperationActive())
+            assertTrue(restored.downloadOrReuse(spec).isSuccess)
+            assertTrue(com.battlesbudz.jarvis.v2.ai.ModelStore(context).isUsable(spec))
+            assertArrayEquals(bytes, file.readBytes())
+        } finally {
+            context.contentResolver.delete(uri, null, null)
+            file.delete()
+            File(file.parentFile, "${spec.fileName}.part").delete()
+            val edit = preferences.edit()
+            preferences.all.keys.filter { it.contains(spec.id) }.forEach { edit.remove(it) }
+            edit.commit()
+        }
+    }
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     @Test fun test43_conditionalAndCommaPlansUseRealAndroidWithoutModelCalls() = runBlocking {
         val audio = context.getSystemService(AudioManager::class.java)
         val before = audio.getStreamVolume(AudioManager.STREAM_MUSIC)

@@ -9,6 +9,8 @@
     "test14_threeActionTurnUsesRealAndroidState",
     "test18_naturalActionRoutingSubmitsSettingsAndStopsBeforeBattery",
     "test20_followupQueuesWhileAcceptedAndroidActionRuns",
+    "test24_memoryManagerReviewsCorrectsSearchesAndErases",
+    "test32_installedModelAndCompletedDownloadSurviveStoreRecreation",
     "test43_conditionalAndCommaPlansUseRealAndroidWithoutModelCalls",
     "test44_backgroundAssistantSubmitsLaunchAndStopsPlanWithoutTap",
     "test45_pipelineBenchmarksScoreOriginalAsrPersistAndExportRedactedEvidence",

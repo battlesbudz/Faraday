@@ -96,6 +96,18 @@
       "profiles": "reduced"
     },
     {
+      "id": "memory",
+      "profiles": "all",
+      "paths": [
+        {
+          "prefix": "app/src/main/java/com/battlesbudz/jarvis/v2/memory/"
+        }
+      ],
+      "tests": [
+        "test24_memoryManagerReviewsCorrectsSearchesAndErases"
+      ]
+    },
+    {
       "id": "model-store",
       "paths": [
         {
@@ -121,7 +133,8 @@
         }
       ],
       "tests": [
-        "test12_lastFamilyModelCanBeSelectedAboveNavigationBar"
+        "test12_lastFamilyModelCanBeSelectedAboveNavigationBar",
+        "test32_installedModelAndCompletedDownloadSurviveStoreRecreation"
       ],
       "profiles": "all"
     }
