@@ -509,7 +509,6 @@ internal class ConversationGeneration(
         if (!invocation.directVoiceAudio || draft.generated.toolCalls.isEmpty()) return null
         val steps = draft.generated.toolCalls.mapNotNull { call ->
             val request = NativeActionDecoder.decodeStrict(call) ?: return@mapNotNull null
-            if (!audioToolAllowed(request)) return@mapNotNull null
             if (!nativeToolIntentAllows(invocation, request)) {
                 diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
                     "reason=does_not_match_current_intent")
@@ -522,22 +521,12 @@ internal class ConversationGeneration(
         return ActionTurnPlan.Ready(steps)
     }
 
-    /** Direct-audio calls are limited to tools with an established audio path. */
-    private fun audioToolAllowed(request: ActionRequest): Boolean = when (request.name) {
-        // Read-only phone status and media controls are the direct-audio
-        // allowlist. Other tools require a transcript-backed routed plan.
-        "read_battery", "media_control" -> true
-        else -> false
-    }
-
     /**
      * On a no-plan turn, the model may propose approval-gated actions for the user's decision,
      * but it may never execute an approval-free tool as a substitute for the user's task; an
      * approval-required intent is never satisfiable by an approval-free tool.
      */
     private fun frontDoorPlanFromCalls(draft: ConversationDraft): ActionTurnPlan.Ready? {
-        // A direct-audio verdict feeds tool policy only; audio calls use the stricter audio plan path.
-        if (draft.answer.invocation.directVoiceAudio) return null
         val verdict = draft.answer.routed.frontDoor
         if (verdict == null || !verdict.toolsOffered || draft.generated.toolCalls.isEmpty()) return null
         val steps = draft.generated.toolCalls.mapNotNull { call ->
@@ -565,18 +554,14 @@ internal class ConversationGeneration(
      * asked for: on build 1771 (call 83164c01) a media_control play plan
      * passed it and executed on a turn whose recognized request was "What
      * is the capital of Idaho?", and the playback then stole the call's
-     * audio focus. When the turn carries a final ASR transcript,
-     * [FinalVoiceToolGuard] — the same spoken-request check routed and
-     * frozen voice plans already pass — must also admit the step before it
-     * may execute. With no transcript, only the established direct-audio
-     * allowlist remains eligible; a model-emitted sandbox command therefore
-     * cannot form a plan. Routed sandbox commands use the separate literal
-     * extraction path and are unaffected.
+     * audio focus. [FinalVoiceToolGuard] — the same spoken-request check
+     * routed and frozen voice plans already pass — admits native calls.
+     * Routed sandbox commands use the separate literal extraction path and
+     * are unaffected.
      */
     private fun nativeToolIntentAllows(invocation: ConversationInvocation, request: ActionRequest): Boolean {
         val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() }
-            ?: return invocation.voiceAudio == null ||
-                (invocation.directVoiceAudio && audioToolAllowed(request))
+            ?: return invocation.voiceAudio == null
         return FinalVoiceToolGuard.allows(recognized, request.name, request.arguments)
     }
 
@@ -650,15 +635,19 @@ internal class ConversationGeneration(
         recoverLegacyMarkupCall(draft)
         val routedPlan = answer.routed.actionPlan as? ActionTurnPlan.Ready
         val audioPlan = if (routedPlan == null) audioPlanFromCalls(draft) else null
-        val frontDoorPlan = if (routedPlan == null && audioPlan == null) frontDoorPlanFromCalls(draft) else null
+        // A direct-audio front-door verdict only offers tools to the
+        // authoritative pass; native calls must stay on audio-plan admission.
+        val frontDoorPlan = if (!invocation.directVoiceAudio && routedPlan == null && audioPlan == null)
+            frontDoorPlanFromCalls(draft) else null
         val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
         if (plan == null) {
             // A direct-audio model call without recognized text fails closed
             // as an explicit unverified-action handback. With final ASR, a
             // call that mismatches intent simply remains a no-plan draft;
             // it must not acquire an action result or a retry-generated plan.
-            if (invocation.directVoiceAudio && invocation.asrTranscript.isNullOrBlank() &&
-                draft.generated.toolCalls.isNotEmpty()) {
+            val unverifiedBatteryCall = invocation.directVoiceAudio && invocation.asrTranscript.isNullOrBlank() &&
+                draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it)?.name == "read_battery" }
+            if (unverifiedBatteryCall) {
                 draft.actionResultMessage = "I couldn't verify the requested phone actions."
             }
             return ExecutedActions(emptyList(), emptyList())
@@ -771,7 +760,6 @@ internal class ConversationGeneration(
         if (draft.generated.toolCalls.isEmpty() ||
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
             AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
-        if (invocation.directVoiceAudio && draft.generated.toolCalls.isNotEmpty()) return
         val answer = draft.answer
         modelSession.reset()
         answer.engine.setToolsEnabled(false)
