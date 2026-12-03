@@ -3303,8 +3303,14 @@ class ReleaseJourneyTest {
             holdTextDiscovery = holdDiscovery, sparseHeldTextDiscovery = sparseHeldDiscovery)
     }
 
+    // Text reveals traverse the ~55-row benchmark list with held-text gestures
+    // costing ~2.9 s each on API 30; a top-of-list start needs ~6 gestures
+    // (~18 s), so the 15 s budget was marginal by construction — pass-16 test45
+    // died one gesture short of its row. 30 s admits ~10 gestures; the
+    // 48-swipe cap and the one-reversal rule still bound runaway scrolling,
+    // and the assertion itself is unchanged (same text, same visibility).
     private fun benchmarkRevealText(text: String, holdDiscovery: Boolean = false): UiObject2 = observeBenchmarkNavigation {
-        benchmarkFindVisible(By.text(text), false, false, SystemClock.uptimeMillis() + 15_000,
+        benchmarkFindVisible(By.text(text), false, false, SystemClock.uptimeMillis() + 30_000,
             AtomicInteger(), requireSafeTapBounds = false, holdTextDiscovery = holdDiscovery)
     }
 
