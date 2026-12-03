@@ -60,7 +60,7 @@ internal object CaptureFirstReplyHandoff {
             if (event == Event.FINISHED && !normalPlayback.isCompleted) {
                 return@coroutineScope Result.Finished(replyJob.await())
             }
-            // Raw retention becomes ready BEFORE either the old listener/probe or caption joins.
+            // Raw retention becomes ready BEFORE either the old reply listener or caption joins.
             val delivery = normalPlayback.await()
             val input = beginCapture(delivery)
             observe("capture_first_recording_ready")

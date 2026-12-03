@@ -22,12 +22,21 @@ import kotlinx.coroutines.launch
  * not be completed — never as a model-load failure, and never with the
  * SDK's internal status text attached.
  */
-internal fun conversationFailureMessage(isNativeQuarantined: Boolean, error: Throwable): String = when {
-    isNativeQuarantined ->
+internal enum class UserFacingFailure { NATIVE_QUARANTINED, TOOL_PARSE, MODEL_UNAVAILABLE, TURN_FAILED }
+
+internal fun conversationFailureMessage(failure: UserFacingFailure): String = when (failure) {
+    UserFacingFailure.NATIVE_QUARANTINED ->
         "The local model did not stop safely. Restart Jarvis before starting another request."
-    com.battlesbudz.jarvis.v2.ai.ToolCallParseFailure.isFailure(error) ->
-        "I couldn't complete that action. Please try again."
-    else -> "I could not load the local model: ${error.message ?: "unknown error"}"
+    UserFacingFailure.TOOL_PARSE -> "I couldn't complete that action. Please try again."
+    UserFacingFailure.MODEL_UNAVAILABLE -> "I couldn't use the local model for that request. Please try again."
+    UserFacingFailure.TURN_FAILED -> "I couldn't complete that request. Please try again."
+}
+
+internal fun classifyConversationFailure(isNativeQuarantined: Boolean, error: Throwable): UserFacingFailure = when {
+    isNativeQuarantined -> UserFacingFailure.NATIVE_QUARANTINED
+    com.battlesbudz.jarvis.v2.ai.ToolCallParseFailure.isFailure(error) -> UserFacingFailure.TOOL_PARSE
+    error is java.io.IOException -> UserFacingFailure.MODEL_UNAVAILABLE
+    else -> UserFacingFailure.TURN_FAILED
 }
 
 /**
@@ -55,6 +64,8 @@ internal class ConversationCoordinator(
     private val onTurnFailure: (conversationId: String) -> Unit = {},
     private val beginActivity: (conversationId: String) -> ConversationActivity? = { null }
 ) {
+    suspend fun resetForConfirmedHistory(reason: String) = modelSession.resetForConfirmedHistory(reason)
+
     fun previewNativeAudioPrompt() = contexts.previewDirectAudio(promptBuilder)
 
     fun start(input: ConversationInvocation, callbacks: ConversationCallbacks): Job? {
@@ -210,9 +221,10 @@ internal class ConversationCoordinator(
                 runCatching { modelSession.close() }.exceptionOrNull()?.let {
                     if (it !== error) error.addSuppressed(it)
                 }
-                diagnostics.record("Turn failed\nuser=${input.prompt.take(1_000)}\nimageAttached=${input.imageUri != null}\n" +
+                diagnostics.record("Turn failed\nuserText=${input.userText.recordKey().take(1_000)}\nimageAttached=${input.imageUri != null}\n" +
                     "error=${error.stackTraceToString().take(4_000)}")
-                reply.postFinish(conversationFailureMessage(modelSession.isNativeQuarantined, error))
+                reply.postFinish(conversationFailureMessage(
+                    classifyConversationFailure(modelSession.isNativeQuarantined, error)))
             } finally {
                 try {
                     if (input.nativeSpeculation?.closeAndDrain() == false)
@@ -268,9 +280,9 @@ internal class ConversationCoordinator(
             answer.reply.postFinish("Memory changed while I was responding. Please ask again.")
             return
         }
-        recordResponse(input.prompt, final.text, answer.routed.plan)
+        recordResponse(input.userText.recordKey(), final.text, answer.routed.plan)
         modelSession.hasContext = draft.containsCurrentTurn
-        diagnostics.important("Turn\nuser=${input.prompt.take(1_000)}\nhistoryEntries=${input.history.size}\n" +
+        diagnostics.important("Turn\nuserText=${input.userText.recordKey().take(1_000)}\nhistoryEntries=${input.history.size}\n" +
             "action=${draft.actionName ?: "none"}\nactionResult=${draft.actionResultMessage ?: "none"}\n" +
             "generatedLength=${draft.generated.text.length}\ncleaned=${draft.cleanedResponse.take(4_000)}\n" +
             "raw=${draft.generated.text.take(4_000)}\nrepeatedFragment=${final.repeatedFragment}\n" +

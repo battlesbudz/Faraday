@@ -48,6 +48,7 @@ class SharedPreferencesVoiceCallStore(
                                 entry.latency?.let { put("latency", it.json()) }
                                 entry.metrics?.let { put("metrics", it.json()) }
                                 entry.replyId?.let { put("replyId", it) }
+                                entry.captureId?.let { put("captureId", it) }
                                 entry.delivery?.let { put("delivery", it.json()) }
                                 put("generationComplete", entry.generationComplete)
                                 put("origin", entry.origin.name)
@@ -94,7 +95,7 @@ class SharedPreferencesVoiceCallStore(
                                     } }.orEmpty(),
                                     origin = runCatching { TranscriptOrigin.valueOf(entry.optString("origin", TranscriptOrigin.SPOKEN.name)) }
                                         .getOrDefault(TranscriptOrigin.SPOKEN)
-                                )
+                                ).withCaptureId(entry.optString("captureId").takeIf { it.isNotBlank() })
                             }
                         }
                     }.orEmpty()

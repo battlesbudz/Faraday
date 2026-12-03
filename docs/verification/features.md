@@ -1,5 +1,43 @@
 # Feature and acceptance map
 
+## Native direct-audio callpath integrity — 3 December 2026
+
+Direct-audio turns use one native conversation mode that combines the voice
+system instruction and declared tools for the life of a call. The tool verdict
+still authorizes calls per turn in app code. Empty generations are typed and
+retry once from the complete audio input; rejected reply admission now ends in
+a typed visible failure. Session teardown is recorded as cancelled delivery,
+and finalized sound-event captions carry explicit blanking evidence.
+
+Acceptance checks:
+
+- JVM logic: `NativeConversationModeTest`, `ModelConversationConfigTest`,
+  `DirectAudioCaptionGateTest`, `OrdinaryVoiceReplyAdmissionTest`,
+  `AudioTurnCaptureTest`, `SpeechDeliveryLedgerTest`, `PlaybackHistoryTest`,
+  and `ConversationModelSessionTest`
+  pin the mode, routing, admission, transcript evidence and terminal delivery.
+  The current continuation also adds route-level non-word caption coverage,
+  the final-decode representation boundary, empty-audio resubmission coverage,
+  and closed failure-message publication coverage. The current continuation
+  adds `ConversationGenerationTest.referenceEligibleEmptyGenerationsResubmitUntilThirdProducesNonblankDraft`;
+  local-first turns that receive two empty generations get one additional
+  full-seed attempt before the existing nonblank fallback. Session resets now record
+  their owner-supplied reason, and audio submission adapters accept the
+  session owner's certified mode explicitly.
+- Local verification (not run): the workspace has no Gradle wrapper and no
+  installed Gradle executable. Release JVM/native checks and Android sandbox
+  remain for the coordinator's CI gate.
+- Real model/device (not verified): no model weights, physical audio, or device
+  performance coverage is established by these JVM tests.
+- Continuation gaps: semantic `META_ONLY` draft classification and its
+  resubmission/fallback path are not implemented; the three-generation
+  regression currently asserts generation output but not the persisted terminal
+  reply slot. Pause/resume synthesis-frame and caption continuity,
+  `ReplyVoiceCapture` confirmation end-to-end cases, coordinator-level mapped
+  generation failure, and capture-level pre-audio confirmation still need
+  dedicated tests. The current fake audio-track test covers frozen playback
+  head and monotonic written-frame state at three pause positions only.
+
 ## Whisper empty-result fallback and committed transcript caption gating — 2 December 2026
 
 When Whisper finishes a turn with empty text, capture no longer launches a
@@ -7501,6 +7539,32 @@ Not established here: Android integration, real Whisper inference, or physical
 device audio. The previously observed 8,381 ms capture completion remains
 unexplained at the predicate level; this change deliberately adds no drain
 timeout and does not alter the finalization drain.
+
+## Reversible barge pause and transcript-of-record confirmation — 3 December 2026
+
+The separate barge probe recognizer and its text/acoustic confirmation gate are
+removed. Sustained CaptureSpeechGate-admitted strong speech pauses audible Piper
+playback after 240 ms; keyword hits can request the same pause. The ordinary
+reply capture receives the retained/live PCM and confirms only from a
+non-echo word-bearing partial or a word-bearing completed transcript. A
+wordless candidate resumes within a 2,000 ms window and is discarded from the
+capture while the microphone stays open. Piper's barge pause is independent of
+microphone handoff, and audibility requires confirmed playback-head progress
+beyond the first audible frame. First-turn endpoint drain now skips further
+partial decoding while classified audio catches up; Smart Turn's 250 ms
+inference allowance begins after one-time backend initialization.
+The cold Gemma preface setup now starts asynchronously before capture start and
+is awaited only after the capture is live. Trace marks distinguish cold setup,
+wake wait, capture start and microphone readiness.
+
+JVM coverage added for the pause gate's transcript-free API and acoustic
+retention, and for Smart Turn inference after slow initialization. Tests pinned
+to the removed probe, lexical gate, keyword-confirm path and legacy streaming
+path were deleted. Capture partial/completion integration, exact AudioTrack
+frame preservation, capture endpoint backlog priority and first-turn preparation
+overlap still require focused JVM tests. No release JVM/native checks or Android
+sandbox evidence has been produced in this workspace. Real Whisper, physical
+audio and device performance are unverified.
 
 
 

@@ -26,6 +26,9 @@ internal interface FinalVoiceTranscriptionEngine {
     suspend fun setToolsEnabled(enabled: Boolean)
     suspend fun generateAudio(prompt: String, audioPcm: ByteArray,
                               onStreamToken: (String) -> Unit = {}): GenerationResult
+    suspend fun generateAudio(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode, prompt: String,
+                              audioPcm: ByteArray, onStreamToken: (String) -> Unit = {}): GenerationResult =
+        generateAudio(prompt, audioPcm, onStreamToken)
 }
 
 /** Bridges the concrete engine to [FinalVoiceTranscriptionEngine]. */
@@ -43,7 +46,11 @@ internal class LiteRtFinalVoiceTranscriptionEngine(
     }
     override suspend fun generateAudio(prompt: String, audioPcm: ByteArray,
         onStreamToken: (String) -> Unit): GenerationResult =
-        delegate.generateAudio(prompt, audioPcm, onStreamToken)
+        delegate.generateAudio(prompt, audioPcm, com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT,
+            onStreamToken)
+    override suspend fun generateAudio(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode, prompt: String,
+        audioPcm: ByteArray, onStreamToken: (String) -> Unit): GenerationResult =
+        delegate.generateAudio(prompt, audioPcm, mode, onStreamToken)
 }
 
 /**
@@ -57,7 +64,7 @@ internal class LiteRtFinalVoiceTranscriptionEngine(
  */
 internal class FinalVoiceInputResolver(
     private val engine: FinalVoiceTranscriptionEngine,
-    private val resetConversation: suspend () -> Unit,
+    private val resetConversation: suspend (String) -> Unit,
     private val benchmark: PipelineBenchmarkCapture,
     private val turnTrace: VoiceTurnTrace,
     private val comparison: LiveComparison.Trial?,
@@ -107,14 +114,17 @@ internal class FinalVoiceInputResolver(
             var sawToolCalls = false
             return try {
                 val heardText = kotlinx.coroutines.withTimeout(transcriptionTimeoutMs) {
-                    if (!resident) engine.setToolsEnabled(false)
+                    if (!resident) engine.ensureConversationMode(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
                     VoiceTranscriptResolver.retryEmptyAudio { attempt ->
-                        if (!resident) resetConversation()
+                        if (!resident) {
+                            resetConversation("recognition_retry")
+                            engine.ensureConversationMode(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+                        }
                         recordDiagnostic("Voice audio fallback: stage=submit attempt=$attempt deadlineMs=$transcriptionTimeoutMs " +
                             if (resident) "policy=resident_confirmation_no_reset" else "toolsEnabled=false")
                         comparison?.put("asr_attempts", attempt)
                         comparison?.mark("asr_submit")
-                        val heard = engine.generateAudio(
+                        val heard = engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT,
                             VoiceTranscriptResolver.instructions, audio, { token ->
                                 if (token.isNotBlank()) comparison?.mark("asr_first_token")
                             })
@@ -143,7 +153,7 @@ internal class FinalVoiceInputResolver(
                 // Its cleanup can extend the deadline; never close a model concurrently.
                 // A clean resident confirmation is the one case with nothing to
                 // clean: its exchange stays as call history.
-                if (!resident || !completedCleanly || sawToolCalls) resetConversation()
+                if (!resident || !completedCleanly || sawToolCalls) resetConversation("recognition_cleanup")
                 turnTrace.mark(VoiceTurnTrace.Stage.AUDIO_FALLBACK_FINISHED)
                 benchmark.mark("audio_fallback_finished")
                 engine.benchmarkPurpose = PipelineBenchmarkPurpose.ANSWER

@@ -51,6 +51,9 @@ internal class VoiceTurnOutputFactory(
                 if (it.startsWith("audio_underrun") || it.startsWith("audio_supply_gap") ||
                     it.startsWith("audio_startup_buffer")) diagnosticRecorder.recordImportant("Voice TTS: $it")
                 else diagnosticRecorder.record("Voice TTS: $it")
+            },
+            audioTrackFactory = com.battlesbudz.jarvis.v2.voice.AndroidSpeechAudioTrackFactory {
+                diagnosticRecorder.recordImportant("Voice TTS track: $it")
             })
     }
 }

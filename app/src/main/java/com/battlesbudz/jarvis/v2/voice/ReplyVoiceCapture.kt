@@ -4,178 +4,161 @@ import android.content.Context
 import android.media.AudioManager
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.coroutines.selects.select
 
-/** Local speech capture alongside generation/playback, with the ordinary mic-priority contract. */
+/** Ordinary transcript-of-record capture alongside reply playback. */
 class ReplyVoiceCapture(private val context: Context, private val log: (String) -> Unit) {
     suspend fun listen(output: PiperVoiceOutput, asrDirectory: File?,
-                       onConfirmed: () -> Unit, asrEngine: AsrEngine = AsrEngine.WHISPER, onPartialTranscript: (String) -> Unit = {}, trace: VoiceTurnTrace? = null,
+                       onConfirmed: () -> Unit, asrEngine: AsrEngine = AsrEngine.WHISPER,
+                       onPartialTranscript: (String) -> Unit = {}, trace: VoiceTurnTrace? = null,
                        inputFactory: (suspend () -> AudioInput)? = null, modelSession: VoiceModelSession? = null,
-                       /** Action mode listens while native work is silent; its ASR budget is independent of Piper. */
-                       asrOnly: Boolean = false,
-                       /** No recognizer download, construction or probing in an ASR-free trial. */
-                       recognitionEnabled: Boolean = true,
-                       /** Interruption-confirmation probe. Independent of final-capture
-                        * recognition, so direct-audio turns can confirm natural speech
-                        * over playback without transcribing the follow-up request. */
-                       probeEnabled: Boolean = recognitionEnabled,
-                       /** Smart Turn endpoint observer for this listen, begun by the
-                        * caller from the call's SmartTurnCallOwner. The speech this
-                        * capture retains is a user turn, so its stop is judged under
-                        * the reference turn-stop policy like every conversation
-                        * capture. Null is the caller's explicit no-analyzer state
-                        * (setting off, model unavailable, comparison trial): the
-                        * reference speech-timeout window then decides the stop. */
+                       asrOnly: Boolean = false, recognitionEnabled: Boolean = true,
                        endpointObserver: CaptureShadowObserver? = null,
-                       /** The action pump can swap its report ledger/output without restarting ASR. */
-                       outputProvider: () -> PiperVoiceOutput = { output },
-                       onReady: () -> Unit = {},
+                       outputProvider: () -> PiperVoiceOutput = { output }, onReady: () -> Unit = {},
                        onCandidateRetained: (Long?, Int) -> Unit = { _, _ -> },
                        onCandidateCleared: () -> Unit = {},
-                       /** Original finalized ASR and its acoustic end, before echo resolution or control routing. */
                        onMetrics: (AsrCaptureMetrics, String, Long?) -> Unit = { _, _, _ -> }): CapturedVoiceTurn = recoverReplyListener(log) {
         supervisorScope {
             MicrophoneInterruptionMonitor.awaitAvailable()
             val profile = SpeechCaptureProfile.selected(context)
             val input = inputFactory?.invoke() ?: AndroidAudioInput(this,
-                audioManager = context.getSystemService(AudioManager::class.java),
-                echoCancellation = true, communicationInput = profile.communicationInput,
-                noiseSuppression = profile.noiseSuppression, log = log)
+                audioManager = context.getSystemService(AudioManager::class.java), echoCancellation = true,
+                communicationInput = profile.communicationInput, noiseSuppression = profile.noiseSuppression, log = log)
             val confirmed = CompletableDeferred<Unit>()
+            var paused = false
+            var keywordPause = false
+            var pauseWindow: Job? = null
             var naturalReference: String? = null
-            var confirmedNaturalText = ""
             var stopOnly = false
             var endConversation = false
+            lateinit var capture: AudioTurnCapture
+            lateinit var gated: PauseGateAudioInput
             fun currentOutput(): PiperVoiceOutput = outputProvider()
-            fun confirm() {
+            fun audibleWords(text: String): List<String> {
+                val novel = NaturalCorrectionText.resolve(text, currentOutput().recentSpokenText()).orEmpty()
+                return RecognizedInterruptionWords.words(novel)
+            }
+            fun resume(outcome: String) {
+                if (!paused) return
+                paused = false
+                pauseWindow?.cancel()
+                currentOutput().setBargePaused(false, outcome)
+                capture.discardCandidate()
+                gated.resumeAfterPause()
+                onCandidateCleared()
+            }
+            fun confirm(text: String) {
+                if (confirmed.isCompleted || !currentOutput().hasAudiblePlayback) return
+                val words = audibleWords(text)
+                if (words.isEmpty()) return
+                val normalized = RecognizedInterruptionWords.text(text)
+                val stopRequest = VoiceStopRequest.matches(normalized)
+                val goodbye = VoiceCallPolicy.isGoodbye(normalized)
+                if (keywordPause && !stopRequest && !goodbye) return
+                naturalReference = currentOutput().recentSpokenText()
+                stopOnly = stopRequest
+                endConversation = goodbye
                 trace?.mark(VoiceTurnTrace.Stage.INTERRUPTION_CONFIRMED)
                 trace?.mark(VoiceTurnTrace.Stage.PLAYBACK_STOP_REQUESTED)
+                paused = false
+                pauseWindow?.cancel()
+                currentOutput().setBargePaused(false, "confirmed")
+                gated.stopPauseDetection()
+                onCandidateCleared()
                 currentOutput().stopSpeaking()
                 confirmed.complete(Unit)
                 onConfirmed()
             }
-            val gated: AudioInput = if (!probeEnabled) KeywordBargeInAudioInput(input,
-                createDetector = { MicroInterruptionKeywords(context.assets) },
-                onConfirmed = { keyword ->
-                    stopOnly = keyword == "stop"
-                    confirm()
-                },
-                // A keyword hit only interrupts speech in this mode; it never executes an
-                // action. Suppress a hit when Piper's recent output contains the same keyword.
-                allowKeyword = { keyword ->
-                    val ownWords = PlaybackEchoText.words(currentOutput().recentSpokenText())
-                    if (keyword == "stop") "stop" !in ownWords
-                    else !PlaybackEchoText.words(keyword.replace('_', ' ')).all { it in ownWords }
-                }, log = log).also { log("barge_asr_disabled scope=all_natural_and_keyword_verification_probes fallback=keyword_vad_only") }
-            else NaturalBargeInAudioInput(input,
-                    createKeyword = { MicroInterruptionKeywords(context.assets) },
-                    createVad = { SileroSpeechDetector.create(context.assets) },
-                    createTranscriber = {
-                        asrEngine.createProbe(requireNotNull(asrDirectory), log, modelSession)
-                    },
-                    playing = { currentOutput().isPlayingAudio }, reference = { currentOutput().recentSpokenText() },
-                    hasPlaybackBudget = { asrOnly || currentOutput().hasInterruptionBudget() },
-                    canContinuePlayback = { asrOnly || currentOutput().canContinueInterruption() },
-                    onNaturalTextConfirmed = { confirmedNaturalText = it },
-                    onCandidateRetained = onCandidateRetained,
-                    onCandidateCleared = onCandidateCleared,
-                    onConfirmed = { natural, evidence ->
-                        if (natural) naturalReference = evidence
-                        else {
-                            stopOnly = evidence == "stop"
-                            endConversation = evidence == "stop listening"
+            gated = PauseGateAudioInput(input,
+                createKeyword = { MicroInterruptionKeywords(context.assets) },
+                createVad = { SileroSpeechDetector.create(context.assets) },
+                hasAudiblePlayback = { currentOutput().hasAudiblePlayback },
+                onPause = { at, bytes, fromKeyword ->
+                    if (currentOutput().hasAudiblePlayback && !paused) {
+                        paused = true
+                        keywordPause = fromKeyword
+                        onCandidateRetained(input.lastChunkSequence, bytes)
+                        currentOutput().setBargePaused(true)
+                        pauseWindow?.cancel()
+                        pauseWindow = launch {
+                            delay(2_000)
+                            if (paused && !confirmed.isCompleted) resume("window_expired")
                         }
-                        confirm()
-                    }, log = log)
-            lateinit var capture: AudioTurnCapture
+                        log("barge_pause_gate atMs=$at retainedBytes=$bytes windowMs=2000")
+                    }
+                }, log = log)
             capture = AudioTurnCapture(gated, this,
                 createDetector = { SileroSpeechDetector.create(context.assets) },
-                createTranscriber = if (recognitionEnabled) { { LazyStreamingTranscriber { asrEngine.create(requireNotNull(asrDirectory), log = log, modelSession = modelSession) } } } else null, log = log,
-                trailingSilenceMs = if (recognitionEnabled) null else 650L,
+                createTranscriber = if (recognitionEnabled) {{ LazyStreamingTranscriber {
+                    asrEngine.create(requireNotNull(asrDirectory), log = log, modelSession = modelSession)
+                } }} else null,
+                log = log, trailingSilenceMs = if (recognitionEnabled) null else 650L,
                 maxAudioDurationMs = if (recognitionEnabled) 25000 else GemmaAudioInputPolicy.MAX_CAPTURE_MS,
-                rejectAtAudioLimit = !recognitionEnabled,
-                captionOnly = !recognitionEnabled,
-                shadowObserver = endpointObserver,
-                // The gated input above decides only WHETHER an interruption
-                // happened (keyword/probe confirmation, playback stop). The stop
-                // of the speech retained here is a user turn's stop, judged under
-                // the deadline-first turn-stop policy like every conversation
-                // capture: submission 300ms after the speech ends by default,
-                // a high-confidence unfinished verdict from the analyzer buys
-                // one extra 300ms window, and with no analyzer the deadline
-                // itself ends it.
-                turnStopPolicy = TurnStopPolicy.DEADLINE,
-                allowAudioOnlyTurns = true,
-                guardFollowupSpeech = true,
-                initialConfirmedSpeech = { confirmedNaturalText },
+                rejectAtAudioLimit = !recognitionEnabled, captionOnly = !recognitionEnabled,
+                shadowObserver = endpointObserver, turnStopPolicy = TurnStopPolicy.DEADLINE,
+                allowAudioOnlyTurns = true, guardFollowupSpeech = true,
                 onMetrics = { metrics, originalText -> onMetrics(metrics, originalText, capture.lastSpeechAtMs) },
-                onPartialTranscript = { text -> onPartialTranscript(text) })
+                onPartialTranscript = { text ->
+                    onPartialTranscript(text)
+                    if (paused) confirm(text)
+                })
             try {
                 capture.start(initialSilenceTimeoutMs = null)
                 onReady()
-                log("barge_capture_ready keywordReadiness=reported_separately naturalSpeechReady=false")
-                // Observe capture failures while waiting for speech, too.
+                log("barge_capture_ready mode=ordinary_transcript_of_record")
                 val completion = async { capture.awaitTurnCompletion() }
-                kotlinx.coroutines.selects.select<Unit> {
+                var completedBeforeAudiblePlayback: CapturedVoiceTurn? = null
+                select<Unit> {
                     confirmed.onAwait { }
-                    completion.onAwait { error("Interruption capture ended without confirmed speech") }
+                    completion.onAwait {
+                        val text = capture.finalTranscript
+                        if (paused && text.isNotBlank()) confirm(text)
+                        if (!confirmed.isCompleted) {
+                            val rejectedKeyword = keywordPause && !VoiceStopRequest.matches(text) && !VoiceCallPolicy.isGoodbye(text)
+                            if (paused) resume("no_words")
+                            val wav = capture.stop()
+                            completedBeforeAudiblePlayback = if (rejectedKeyword) CapturedVoiceTurn("", byteArrayOf())
+                                else CapturedVoiceTurn(text, wav, capture.audioIsComplete, capture.recognitionIssue,
+                                    speechEndedAtMs = capture.lastSpeechAtMs)
+                        }
+                    }
                 }
+                if (!confirmed.isCompleted) return@supervisorScope requireNotNull(completedBeforeAudiblePlayback)
                 if (stopOnly || endConversation) {
-                    // Stop is a control, not a request for an audio-model answer. The retained
-                    // microphone hands subsequent speech to the ordinary follow-up listener.
-                    log("barge_stop_complete destination=${if (endConversation) "end_conversation" else "followup_listening"} audio_fallback=false")
                     completion.cancel()
                     return@supervisorScope CapturedVoiceTurn(if (endConversation) "stop listening" else "", byteArrayOf())
                 }
                 withTimeout(130_000) { completion.await() }
                 val wav = capture.stop()
-                // With no final recognizer (direct-audio turns) the probe's confirmed
-                // text is the only recognition there is; it still faces the echo
-                // recheck below before it can authorize anything.
-                val finalText = capture.finalTranscript.ifBlank {
-                    if (recognitionEnabled) "" else confirmedNaturalText
-                }
-                if (capture.recognitionIssue != null) {
-                    return@supervisorScope CapturedVoiceTurn(finalText, wav, capture.audioIsComplete, capture.recognitionIssue, speechEndedAtMs = capture.lastSpeechAtMs)
-                }
-                val echo = naturalReference
-                if (echo != null) {
-                    // Recheck the final recognition: provisional words never authorize actions.
-                    val checked = NaturalCorrectionText.resolve(finalText, echo)
-                    if (checked == null) {
-                        log("barge_correction_discarded reason=final_request_not_confirmed")
+                val finalText = capture.finalTranscript
+                if (capture.recognitionIssue != null)
+                    return@supervisorScope CapturedVoiceTurn(finalText, wav, capture.audioIsComplete,
+                        capture.recognitionIssue, speechEndedAtMs = capture.lastSpeechAtMs)
+                val reference = naturalReference
+                if (reference != null) {
+                    val checked = NaturalCorrectionText.resolve(finalText, reference)
+                    if (checked == null) return@supervisorScope CapturedVoiceTurn("", byteArrayOf())
+                    if (NaturalCorrectionText.isFloorOnly(checked) && VoiceActionControl.parse(checked, true) == VoiceActionControl.None)
                         return@supervisorScope CapturedVoiceTurn("", byteArrayOf())
-                    }
-                    if (NaturalCorrectionText.isFloorOnly(checked) &&
-                        VoiceActionControl.parse(checked, hasUnfinished = true) == VoiceActionControl.None) {
-                        log("barge_floor_handoff text=$checked destination=followup_listening modelAnswer=false")
-                        return@supervisorScope CapturedVoiceTurn("", byteArrayOf())
-                    }
-                    return@supervisorScope CapturedVoiceTurn(checked, wav, capture.audioIsComplete, capture.recognitionIssue, speechEndedAtMs = capture.lastSpeechAtMs)
+                    return@supervisorScope CapturedVoiceTurn(checked, wav, capture.audioIsComplete,
+                        speechEndedAtMs = capture.lastSpeechAtMs)
                 }
-                return@supervisorScope CapturedVoiceTurn(finalText, wav, capture.audioIsComplete, capture.recognitionIssue, speechEndedAtMs = capture.lastSpeechAtMs)
+                CapturedVoiceTurn(finalText, wav, capture.audioIsComplete, speechEndedAtMs = capture.lastSpeechAtMs)
             } catch (busy: MicrophoneBusyException) {
-                log("barge_listener_yielded external_microphone=true")
-                throw busy
+                log("barge_listener_yielded external_microphone=true"); throw busy
             } catch (timeout: TimeoutCancellationException) {
-                log("barge_correction_timeout")
-                return@supervisorScope CapturedVoiceTurn("", byteArrayOf())
+                log("barge_correction_timeout"); CapturedVoiceTurn("", byteArrayOf())
             } catch (cancelled: CancellationException) {
-                // UI microphone pause closes the current audio channel. It is a capture boundary,
-                // not an action-task cancellation: return a final local issue so the persistent
-                // action pump can wait for Resume and attach a fresh ASR capture.
                 if (VoiceSessionUi.paused.value) {
                     log("barge_capture_paused destination=action_pump_resume")
-                    return@supervisorScope CapturedVoiceTurn("", byteArrayOf(), recognitionIssue = "microphone_paused")
-                }
-                throw cancelled
+                    CapturedVoiceTurn("", byteArrayOf(), recognitionIssue = "microphone_paused")
+                } else throw cancelled
+            } catch (error: Exception) {
+                if (confirmed.isCompleted) CapturedVoiceTurn("", byteArrayOf()) else throw error
+            } finally {
+                if (paused) runCatching { currentOutput().setBargePaused(false, "no_words") }
+                capture.stop()
             }
-            catch (error: Exception) {
-                if (confirmed.isCompleted) {
-                    // Never replay an incomplete correction after a capture failure.
-                    return@supervisorScope CapturedVoiceTurn("", byteArrayOf())
-                }
-                throw error
-            } finally { capture.stop() }
         }
     }
 }

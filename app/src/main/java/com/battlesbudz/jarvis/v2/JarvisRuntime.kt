@@ -1039,6 +1039,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             modelStore::tryBeginModelOperation, modelStore::endModelOperation, modelStore::verifyIntegrity,
             { modelStore.fileFor(it).path }, modelStore.engineCacheRoot().path, shortTermContext,
             { sessionPreferences.edit().putString(ConversationPolicy.SHORT_TERM_SUMMARY_KEY, it).apply() })
+        models.recordResetDiagnostic = diagnostics.summary
         val memory = object : ConversationMemoryAccess {
             override val deliveryFence get() = memoryDeliveryFence
             override fun approvedSnapshot(query: String, maxChars: Int) = freshMemoryTurnContext(query, maxChars)
@@ -1086,7 +1087,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         }
                     }
                 }),
-            ConversationRecovery(models::reset, references, factualityVerifier, turnOrchestrator::automaticFallbackQuery, diagnostics),
+            ConversationRecovery({ reason -> models.resetForConfirmedHistory(reason) }, references,
+                factualityVerifier, turnOrchestrator::automaticFallbackQuery, diagnostics),
             promptBuilder, { prompt, entries -> actionIntentRouter.classifyActionIntent(prompt, entries) != null },
             turnOrchestrator::recordResponse,
             createActions = { id, onResult -> ConversationActions(
@@ -1120,7 +1122,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             endCall = { endVoiceCall() }, returnToWake = ::returnToWakeListening,
             stopService = ::stopVoiceService, restartTurn = ::runVoiceTurn))
         val conversation = VoiceConversationAccess(VoiceConversationDispatch(::startConversation),
-            currentJob = { conversationJob }, resetConversation = ::resetNativeConversation,
+            currentJob = { conversationJob }, resetConversation = { reason -> conversationCoordinator.resetForConfirmedHistory(reason) },
             previewNativeAudioPrompt = conversationCoordinator::previewNativeAudioPrompt)
         val memory = VoiceMemoryAccess(memoryDeliveryFence, voiceMemoryDelivery, ::captureAutoMemory, ::captureFinalMemory)
         val typedInputs = VoiceTypedInputOwnership(call)
@@ -1135,12 +1137,10 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                     (comparison == null && typed == null && inputMode == com.battlesbudz.jarvis.v2.voice.VoiceInputMode.GEMMA_AUDIO)
                 val recognizer = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.usesRecognizer(
                     direct, captionEngine != null, comparison?.request?.path?.usesAudio == true)
-                val replyProbe = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.replyProbeEnabled(
-                    comparison?.request?.path?.usesAudio == true)
                 val asr = comparison?.request?.path?.captureEngine ?: if (direct) captionEngine ?: com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER
                     else com.battlesbudz.jarvis.v2.voice.AsrEngine.selected(applicationContext)
                 VoiceTurnRequest(typed, comparison, direct, recognizer, asr, ttsComparisonStore.selectedEngine(),
-                    comparison?.id ?: java.util.UUID.randomUUID().toString(), replyProbe)
+                    comparison?.id ?: java.util.UUID.randomUUID().toString())
             }, createObservation = { request ->
                 VoiceTurnObservation(applicationContext, request, conversationHistory.current.value.id,
                     pipelineBenchmarkStore, pipelineBenchmarks, diagnosticRecorder, asrComparisonStore, ttsComparisonStore, voiceCallStore)
@@ -1384,7 +1384,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
 
     /** Reset the native conversation without tearing down the initialized Engine. */
     internal suspend fun resetNativeConversation() {
-        conversationEngine?.resetConversation()
+        conversationCoordinator.resetForConfirmedHistory("runtime_voice_reset")
         nativeConversationHasContext = false
         conversationCharacters = 0
     }

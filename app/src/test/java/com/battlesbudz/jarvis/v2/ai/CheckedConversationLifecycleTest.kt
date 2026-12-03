@@ -79,6 +79,13 @@ class CheckedConversationLifecycleTest {
         assertEquals(2, turn.conversation.number)
         native.owner.finishTurn(turn, { true })
     }
+    @Test fun emptyGenerationDoesNotCommitNativeHistoryAsACompletedTurn() {
+        val native = Native()
+        val turn = native.owner.beginTurn()
+        assertFalse(native.owner.finishTurn(turn, { false }))
+        assertTrue(native.owner.requiresConfirmedHistoryRebuild)
+        assertEquals(listOf("initialize", "create:1", "cancel:1", "drain:1", "close:1"), native.events)
+    }
     @Test fun ownerCancelledDuringPreparationCannotPublishItsChild() {
         val native = Native(); val current = AtomicBoolean(true)
         native.drain = { current.set(false) }

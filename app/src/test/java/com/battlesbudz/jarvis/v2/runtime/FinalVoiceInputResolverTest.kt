@@ -44,7 +44,7 @@ class FinalVoiceInputResolverTest {
     private fun resolver(engine: FakeEngine, resets: AtomicInteger, timeoutMs: Long = 12_000L) =
         FinalVoiceInputResolver(
             engine = engine,
-            resetConversation = { resets.incrementAndGet() },
+            resetConversation = { _ -> resets.incrementAndGet() },
             benchmark = PipelineBenchmarkCapture("turn", "test", 0, PipelineBenchmarkProvenance("test", 1)),
             turnTrace = VoiceTurnTrace("turn"),
             comparison = null,

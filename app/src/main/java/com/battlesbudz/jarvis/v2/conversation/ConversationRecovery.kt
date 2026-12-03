@@ -13,7 +13,7 @@ import kotlinx.coroutines.CancellationException
 
 /** Bounded read-only factuality/reference/repetition recovery; never admits or dispatches actions. */
 internal class ConversationRecovery(
-    private val resetNative: suspend () -> Unit,
+    private val resetNative: suspend (String) -> Unit,
     private val references: ConversationReferences,
     private val factualityVerifier: FactualityVerifier,
     private val automaticFallbackQuery: (String) -> String,
@@ -67,9 +67,9 @@ internal class ConversationRecovery(
             // This pass is internal and never reaches the user. It
             // catches confident-looking entity or historical errors
             // that phrase matching cannot detect.
-            resetNative()
+            resetNative("recovery_factuality_before")
             engine.benchmarkPurpose = PipelineBenchmarkPurpose.DRAFT
-            val verdict = engine.generate(
+            val verdict = engine.generate(answer.certifiedNativeMode,
                 prompt = factualityVerifier.buildPrompt(prompt, localAnswer),
                 onToken = {}
             )
@@ -77,7 +77,7 @@ internal class ConversationRecovery(
             verifierRequestsLookup = factualityVerifier.requestsLookup(verdict.text)
             // The verifier is an isolated internal pass. Do not leave
             // its prompt in the user conversation.
-            resetNative()
+            resetNative("recovery_factuality_cleanup")
             draft.containsCurrentTurn = false
         }
         val shouldUseAutomaticFallback =
@@ -90,7 +90,7 @@ internal class ConversationRecovery(
             val fallbackContext = references.fetch(fallbackQuery)
             reply.lookupMs += (System.nanoTime() - fallbackStarted) / 1_000_000
             if (!fallbackContext.isNullOrBlank()) {
-                resetNative()
+                resetNative("recovery_reference_fallback")
                 val fallbackPrompt = turnPrompt.build(
                     prompt,
                     null,
@@ -104,18 +104,18 @@ internal class ConversationRecovery(
                     // instead of asking for an answer about audio the model
                     // can no longer hear.
                     engine.generateAudio(
-                        fallbackPrompt,
+                        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO, fallbackPrompt,
                         requireNotNull(voiceAudio),
                         streamFilter::accept
                     )
                 } else if (imageBytes != null) {
-                    engine.generate(
+                    engine.generate(answer.certifiedNativeMode,
                         prompt = fallbackPrompt,
                         imageBytes = imageBytes,
                         onToken = streamFilter::accept
                     )
                 } else {
-                    engine.generate(
+                    engine.generate(answer.certifiedNativeMode,
                         prompt = fallbackPrompt,
                         onToken = streamFilter::accept
                     )
@@ -132,7 +132,7 @@ internal class ConversationRecovery(
             ToolCallMarkup.contains(draft.generated.text)
         if (draft.rawControlOutput) {
             // Do not carry protocol text into the next turn.
-            resetNative()
+            resetNative("recovery_discard_control_context")
             draft.containsCurrentTurn = false
         }
     }
@@ -173,7 +173,7 @@ internal class ConversationRecovery(
                         "user=${prompt.take(1_000)}\n" +
                         "lookupQuery=${retryQuery.take(1_000)}"
                 )
-                resetNative()
+                resetNative("recovery_reference_retry")
                 voiceRepetitionGuard?.discardPending()
                 val retryPrompt = turnPrompt.build(
                     prompt,
@@ -189,18 +189,18 @@ internal class ConversationRecovery(
                     // instead of asking for an answer about audio the model
                     // can no longer hear.
                     engine.generateAudio(
-                        retryPrompt,
+                        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO, retryPrompt,
                         requireNotNull(voiceAudio),
                         streamFilter::accept
                     )
                 } else if (imageBytes != null) {
-                    engine.generate(
+                    engine.generate(answer.certifiedNativeMode,
                         prompt = retryPrompt,
                         imageBytes = imageBytes,
                         onToken = streamFilter::accept
                     )
                 } else {
-                    engine.generate(
+                    engine.generate(answer.certifiedNativeMode,
                         prompt = retryPrompt,
                         onToken = streamFilter::accept
                     )
@@ -219,7 +219,7 @@ internal class ConversationRecovery(
                 "Reference evidence unavailable; regenerating from local knowledge\\n" +
                     "user=${prompt.take(1_000)}"
             )
-            resetNative()
+            resetNative("recovery_knowledge_fallback")
             voiceRepetitionGuard?.discardPending()
             val knowledgePrompt = turnPrompt.build(
                 prompt,
@@ -238,18 +238,18 @@ internal class ConversationRecovery(
                 // instead of asking for an answer about audio the model
                 // can no longer hear.
                 engine.generateAudio(
-                    knowledgePrompt,
+                    com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO, knowledgePrompt,
                     requireNotNull(voiceAudio),
                     streamFilter::accept
                 )
             } else if (imageBytes != null) {
-                engine.generate(
+                engine.generate(answer.certifiedNativeMode,
                     prompt = knowledgePrompt,
                     imageBytes = imageBytes,
                     onToken = streamFilter::accept
                 )
             } else {
-                engine.generate(
+                engine.generate(answer.certifiedNativeMode,
                     prompt = knowledgePrompt,
                     onToken = streamFilter::accept
                 )
@@ -296,7 +296,7 @@ internal class ConversationRecovery(
                 diagnostics.important("Voice repetition blocked: sentences=${voiceRepetitionGuard.suppressedSentences}; streaming one bounded read-only repair.")
                 val repairStarted = System.nanoTime()
                 val beforeRepair = voiceRepetitionGuard.text.length
-                resetNative()
+                resetNative("recovery_repetition_guard")
                 draft.containsCurrentTurn = false
                 try {
                     val repairPrompt = turnPrompt.build(prompt, null, promptHistory, seedContext = true) +
@@ -307,11 +307,12 @@ internal class ConversationRecovery(
                         "Do not recap, apologize, quote earlier sentences, or call tools. " +
                         "Resolve follow-ups using the dialogue above. " + AnswerQualityPolicy.repairInstruction("repetition_or_unhelpful_draft")
                     // Disable native tool production as well as keeping repair outside dispatch.
-                    engine.setToolsEnabled(false)
+                    engine.ensureConversationMode(if (directAudioComparison) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
                     engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
                     val repair = VoiceRepetitionRepair.run(voiceRepetitionGuard) { emit ->
-                        if (directAudioComparison) engine.generateAudio(repairPrompt, requireNotNull(voiceAudio), emit)
-                        else engine.generate(prompt = repairPrompt, onToken = emit)
+                        if (directAudioComparison) engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+                            repairPrompt, requireNotNull(voiceAudio), emit)
+                        else engine.generate(answer.certifiedNativeMode, prompt = repairPrompt, onToken = emit)
                     }
                     repair.generation?.let { recordInference("repetition repair", it) }
                     diagnostics.important("Voice repetition repair ended reason=${repair.reason} " +
@@ -320,7 +321,7 @@ internal class ConversationRecovery(
                 catch (error: Exception) {
                     diagnostics.record("Voice repetition repair failed: ${error.message}")
                 } finally {
-                    resetNative()
+                    resetNative("recovery_repetition_retry")
                     draft.containsCurrentTurn = false
                 }
                 if (voiceRepetitionGuard.text.length == beforeRepair) {
@@ -357,17 +358,18 @@ internal class ConversationRecovery(
         if (!AudioAccessRefusal.isRefusal(draft.cleanedResponse)) return
         if ((answer.repetitionGuard?.acceptedSentences ?: 0) > 0) return
         val engine = answer.engine
-        resetNative()
+        resetNative("recovery_audio_access_refusal")
         answer.repetitionGuard?.discardPending()
         val prompt = answer.turnPrompt.build(answer.invocation.prompt, null, answer.promptHistory,
             seedContext = true) + AudioAccessRefusal.CORRECTION
-        engine.setToolsEnabled(false)
+        engine.ensureConversationMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         // Resubmit the retained audio itself, as the original generation's
         // retry does, instead of asking for an answer about audio the model
         // supposedly cannot hear.
         answer.audioRefusalStreamGate?.beginReplacement()
-        val regenerated = engine.generateAudio(prompt, voiceAudio, answer.streamFilter::accept)
+        val regenerated = engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+            prompt, voiceAudio, answer.streamFilter::accept)
         answer.telemetry.record("audio refusal guard", regenerated, answer.submittedPrompt.length)
         draft.generated = regenerated
         draft.containsCurrentTurn = true
@@ -432,17 +434,18 @@ internal class ConversationRecovery(
             return
         }
         val engine = answer.engine
-        resetNative()
+        resetNative("recovery_vision_perception_claim")
         answer.repetitionGuard?.discardPending()
         val prompt = answer.turnPrompt.build(answer.invocation.prompt, null, answer.promptHistory,
             seedContext = true) + VisionPerceptionClaim.CORRECTION
-        engine.setToolsEnabled(false)
+        engine.ensureConversationMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val voiceAudio = answer.invocation.voiceAudio
         val regenerated = if (answer.directAudio && voiceAudio != null) {
-            engine.generateAudio(prompt, voiceAudio, answer.streamFilter::accept)
+            engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+                prompt, voiceAudio, answer.streamFilter::accept)
         } else {
-            engine.generate(prompt = prompt, onToken = answer.streamFilter::accept)
+            engine.generate(answer.certifiedNativeMode, prompt = prompt, onToken = answer.streamFilter::accept)
         }
         answer.telemetry.record("vision claim guard", regenerated, answer.submittedPrompt.length)
         draft.generated = regenerated

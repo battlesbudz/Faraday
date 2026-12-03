@@ -23,6 +23,11 @@ internal class VoiceTurnFinalizer(
     private val recorder: DiagnosticRecorder
 ) {
     suspend fun close(request: VoiceTurnRequest, lifetime: VoiceTurnLifetime, cancelled: Boolean) = withContext(NonCancellable) {
+        val callEnded = !call.state.armed || call.controller.currentCallId() == null ||
+            (lifetime.expectedResourceCall != null && call.controller.currentCallId() != lifetime.expectedResourceCall) ||
+            lifetime.finalMessage.contains("turn failed", true)
+        if (callEnded || cancelled) (lifetime.expectedResourceCall ?: call.controller.currentCallId())
+            ?.let(call.controller::cancelUnfinishedDeliveries)
         var encoderDrained = lifetime.nativeAudioCapture == null && !lifetime.captionNativeReleaseFailed
         lifetime.nativeSpeculation?.revoke(com.battlesbudz.jarvis.v2.voice.SpeculativeResponseCoordinator.Invalidation.STOP)
         lifetime.nativeAudioCapture?.requestCancel()
@@ -56,9 +61,6 @@ internal class VoiceTurnFinalizer(
             if (call.state.output === lifetime.output) call.state.output = null
             if (call.state.capture === lifetime.capture) call.state.capture = null
             if (!actions.queue.hasUnfinished()) call.state.acceptedSession = null
-            val callEnded = !call.state.armed || call.controller.currentCallId() == null ||
-                (lifetime.expectedResourceCall != null && call.controller.currentCallId() != lifetime.expectedResourceCall) ||
-                lifetime.finalMessage.contains("turn failed", true)
             // Revoke immediately even when Gemma quarantine retains resident models.
             // The exact shadow owner/budget stays retained until its worker actually exits.
             if (callEnded) resources.smartTurn.closeCall(lifetime.expectedResourceCall)

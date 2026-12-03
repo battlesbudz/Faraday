@@ -5,12 +5,34 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 
+internal interface SpeechAudioTrack {
+    val playbackHeadPosition: Int
+    val sampleRate: Int
+    val playState: Int
+    val underrunCount: Int
+    val state: Int
+    val bufferSizeInFrames: Int
+    val startThresholdInFrames: Int
+    val routeType: Int?
+    val routeId: Int?
+    fun play()
+    fun pause()
+    fun flush()
+    fun release()
+    fun write(pcm: ShortArray, offset: Int, size: Int, mode: Int): Int
+}
+
+internal interface SpeechAudioTrackFactory {
+    fun create(sampleRate: Int, firstPhraseFrames: Int): SpeechAudioTrack
+    fun releaseAfterWriterStops(track: SpeechAudioTrack)
+}
+
 /**
  * Android configuration for the answer stream. The caller owns the returned track.
  * Pausing, writing, draining and interruption remain under PiperVoiceOutput's playback lock.
  */
-internal class SpeechAudioTrackFactory(private val log: (String) -> Unit) {
-    fun create(sampleRate: Int, firstPhraseFrames: Int): AudioTrack {
+internal class AndroidSpeechAudioTrackFactory(private val log: (String) -> Unit) : SpeechAudioTrackFactory {
+    override fun create(sampleRate: Int, firstPhraseFrames: Int): SpeechAudioTrack {
         log("audio_track_create sampleRate=$sampleRate usage=${CallAudioRouting.usage}")
         val minBuffer = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -20,7 +42,7 @@ internal class SpeechAudioTrackFactory(private val log: (String) -> Unit) {
         // Two seconds of buffering absorbs jitter, not sustained slow synthesis.
         val bufferSize = maxOf(minBuffer, sampleRate * 2 * 2)
         log("audio_track_buffer minBytes=$minBuffer selectedBytes=$bufferSize bufferMs=${bufferSize * 1_000L / (sampleRate * 2)}")
-        return AudioTrack.Builder()
+        val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(CallAudioRouting.usage)
@@ -50,12 +72,30 @@ internal class SpeechAudioTrackFactory(private val log: (String) -> Unit) {
                 track.setVolume(1.0f)
                 log("audio_track_ready state=${track.state} sampleRate=$sampleRate buffer=$bufferSize")
             }
+        return AndroidSpeechAudioTrack(track)
     }
 
     /** Invoke under the playback lock only after the PCM writer has stopped using the track. */
-    fun releaseAfterWriterStops(track: AudioTrack) {
+    override fun releaseAfterWriterStops(track: SpeechAudioTrack) {
         runCatching { track.pause() }
         runCatching { track.flush() }
         runCatching { track.release() }
     }
+}
+
+private class AndroidSpeechAudioTrack(private val track: AudioTrack) : SpeechAudioTrack {
+    override val playbackHeadPosition get() = track.playbackHeadPosition
+    override val sampleRate get() = track.sampleRate
+    override val playState get() = track.playState
+    override val underrunCount get() = track.underrunCount
+    override val state get() = track.state
+    override val bufferSizeInFrames get() = track.bufferSizeInFrames
+    override val startThresholdInFrames get() = if (Build.VERSION.SDK_INT >= 31) track.startThresholdInFrames else track.bufferSizeInFrames
+    override val routeType get() = track.routedDevice?.type
+    override val routeId get() = track.routedDevice?.id
+    override fun play() = track.play()
+    override fun pause() = track.pause()
+    override fun flush() = track.flush()
+    override fun release() = track.release()
+    override fun write(pcm: ShortArray, offset: Int, size: Int, mode: Int) = track.write(pcm, offset, size, mode)
 }

@@ -71,6 +71,16 @@ class PlaybackHistoryTest {
         f.session.updateDelivery(f.call.id, stopped.copy(state = SpeechDeliveryState.COMPLETED, playedFrames = 200, revision = 999))
         assertEquals(stopped, f.last().delivery); assertFalse(f.last().complete)
     }
+    @Test fun sessionTeardownCancellationCannotBecomeAnInterruptionOnLatePlaybackCallback() {
+        val f = Fixture()
+        f.session.cancelUnfinishedDeliveries(f.call.id)
+        val cancelled = f.last().delivery
+        assertEquals(SpeechDeliveryState.CANCELLED, cancelled?.state)
+        assertTrue(f.last().generationComplete)
+        assertTrue(f.last().text.isNotBlank())
+        f.ledger.advance(0, SpeechDeliveryState.INTERRUPTED)
+        assertEquals(cancelled, f.last().delivery)
+    }
     @Test fun resumeUsesLatestDeliveryReceiptRatherThanTheOldScreenSnapshot() {
         val f = Fixture(); f.generated(); f.audio(); val old = f.session.end()
         f.ledger.advance(100, SpeechDeliveryState.INTERRUPTED)

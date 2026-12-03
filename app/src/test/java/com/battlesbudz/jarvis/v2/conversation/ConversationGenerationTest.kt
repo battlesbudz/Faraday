@@ -36,10 +36,12 @@ import org.junit.Test
 
 class ConversationGenerationTest {
     private class Backend(private val events: MutableList<String> = mutableListOf(),
-                          private val emitToolCallWhenDisabled: Boolean = true) : ConversationBackend {
+                          private val emitToolCallWhenDisabled: Boolean = true,
+                          private val scriptedResults: List<GenerationResult>? = null) : ConversationBackend {
         data class Request(val prompt: String, val audio: ByteArray?, val purpose: PipelineBenchmarkPurpose)
         val requests = mutableListOf<Request>()
         val tools = mutableListOf<Boolean>()
+        val nativeHistory = mutableListOf<String>()
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
         override var onInferenceProgress: (InferenceProgress) -> Unit = {}
@@ -58,9 +60,12 @@ class ConversationGenerationTest {
         private fun result(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, audio, benchmarkPurpose))
             events.add("generate")
-            return if (requests.size == 1 && (toolsEnabled || emitToolCallWhenDisabled)) GenerationResult("", 1, null,
+            val result = scriptedResults?.getOrNull(requests.size - 1) ?: if (requests.size == 1 && (toolsEnabled || emitToolCallWhenDisabled)) GenerationResult("", 1, null,
                 toolCalls = listOf(ToolCall("open_app", "{}")))
-            else GenerationResult("A fresh answer.", 1, null).also { emit(it.text) }
+            else GenerationResult("A fresh answer.", 1, null)
+            if (result.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.COMPLETE) nativeHistory += result.text
+            if (result.text.isNotBlank()) emit(result.text)
+            return result
         }
         override suspend fun generate(prompt: String, onToken: (String) -> Unit) = result(prompt, null, onToken)
         override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit) = result(prompt, audioBytes, onToken)
@@ -143,6 +148,7 @@ class ConversationGenerationTest {
                                               onNeedsApproval: (suspend (ActionRequest) -> com.battlesbudz.jarvis.v2.actions.ExecutionResult)? = null,
                                               frontDoor: FrontDoorVerdict? = null,
                                               promptText: String = "Hello",
+                                              turnKind: TurnKind = TurnKind.NORMAL_CHAT,
                                               sessionProbe: (ConversationModelSession) -> Unit = {}): ConversationDraft {
         val diagnostics = ConversationDiagnostics({}, {}, { line -> summaryLog?.add(line) }, {})
         val memory = MemoryDeliveryFence()
@@ -173,7 +179,7 @@ class ConversationGenerationTest {
             callVisualContext = callVisualContext,
             onNeedsApproval = onNeedsApproval)
         return generation.generate(input, 10_000,
-            RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), plan, null, frontDoor),
+            RoutedConversation(emptyList(), TurnPlan(turnKind, lookupQuery = "resolved subject"), plan, null, frontDoor),
             PreparedConversation(emptyList(), null, null, null, false, false, null), emptyList(),
             ConversationPrompt(builder, audio != null, { null }, { null }), backend, reply, actions,
             ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
@@ -318,6 +324,37 @@ class ConversationGenerationTest {
         assertEquals(listOf(true), backend.tools)
         assertEquals(listOf(ActionRequest("post_notification", mapOf("title" to "Update", "text" to "Testing"))), parked)
         assertEquals("Parked for approval.", draft.actionResultMessage)
+    }
+
+    @Test fun emptyDirectAudioCompletionDoesNotAdvanceNativeHistoryAndOneResubmissionAnswers() = runBlocking {
+        val empty = GenerationResult("", 1, null)
+        val backend = Backend(scriptedResults = listOf(empty, GenerationResult("Paris.", 2, null)))
+        val (draft, observed) = generate(audio = byteArrayOf(1, 2, 3), backend = backend,
+            supportsTools = false)
+        assertEquals(2, observed.requests.size)
+        assertEquals(listOf("Paris."), observed.nativeHistory)
+        assertEquals("Paris.", draft.generated.text)
+        assertFalse(draft.generated.text.isBlank())
+        assertTrue(observed.requests[0].audio!!.contentEquals(byteArrayOf(1, 2, 3)))
+        assertTrue(observed.requests[1].audio!!.contentEquals(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test fun referenceEligibleEmptyGenerationsResubmitUntilThirdProducesNonblankDraft() = runBlocking {
+        val backend = Backend(scriptedResults = listOf(
+            GenerationResult("", 1, null),
+            GenerationResult("", 1, null),
+            GenerationResult("The answer is 42.", 2, null)
+        ))
+        val draft = generateWithBackend(backend, null, directAudio = false,
+            plan = ActionTurnPlan.NotAction,
+            frontDoor = frontDoorVerdict(), promptText = "What is the answer?",
+            turnKind = TurnKind.FACTUAL_LOCAL_FIRST)
+
+        assertEquals("The answer is 42.", draft.generated.text)
+        assertFalse(draft.generated.text.isBlank())
+        assertEquals(3, backend.requests.size)
+        assertTrue(backend.requests.all { it.prompt == backend.requests.first().prompt })
+        assertEquals(listOf("The answer is 42."), backend.nativeHistory)
     }
 
     @Test fun discussionVetoAndNoPlanGuardDropAllProposals() = runBlocking {
@@ -494,16 +531,15 @@ class ConversationGenerationTest {
         assertEquals(2, backend.requests.size)
         assertSame(audio, backend.requests.first().audio)
         assertSame(audio, backend.requests.last().audio)
-        // Direct-audio intentionally enables tools so the model may emit tool
-        // calls (audio-native tools); the invalid-draft retry disables them
-        // again. The no-dispatch guarantee is the assertions around this one.
-        assertEquals(listOf(true, false), backend.tools)
+        // Direct-audio uses one system-plus-tools native configuration for the
+        // entire call. App authorization stays verdict-bound after decoding.
+        assertEquals(listOf(true, true), backend.tools)
         assertTrue("No-transcript direct audio keeps tools on for its first authoritative generation",
             backend.tools.first())
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
     }
 
-    @Test fun directAudioChatVerdictRunsOneAuthoritativeToolsDisabledGeneration() = runBlocking {
+    @Test fun directAudioChatVerdictKeepsUnifiedNativeToolsButBlocksPerTurnToolAuthorization() = runBlocking {
         val events = mutableListOf<String>()
         val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
             backend = Backend(events, emitToolCallWhenDisabled = false),
@@ -511,14 +547,23 @@ class ConversationGenerationTest {
                 actIntended = false))
         assertEquals("A fresh answer.", draft.generated.text)
         assertEquals(1, backend.requests.size)
-        assertEquals(listOf(false), backend.tools)
-        assertEquals(listOf("tools:false", "generate"), events)
+        assertEquals(listOf(true), backend.tools)
+        assertFalse(draft.answer.toolCallsAllowed)
+        assertEquals(listOf("tools:true", "generate"), events)
     }
 
-    @Test fun directAudioColdVerdictKeepsToolsEnabledOnFirstGeneration() = runBlocking {
-        val (_, backend) = generate(audio = byteArrayOf(1, 2, 3),
+    @Test fun directAudioColdVerdictDoesNotAuthorizeTools() = runBlocking {
+        val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
             asrTranscript = "What time is it?", frontDoor = frontDoorVerdict(cold = true))
         assertTrue(backend.tools.first())
+        assertFalse(draft.answer.toolCallsAllowed)
+    }
+
+    @Test fun directAudioSubmissionDoesNotCarryTheRequestBoilerplateAsUserPromptText() = runBlocking {
+        val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3), asrTranscript = null)
+        assertFalse(backend.requests.first().prompt.contains(
+            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
+        assertTrue(draft.answer.invocation.userText is ConversationUserText.AudioOnly)
     }
 
     private fun speculationDriver(resets: () -> Unit) = object : NativeSpeculationDriver {

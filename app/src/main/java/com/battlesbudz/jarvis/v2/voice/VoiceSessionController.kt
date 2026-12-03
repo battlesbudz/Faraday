@@ -13,6 +13,7 @@ class VoiceSessionController(
     private val store: VoiceCallStore,
     private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
+    internal companion object { const val EMPTY_REPLY_FALLBACK = "I couldn't complete that response. Please try again." }
     private val _state = MutableStateFlow(VoiceSessionState.PASSIVE_LISTENING)
     val state: StateFlow<VoiceSessionState> = _state.asStateFlow()
 
@@ -40,14 +41,30 @@ class VoiceSessionController(
 
     /** Authority for one still-pending paired input; never a general history edit token. */
     internal class CaptionTicket internal constructor(val callId: String, val replyId: String,
-        internal val inputVersion: Long, internal val expectedText: String)
+        val captureId: String, internal val inputVersion: Long, internal val expectedText: String)
 
-    @Synchronized internal fun captionTicket(callId: String, replyId: String, expectedText: String): CaptionTicket? {
+    @Synchronized internal fun captionTicket(callId: String, replyId: String, expectedText: String,
+        captureId: String = replyId): CaptionTicket? {
         val call = activeCall?.takeIf { it.id == callId && farewellCommittedCall != callId } ?: return null
-        if (call.transcript.lastOrNull()?.replyId != replyId || call.transcript.lastOrNull()?.role != "Jarvis") return null
-        val user = call.transcript.getOrNull(call.transcript.lastIndex - 1) ?: return null
-        if (user.role != "You" || user.text != expectedText) return null
-        return CaptionTicket(callId, replyId, captionInputVersion, expectedText)
+        var entries = call.transcript
+        val replyIndex = entries.indexOfFirst { it.replyId == replyId && it.role == "Jarvis" }
+        if (replyIndex < 0) return null
+        var reply = entries[replyIndex]
+        var userIndex = entries.indexOfFirst { it.role == "You" && it.captureId == captureId }
+        // Upgrade a legacy adjacent pair once by attaching the explicit identity the ticket
+        // verifies from this point onward. New call paths always supply captureId at creation.
+        if (userIndex < 0 && reply.captureId == null && replyIndex > 0 && entries[replyIndex - 1].role == "You" &&
+            entries[replyIndex - 1].captureId == null && entries[replyIndex - 1].text == expectedText) {
+            val mutable = entries.toMutableList()
+            mutable[replyIndex - 1] = mutable[replyIndex - 1].withCaptureId(captureId)
+            mutable[replyIndex] = reply.withCaptureId(captureId)
+            entries = mutable
+            activeCall = call.copy(transcript = entries)
+            reply = entries[replyIndex]
+            userIndex = replyIndex - 1
+        }
+        if (userIndex < 0 || reply.captureId != captureId || entries[userIndex].text != expectedText) return null
+        return CaptionTicket(callId, replyId, captureId, captionInputVersion, expectedText)
     }
 
     internal class CaptionCommit internal constructor(val callId: String, val replyId: String,
@@ -57,12 +74,14 @@ class VoiceSessionController(
     @Synchronized internal fun commitCaption(ticket: CaptionTicket, text: String,
         isCurrent: () -> Boolean, farewell: Boolean = false, authorize: () -> Boolean = { true }): CaptionCommit? {
         if (text.isBlank() || !isCurrent() || captionInputVersion != ticket.inputVersion ||
-            captionTicket(ticket.callId, ticket.replyId, ticket.expectedText) == null) return null
+            captionTicket(ticket.callId, ticket.replyId, ticket.expectedText, ticket.captureId) == null) return null
         val call = requireActiveCall()
         val entries = call.transcript.toMutableList()
-        val userIndex = entries.lastIndex - 1
+        val userIndex = entries.indexOfFirst { it.role == "You" && it.captureId == ticket.captureId }
+        if (userIndex < 0) return null
         if (!authorize()) return null
         entries[userIndex] = entries[userIndex].copy(text = text, complete = true, generationComplete = true)
+            .withCaptureId(ticket.captureId)
         captionInputVersion++
         activeCall = call.copy(transcript = entries)
         if (farewell) farewellCommittedCall = ticket.callId
@@ -110,15 +129,17 @@ class VoiceSessionController(
 
     @Synchronized fun appendTranscript(role: String, text: String, complete: Boolean = true,
                          latency: com.battlesbudz.jarvis.v2.diagnostics.TurnLatency? = null,
-                         origin: TranscriptOrigin = TranscriptOrigin.SPOKEN) {
+                         origin: TranscriptOrigin = TranscriptOrigin.SPOKEN,
+                         captureId: String? = null) {
         val call = requireActiveCall()
         if (role == "You") captionInputVersion++
         val entries = call.transcript.toMutableList()
         val previous = entries.lastOrNull()
         if (previous?.role == role && !previous.complete) {
             entries[entries.lastIndex] = previous.copy(text = text, complete = complete, generationComplete = complete, timestampMs = nowMs(), latency = latency ?: previous.latency)
+                .withCaptureId(captureId ?: previous.captureId)
         } else {
-            entries += TranscriptEntry(role, text, nowMs(), complete, latency, origin = origin)
+            entries += TranscriptEntry(role, text, nowMs(), complete, latency, origin = origin).withCaptureId(captureId)
         }
         activeCall = call.copy(transcript = entries)
         if (complete) checkpoint() else store.saveProgress(requireActiveCall())
@@ -129,10 +150,13 @@ class VoiceSessionController(
         if (text.isBlank() || activeCall?.id != callId) return false
         val call = requireActiveCall()
         val replyIndex = call.transcript.indexOfFirst { it.replyId == replyId && it.role == "Jarvis" }
-        if (replyIndex <= 0 || call.transcript[replyIndex - 1].role != "You") return false
-        if (expectedText != null && call.transcript[replyIndex - 1].text != expectedText) return false
+        if (replyIndex < 0) return false
+        val captureId = call.transcript[replyIndex].captureId ?: return false
+        val userIndex = call.transcript.indexOfFirst { it.role == "You" && it.captureId == captureId }
+        if (userIndex < 0) return false
+        if (expectedText != null && call.transcript[userIndex].text != expectedText) return false
         val entries = call.transcript.toMutableList()
-        entries[replyIndex - 1] = entries[replyIndex - 1].copy(text = text, complete = true, generationComplete = true)
+        entries[userIndex] = entries[userIndex].copy(text = text, complete = true, generationComplete = true)
         captionInputVersion++
         activeCall = call.copy(transcript = entries)
         checkpoint()
@@ -140,17 +164,19 @@ class VoiceSessionController(
     }
 
     /** Stable reply IDs separate generation, audio delivery and tool receipts. */
-    @Synchronized fun beginReply(callId: String, replyId: String) {
+    @Synchronized fun beginReply(callId: String, replyId: String, captureId: String = replyId) {
         if (activeCall?.id != callId) return
         val call = requireActiveCall()
         check(call.transcript.none { it.replyId == replyId })
         captionInputVersion++
         activeCall = call.copy(transcript = call.transcript + TranscriptEntry("Jarvis", "", nowMs(),
-            complete = false, replyId = replyId, delivery = SpeechDelivery(replyId), generationComplete = false))
+            complete = false, replyId = replyId, delivery = SpeechDelivery(replyId), generationComplete = false,
+            ).withCaptureId(captureId))
         checkpoint()
     }
     @Synchronized fun updateReplyText(callId: String, replyId: String, text: String, finished: Boolean = false,
         latency: com.battlesbudz.jarvis.v2.diagnostics.TurnLatency? = null) {
+        require(!finished || text.isNotBlank()) { "A finished reply must contain terminal text." }
         if (activeCall?.id != callId) return // Late generation cannot rewrite an ended/replaced call.
         changeReply(callId, replyId, durable = finished) { entry ->
             if (entry.generationComplete) entry else entry.copy(text = text, generationComplete = finished,
@@ -186,6 +212,19 @@ class VoiceSessionController(
                 complete = entry.generationComplete && delivery.state == SpeechDeliveryState.COMPLETED)
         }
     }
+    /** Session teardown is cancellation evidence, even if an output adapter later reports stop. */
+    @Synchronized internal fun cancelUnfinishedDeliveries(callId: String) {
+        val call = activeCall?.takeIf { it.id == callId } ?: store.list().firstOrNull { it.id == callId } ?: return
+        call.transcript.filter { it.role == "Jarvis" && it.replyId != null && it.delivery != null && !it.delivery.terminal }
+            .forEach { entry ->
+                val previous = requireNotNull(entry.delivery)
+                val delivery = previous.copy(state = SpeechDeliveryState.CANCELLED, revision = previous.revision + 1)
+                changeReply(callId, requireNotNull(entry.replyId), durable = true) { current ->
+                    current.copy(text = current.text.ifBlank { EMPTY_REPLY_FALLBACK },
+                        generationComplete = true, complete = false, delivery = delivery)
+                }
+            }
+    }
     @Synchronized fun recordReplyAction(callId: String, replyId: String, outcome: VoiceActionOutcome) {
         changeReply(callId, replyId) { entry -> entry.copy(actions = entry.actions + outcome) }
     }
@@ -198,7 +237,8 @@ class VoiceSessionController(
         if (call == null) return
         val index = call.transcript.indexOfFirst { it.replyId == replyId }
         if (index < 0) return
-        val transformed = transform(call.transcript[index])
+        val original = call.transcript[index]
+        val transformed = transform(original).withCaptureId(original.captureId)
         val entry = if (transformed.role == "Jarvis") transformed.copy(metrics =
             (transformed.metrics ?: com.battlesbudz.jarvis.v2.diagnostics.ReplyMetrics.unavailable).withOutputText(transformed.text)) else transformed
         if (entry == call.transcript[index]) return
@@ -235,7 +275,11 @@ class VoiceSessionController(
 
     /** Only this call, or the explicitly resumed transcript, supplies dialogue. */
     @Synchronized fun conversationContext(): List<TranscriptEntry> =
-        currentTranscript().mapNotNull { it.forConversation() }.takeLast(8)
+        currentTranscript().let { entries -> entries.mapIndexedNotNull { index, entry ->
+            val abandonedQuestion = entry.role == "You" && entries.drop(index + 1).any { it.role == "You" } &&
+                entries.drop(index + 1).firstOrNull { it.role == "Jarvis" }?.generationComplete == false
+            if (abandonedQuestion) null else entry.forConversation()
+        } }.takeLast(8)
 
     @Synchronized fun contextProvenance(): String {
         val selected = conversationContext()
@@ -336,7 +380,13 @@ class VoiceSessionController(
 
     private fun endInternal(title: String? = null): VoiceCallRecord {
         val call = requireActiveCall()
-        val ended = call.copy(endedAtMs = nowMs(), title = title ?: deriveTitle(call.transcript))
+        val terminalTranscript = call.transcript.map { entry ->
+            if (entry.role == "Jarvis" && entry.replyId != null && !entry.generationComplete)
+                entry.copy(text = entry.text.ifBlank { EMPTY_REPLY_FALLBACK }, generationComplete = true)
+            else entry
+        }
+        val ended = call.copy(endedAtMs = nowMs(), title = title ?: deriveTitle(terminalTranscript),
+            transcript = terminalTranscript)
         store.save(ended)
         activeCall = null
         _state.value = VoiceSessionState.PASSIVE_LISTENING

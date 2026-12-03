@@ -120,11 +120,11 @@ internal class ConversationContextPreparation(
         com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview? {
         val limit = ConversationPrompt.contextLimit(modelSession.selectedModel().contextTokens, false)
         val prompt = GemmaAudioInputPolicy.REQUEST
-        val context = memory.approvedSnapshot(prompt, (limit / 5).coerceIn(240, 1_200)) ?: return null
+        val context = memory.approvedSnapshot("", (limit / 5).coerceIn(240, 1_200)) ?: return null
         if (!context.isCurrent()) return null
         val history = historyAfterCutoff().filterNot { GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text) }
         val preview = ConversationPrompt(builder, true, { modelSession.selectedModel().contextTokens }, { context })
-        preview.continuityContext = TurnContinuity.section(prompt, history.map { it.role to it.text },
+        preview.continuityContext = TurnContinuity.section("[Audio-only request]", history.map { it.role to it.text },
             maxChars = (limit / 6).coerceIn(300, 1600))
         // Direct audio does not capture provisional text into memory. Preserve
         // the ordinary null-receipt instruction without consuming any receipt.
@@ -137,6 +137,8 @@ internal class ConversationContextPreparation(
                         reply: ConversationReply, turnPrompt: ConversationPrompt, contextLimit: Int,
                         onMemoryBound: (MemoryDeliveryFence.Ticket, MemoryTurnContext) -> Unit): PreparedConversation? {
         val prompt = request.prompt
+        val memoryQuery = if (request.directVoiceAudio) request.asrTranscript.orEmpty() else prompt
+        val evidencePrompt = if (request.directVoiceAudio) "[Audio-only request]" else prompt
         val benchmark = reply.benchmark
         val postFinish = reply::postFinish
         var memoryTurnContext: MemoryTurnContext? = null
@@ -158,8 +160,8 @@ internal class ConversationContextPreparation(
             val memoryStarted = System.nanoTime()
             benchmark.mark("memory_retrieval_started")
             memoryTurnContext = if (request.directVoiceAudio)
-                memory.approvedSnapshotCapped(prompt, memoryBudget, VOICE_MEMORY_ENTRY_MAX_CHARS)
-            else memory.approvedSnapshot(prompt, memoryBudget)
+                memory.approvedSnapshotCapped(memoryQuery, memoryBudget, VOICE_MEMORY_ENTRY_MAX_CHARS)
+            else memory.approvedSnapshot(memoryQuery, memoryBudget)
             benchmark.mark("memory_retrieval_finished")
             benchmark.metric("memory_retrieval_ms", (System.nanoTime() - memoryStarted) / 1_000_000)
             if (memoryTurnContext == null) {
@@ -202,7 +204,7 @@ internal class ConversationContextPreparation(
                 return null
             }
         }
-        turnPrompt.continuityContext = TurnContinuity.section(prompt, safeHistory.map { it.role to it.text },
+        turnPrompt.continuityContext = TurnContinuity.section(evidencePrompt, safeHistory.map { it.role to it.text },
             maxChars = (contextLimit / 6).coerceIn(300, 1600))
         val captureReceipt = memory.takeCaptureReceipt(prompt)
         turnPrompt.captureContext = MemoryCaptureAcknowledgment.section(captureReceipt)

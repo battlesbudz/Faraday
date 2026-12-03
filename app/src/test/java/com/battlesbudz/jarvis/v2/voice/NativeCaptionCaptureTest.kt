@@ -72,6 +72,21 @@ class NativeCaptionCaptureTest {
         } finally { fixture.capture.stop() }
     }
 
+    @Test fun finalDecodeNoWordMachineOutputRemainsVisibleButIsNotTranscriptEvidence() = runBlocking<Unit> {
+        // This is unverified machine output. Keep the raw final decode visible
+        // for diagnostics; ConversationRouting's canonical verdict gate owns
+        // the decision that it cannot be intent evidence.
+        val rawMachineOutput = "[ [ [ [ ["
+        val decoder = CaptionDecoder(finalText = rawMachineOutput)
+        val fixture = Fixture(this, decoder)
+        try {
+            fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
+            assertTrue(fixture.capture.awaitTurnCompletion())
+            assertEquals(rawMachineOutput, fixture.capture.finalTranscript)
+            assertFalse(VoiceTranscriptResolver.hasTranscript(fixture.capture.finalTranscript))
+        } finally { fixture.capture.stop() }
+    }
+
     @Test fun idleFinalizationDoesNotProbeRetirementCapability() = runBlocking<Unit> {
         val decoder = CaptionDecoder(retirable = false); val fixture = Fixture(this, decoder)
         try {
@@ -328,7 +343,8 @@ class NativeCaptionCaptureTest {
     private class CaptionDecoder(
         var retirable: Boolean = true,
         var partial: String = "What time is it?",
-        val hardLimit: Long = 22_000
+        val hardLimit: Long = 22_000,
+        private val finalText: String = "Verified final request"
     ) : StreamingTranscriber {
         var retireAttempts = 0; var finishes = 0; var closes = 0
         var onFinish: () -> Unit = {}
@@ -343,7 +359,7 @@ class NativeCaptionCaptureTest {
         }
         override fun retireIdleCaption(): Boolean { retireAttempts++; if (retirable) onRetire(); return retirable }
         override fun resumeRetiredCaption(): Boolean = true
-        override fun finish(): String { finishes++; onFinish(); return "Verified final request" }
+        override fun finish(): String { finishes++; onFinish(); return finalText }
         override fun close() { closes++ }
     }
     private class Fixture(

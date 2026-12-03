@@ -10,6 +10,7 @@ internal data class SmartTurnShadowResult(
     val generation: SmartTurnGeneration,
     val captureSampleBoundary: Long,
     val capturedAtNanos: Long,
+    val decisionStartedAtNanos: Long,
     val probability: Float?,
     val unknown: SmartTurnUnknown?,
     val timing: SmartTurnTiming,
@@ -98,7 +99,7 @@ internal class SmartTurnShadow(
         val request = Request(++sequence, snapshot, now, completed)
         active = request
         result = null
-        request.deadline = timer!!.schedule({ expire(request) }, deadlineNanos - age, TimeUnit.NANOSECONDS)
+        request.deadline = timer!!.schedule({ expire(request) }, TimeUnit.SECONDS.toNanos(5), TimeUnit.NANOSECONDS)
         lock.notifyAll()
         SmartTurnOffer.ACCEPTED
     }
@@ -112,7 +113,7 @@ internal class SmartTurnShadow(
         result = null
         value?.takeIf {
             it.generation == current && (it.probability == null ||
-                (clock() - it.capturedAtNanos) in 0 until deadlineNanos)
+                (clock() - it.decisionStartedAtNanos) in 0 until deadlineNanos)
         }
     }
 
@@ -127,14 +128,14 @@ internal class SmartTurnShadow(
         request.cancelled.set(true)
         backend?.cancel(request.id)
         if (generation == request.snapshot.generation) {
-            result = observation(request, null, SmartTurnUnknown.DEADLINE, null, null, null)
+            result = observation(request, null, SmartTurnUnknown.DEADLINE, null, null, null, request.started)
         }
     }
 
     private fun observation(request: Request, prediction: SmartTurnInference?, unknown: SmartTurnUnknown?,
-                            initialization: Long?, frontend: Long?, inference: Long?) = SmartTurnShadowResult(
+                            initialization: Long?, frontend: Long?, inference: Long?, decisionStartedAt: Long) = SmartTurnShadowResult(
         request.snapshot.generation, request.snapshot.captureSampleBoundary, request.snapshot.capturedAtNanos,
-        prediction?.probability, unknown,
+        decisionStartedAt, prediction?.probability, unknown,
         SmartTurnTiming((request.started - request.snapshot.capturedAtNanos).coerceAtLeast(0), initialization,
             frontend, inference, (clock() - request.started).coerceAtLeast(0)),
     )
@@ -151,9 +152,10 @@ internal class SmartTurnShadow(
                 var prediction: SmartTurnInference? = null
                 var backendCalledAt: Long? = null
                 var backendReturnedAt: Long? = null
+                var decisionStartedAt = request.started
                 var unknown: SmartTurnUnknown? = null
                 try {
-                    if (!request.cancelled.get() && clock() - request.snapshot.capturedAtNanos < deadlineNanos) {
+                    if (!request.cancelled.get()) {
                         if (backend == null) {
                             val start = clock()
                             try {
@@ -165,7 +167,14 @@ internal class SmartTurnShadow(
                         } else {
                             initNanos = 0L // Existing worker-owned session reused; no setup performed.
                         }
-                        if (!request.cancelled.get() && clock() - request.snapshot.capturedAtNanos < deadlineNanos) {
+                        decisionStartedAt = clock()
+                        synchronized(lock) {
+                            if (active === request && !request.cancelled.get()) {
+                                request.deadline?.cancel(false)
+                                request.deadline = timer!!.schedule({ expire(request) }, deadlineNanos, TimeUnit.NANOSECONDS)
+                            }
+                        }
+                        if (!request.cancelled.get()) {
                             val samples = request.snapshot.copySamples()
                             backendCalledAt = clock()
                             try { prediction = backend!!.infer(samples, request.id, request.cancelled) }
@@ -188,10 +197,10 @@ internal class SmartTurnShadow(
                     synchronized(lock) {
                         request.deadline?.cancel(false)
                         if (!closed && !request.cancelled.get() && generation == request.snapshot.generation) {
-                            val overdue = clock() - request.snapshot.capturedAtNanos >= deadlineNanos
+                            val overdue = clock() - decisionStartedAt >= deadlineNanos
                             result = observation(request, if (overdue) null else prediction,
                                 if (overdue) SmartTurnUnknown.DEADLINE else unknown, initNanos,
-                                prediction?.frontendNanos, prediction?.inferenceNanos)
+                                prediction?.frontendNanos, prediction?.inferenceNanos, decisionStartedAt)
                         }
                         active = null
                         lock.notifyAll()

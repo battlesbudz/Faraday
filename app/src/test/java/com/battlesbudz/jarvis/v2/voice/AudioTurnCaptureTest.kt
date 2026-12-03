@@ -50,6 +50,22 @@ class AudioTurnCaptureTest {
         } finally { fixture.capture.stop() }
     }
 
+    @Test fun finalizedUnverifiedMachineSoundCaptionHasExplicitBlankingLandingReason() = runBlocking<Unit> {
+        // This is an unverified machine decode fixture, not user speech.
+        val fixture = CaptureFixture(this, FakeTranscriber("[coughs]", "[coughs]"),
+            allowAudioOnlyTurns = true, captionOnly = true)
+        fixture.capture.start()
+        try {
+            fixture.emit(100, 1800, speech = true, samples = 1600)
+            fixture.emit(1400, 0, samples = 1600)
+            assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
+            assertEquals("", fixture.capture.finalTranscript)
+            assertEquals("sound_event_caption_blanked", fixture.capture.finalTranscriptDisposition)
+            assertTrue(fixture.events.any { it.contains("finalizedDecodeChars=8") &&
+                it.contains("final_transcript_disposition=sound_event_caption_blanked") })
+        } finally { fixture.capture.stop() }
+    }
+
     @Test fun nativeAudioLimitRejectsWholeRequestInsteadOfAnsweringPrefix() = runBlocking<Unit> {
         val fixture = CaptureFixture(this, FakeTranscriber("open settings", "open settings"),
             allowAudioOnlyTurns = true, maxAudioDurationMs = 200, rejectAtAudioLimit = true)
@@ -292,6 +308,27 @@ class AudioTurnCaptureTest {
         fixture.emit(1450, 0)
         assertTrue(withTimeout(1000) { completion.await() })
         fixture.capture.stop()
+    }
+
+    @Test fun endpointPendingDrainSkipsPartialDecodeWhileWaitingForBackloggedLane() = runBlocking<Unit> {
+        val transcriber = FakeTranscriber("unverified machine partial", "unverified machine final")
+        val fixture = CaptureFixture(this, transcriber, trailingSilenceMs = null,
+            turnStopPolicy = TurnStopPolicy.DEADLINE)
+        fixture.capture.start()
+        val completion = async(start = CoroutineStart.UNDISPATCHED) { fixture.capture.awaitTurnCompletion() }
+        try {
+            fixture.emit(0, 1800, speech = true, samples = 1600)
+            fixture.bufferedMs = 1800
+            fixture.emit(300, 0, samples = 1600)
+            assertTrue(fixture.events.any { it.startsWith("capture_endpoint_gate_fired") })
+            val decodesAtGate = transcriber.accepts
+            fixture.emit(900, 0, samples = 1600)
+            assertEquals("pending endpoint frames bypass partial ASR", decodesAtGate, transcriber.accepts)
+            assertFalse(completion.isCompleted)
+            fixture.bufferedMs = 0
+            fixture.emit(1200, 0, samples = 1600)
+            assertTrue(withTimeout(1000) { completion.await() })
+        } finally { fixture.capture.stop() }
     }
 
     @Test

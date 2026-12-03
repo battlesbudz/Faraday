@@ -6,6 +6,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AudioMessageInputTest {
+    @Test fun directAudioBoilerplateIsRemovedFromTheUserRole() {
+        val request = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST
+        assertEquals("", GemmaVoicePreface.directAudioUserText(request))
+        assertFalse(GemmaVoicePreface.directAudioUserText("${GemmaVoicePreface.instructions}\n\n$request")
+            .contains(request))
+    }
     @Test fun gemmaFourInstructionPrecedesUnmodifiedRecordingInOneNativeMessage() {
         val wav = WavEncoder.pcm16Mono(ByteArray(3200) { (it % 127).toByte() })
         val prompt = "Current user message: What is nuclear fusion?"

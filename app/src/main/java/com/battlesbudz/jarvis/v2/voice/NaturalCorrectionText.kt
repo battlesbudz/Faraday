@@ -11,27 +11,24 @@ object NaturalCorrectionText {
     }
 
     fun resolve(finalText: String, reference: String): String? {
-        val gate = BargeInGate()
-        gate.update(true, false, 0, finalText, reference)
-        if (gate.update(true, false, 300, finalText, reference) != BargeInGate.Action.CONFIRM) return null
-        val tokens = Regex("[\\p{L}\\p{N}']+").findAll(finalText).toList()
-        val request = gate.requestText.split(' ')
-        for (start in tokens.indices) {
-            if (start + request.size > tokens.size) break
-            if (request.indices.all { offset -> tokens[start + offset].value.lowercase(Locale.ROOT) == request[offset] }) {
-                val tail = finalText.substring(tokens[start].range.first).trim()
-                val echo = Regex("[\\p{L}\\p{N}']+").findAll(reference.lowercase(Locale.ROOT))
-                    .joinToString(" ") { it.value }
-                // Playback captured after the interruption word is not part of the new request.
-                return Regex("[^.!?;\\n]+[.!?;\\n]*").findAll(tail).map { it.value.trim() }
-                    .filter { clause ->
-                        val normalized = Regex("[\\p{L}\\p{N}']+").findAll(clause.lowercase(Locale.ROOT))
-                            .joinToString(" ") { it.value }
-                        normalized.isNotBlank() && !PlaybackEchoText.resemblesPlayback(normalized, echo) &&
-                            !(" $echo ").contains(" $normalized ")
-                    }.joinToString(" ").ifBlank { null }
-            }
+        val tokenRegex = Regex("[\\p{L}\\p{N}']+")
+        val tokens = tokenRegex.findAll(finalText).toList()
+        val playback = RecognizedInterruptionWords.words(reference)
+        if (tokens.isEmpty()) return null
+        val words = tokens.map { it.value.lowercase(Locale.ROOT) }
+        val echoed = BooleanArray(words.size)
+        for (i in words.indices) for (j in playback.indices) {
+            var length = 0
+            while (i + length < words.size && j + length < playback.size && words[i + length] == playback[j + length]) length++
+            if (length >= 3) for (k in i until i + length) echoed[k] = true
         }
-        return null
+        val firstNovel = words.indices.firstOrNull { !echoed[it] && words[it] !in playback } ?: return null
+        val tail = finalText.substring(tokens[firstNovel].range.first).trim()
+        return Regex("[^.!?;\\n]+[.!?;\\n]*").findAll(tail).map { it.value.trim() }
+            .filter { clause ->
+                val normalized = RecognizedInterruptionWords.words(clause).joinToString(" ")
+                normalized.isNotBlank() && !PlaybackEchoText.resemblesPlayback(normalized, playback) &&
+                    !(" ${playback.joinToString(" ")} ").contains(" $normalized ")
+            }.joinToString(" ").ifBlank { null }
     }
 }

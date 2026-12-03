@@ -262,7 +262,10 @@ internal class AcceptedVoiceFollowupStage(
                                     generatedAudioMs = metrics.audioMs, queueWaitMs = metrics.queueWaitMs,
                                     playbackStarvationMs = metrics.observedPlaybackStarvationMs, underruns = metrics.underruns))
                             },
-                            log = { diagnosticRecorder.recordImportant("Accepted report TTS: $it") })
+                            log = { diagnosticRecorder.recordImportant("Accepted report TTS: $it") },
+                            audioTrackFactory = com.battlesbudz.jarvis.v2.voice.AndroidSpeechAudioTrackFactory {
+                                diagnosticRecorder.recordImportant("Accepted report track: $it")
+                            })
                         val playbackOwner = AcceptedReportPlayback(createdReportOutput::stopSpeaking, createdReportOutput::release) {
                             // Exceptional selector exit retains this report for a fresh delivery attempt.
                             // A successful markDelivered already cleared it; this becomes a no-op.

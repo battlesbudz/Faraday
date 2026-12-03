@@ -84,6 +84,33 @@ class SmartTurnShadowTest {
             } finally { stop(shadow) }
         }
     }
+
+    @Test fun firstOfferGetsInferenceBudgetAfterSlowBackendInitialization() {
+        val clock = AtomicLong(1_000_000_000L)
+        val backendEntered = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val currentGeneration = generation
+        val shadow = SmartTurnShadow({
+            clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(400))
+            object : SmartTurnBackend {
+                override fun infer(samples: FloatArray, requestId: Long, cancelled: AtomicBoolean): SmartTurnInference {
+                    backendEntered.countDown()
+                    clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(40))
+                    return SmartTurnInference(.75f, 10_000_000, 20_000_000)
+                }
+                override fun cancel(requestId: Long) {}
+                override fun close() {}
+            }
+        }, true, TimeUnit.MILLISECONDS.toNanos(250), clock::get)
+        try {
+            shadow.updateGeneration(currentGeneration)
+            val sample = SmartTurnAudioSnapshot.fromPcm16(currentGeneration, 1600, clock.get(), ShortArray(1600) { 2 })
+            assertEquals(SmartTurnOffer.ACCEPTED, shadow.offer(sample) { completed.countDown() })
+            assertTrue(backendEntered.await(2, TimeUnit.SECONDS))
+            assertTrue(completed.await(2, TimeUnit.SECONDS))
+            assertEquals(.75f, requireNotNull(shadow.takeResult(currentGeneration)).probability!!, 0f)
+        } finally { stop(shadow) }
+    }
     @Test fun defaultOffDoesNotConstructBackendOrAcceptAudio() {
         val calls = AtomicInteger()
         val shadow = SmartTurnShadow({ calls.incrementAndGet(); Backend() })

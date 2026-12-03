@@ -3,6 +3,7 @@ package com.battlesbudz.jarvis.v2.conversation
 import com.battlesbudz.jarvis.v2.ai.GenerationResult
 import com.battlesbudz.jarvis.v2.ai.InferenceProgress
 import com.battlesbudz.jarvis.v2.ai.LiteRtLmEngine
+import com.battlesbudz.jarvis.v2.ai.NativeConversationMode
 import com.battlesbudz.jarvis.v2.ai.LocalModelEngine
 import com.battlesbudz.jarvis.v2.ai.ToolCall
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
@@ -21,6 +22,7 @@ internal interface ConversationBackend : LocalModelEngine {
      * run while a speculative owner is still draining.
      */
     val toolsEnabled: Boolean
+    val liveConversationModeTag: NativeConversationMode? get() = null
 
     /**
      * Snapshot synthesis: whether [generate] with image bytes can succeed
@@ -32,10 +34,23 @@ internal interface ConversationBackend : LocalModelEngine {
     val imageInputCapable: Boolean get() = false
     fun inputContextDescription(): String
     suspend fun setToolsEnabled(enabled: Boolean): Boolean
+    suspend fun ensureMode(mode: NativeConversationMode): Boolean = setToolsEnabled(
+        mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO)
+    suspend fun resetForConfirmedHistoryAndEnsureMode(mode: NativeConversationMode, reason: String): Boolean = ensureMode(mode)
+    suspend fun generate(mode: NativeConversationMode, prompt: String, onToken: (String) -> Unit): GenerationResult =
+        generate(prompt, onToken)
     suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult
+    suspend fun generate(mode: NativeConversationMode, prompt: String, imageBytes: ByteArray,
+                         onToken: (String) -> Unit): GenerationResult = generate(prompt, imageBytes, onToken)
     suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit): GenerationResult
+    /** Certified by the session owner before prompt assembly for this turn. */
+    suspend fun generateAudio(mode: NativeConversationMode, prompt: String, audioBytes: ByteArray,
+                              onToken: (String) -> Unit): GenerationResult = generateAudio(prompt, audioBytes, onToken)
     suspend fun generateSealedAudio(prompt: String, audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
                                     onToken: (String) -> Unit): GenerationResult = error("Sealed native audio is unsupported by this backend")
+    suspend fun generateSealedAudio(mode: NativeConversationMode, prompt: String,
+                                    audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+                                    onToken: (String) -> Unit): GenerationResult = generateSealedAudio(prompt, audio, onToken)
     suspend fun sendToolResults(results: List<Pair<ToolCall, String>>, onToken: (String) -> Unit): GenerationResult
 }
 
@@ -56,14 +71,31 @@ internal class LiteRtConversationBackend(private val engine: LiteRtLmEngine) : C
         set(value) { engine.benchmarkPurpose = value }
     override fun inputContextDescription() = engine.inputContextDescription()
     override val toolsEnabled: Boolean get() = engine.toolsEnabledState
+    override val liveConversationModeTag: NativeConversationMode? get() = engine.liveConversationModeTag
     override val imageInputCapable: Boolean
         get() = engine.visionEnabled &&
             com.battlesbudz.jarvis.v2.ai.ModelCatalog.resolve(engine.modelId).supportsVision
     override suspend fun setToolsEnabled(enabled: Boolean) = engine.setToolsEnabled(enabled)
-    override suspend fun generate(prompt: String, onToken: (String) -> Unit) = engine.generate(prompt, onToken)
-    override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit) = engine.generate(prompt, imageBytes, onToken)
-    override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit) = engine.generateAudio(prompt, audioBytes, onToken)
+    override suspend fun ensureMode(mode: NativeConversationMode) = engine.ensureConversationMode(mode)
+    override suspend fun resetForConfirmedHistoryAndEnsureMode(mode: NativeConversationMode, reason: String) =
+        engine.resetAndEnsureConversationMode(mode)
+    override suspend fun generate(prompt: String, onToken: (String) -> Unit): GenerationResult =
+        error("Conversation generation requires an explicit session-owner mode")
+    override suspend fun generate(mode: NativeConversationMode, prompt: String, onToken: (String) -> Unit) =
+        engine.generate(prompt, mode, onToken)
+    override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
+        error("Image conversation generation requires an explicit session-owner mode")
+    override suspend fun generate(mode: NativeConversationMode, prompt: String, imageBytes: ByteArray,
+                                  onToken: (String) -> Unit) = engine.generate(prompt, imageBytes, mode, onToken)
+    override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
+        error("Audio generation requires an explicit session-owner mode")
+    override suspend fun generateAudio(mode: NativeConversationMode, prompt: String, audioBytes: ByteArray,
+                                       onToken: (String) -> Unit) = engine.generateAudio(prompt, audioBytes, mode, onToken)
     override suspend fun generateSealedAudio(prompt: String, audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
-                                            onToken: (String) -> Unit) = engine.generateSealedAudio(prompt, audio, onToken)
+                                            onToken: (String) -> Unit): GenerationResult =
+        error("Sealed-audio generation requires an explicit session-owner mode")
+    override suspend fun generateSealedAudio(mode: NativeConversationMode, prompt: String,
+                                            audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+                                            onToken: (String) -> Unit) = engine.generateSealedAudio(prompt, audio, onToken, mode)
     override suspend fun sendToolResults(results: List<Pair<ToolCall, String>>, onToken: (String) -> Unit) = engine.sendToolResults(results, onToken)
 }

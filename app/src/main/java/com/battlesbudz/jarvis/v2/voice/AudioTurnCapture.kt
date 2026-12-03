@@ -104,6 +104,8 @@ class AudioTurnCapture(
         private set
     /** Records whether the endpoint transcriber produced a final recognition result. */
     @Volatile var finalAsrStatus: String = "pending"
+    /** Explains when a finalized decode was intentionally represented as an empty transcript. */
+    @Volatile var finalTranscriptDisposition: String = "pending"
         private set
     @Volatile var captionFinalizationReason: String = "not_attempted"
         private set
@@ -134,6 +136,9 @@ class AudioTurnCapture(
     @Volatile var retainedPreRollSampleCount: Int? = null
         private set
     @Volatile private var endRequested = false
+    @Volatile private var discardCandidateRequested = false
+    /** Reject the currently fed barge candidate while keeping this capture and microphone alive. */
+    fun discardCandidate() { discardCandidateRequested = true }
     fun finishNow() { shadow { it.onPriority("explicit_stop") }; nativePause?.invalidate(NativePauseInvalidation.ENDPOINT_REJECTED); endRequested = true }
     fun yieldMicrophone() { shadow { it.close() }; nativePause?.invalidate(NativePauseInvalidation.CANCELLED); turnCompleted.completeExceptionally(MicrophoneBusyException()) }
     @Volatile var hasSpeech: Boolean = false
@@ -203,7 +208,8 @@ class AudioTurnCapture(
         var unconfirmedOnsetAt: Long? = null
         val followupEvidence = FollowupSpeechEvidence()
         var initialEvidenceAvailable = true
-        val pendingAudio = RollingAudioBuffer(maxDurationMs = 1200)
+        val pendingAudio = RollingAudioBuffer(maxDurationMs = maxAudioDurationMs.toLong())
+        var endpointGateFiredAtMs: Long? = null
         log("capture_started vad=silero threshold=0.5 speechConfirmationMs=96 " +
             "speechGate=confirmed_acoustic_v4 noiseWindowMs=3000 noiseCalibrationMs=200 weakNoiseRatio=1.8 strongNoiseRatio=1.1 partialPolicy=work_paced_v1 " +
             "endpointing=${if (trailingSilenceMs == null) "adaptive" else "fixed"} " +
@@ -224,6 +230,32 @@ class AudioTurnCapture(
                     val isModelWake = event == null
                     val frame = event?.also { lastFrame = it } ?: lastFrame ?: return@collect
                     val chunk = frame.pcm
+                    if (discardCandidateRequested) {
+                        discardCandidateRequested = false
+                        hasSpeech = false
+                        finalTranscript = ""
+                        synchronized(pcm) { pcm.clear(); capturedPcmBytes = 0; preRoll.clear() }
+                        followupEvidence.reset(); followupAdmittedWithoutLiveWords = false
+                        initialEvidenceAvailable = false; recoveryAudio.clear(); asrRecoveryAttempts = 0
+                        pendingEndpoint = false; pendingAudio.clear(); recognitionIssue = null
+                        retainedPreRollSampleCount = null
+                        firstSpeechCaptureAtMs = null; firstSpeechAt = null; lastSpeechAtMs = null
+                        firstPartialAfterSpeechMs = null; lastPartial = ""
+                        lastSpeechAt = startedAt
+                        endpointGateFiredAtMs = null
+                        quietEvidence.reset(); quietEvidenceUsed = false; turnEnd.reset()
+                        nativeSpeechEvidence.reset(); completedCues.reset(); completedCueEnd.reset()
+                        asrInputStartSample = audioBytes / 2
+                        shadow { it.onInvalidated("candidate_discarded") }
+                        nativePause?.invalidate(NativePauseInvalidation.CANDIDATE_DISCARDED)
+                        if (nativePause?.encoderFrozen != true) retainedPcmObserver?.onCandidateDiscarded()
+                        transcriber?.let { previous ->
+                            previous.close()
+                            recognitionWork.retain(previous.recognitionWorkMetrics)
+                        }
+                        transcriber = newTranscriber()
+                        log("followup_candidate_rejected microphone=kept_open reason=barge_pause_resumed")
+                    }
                     val signal = Pcm16Signal.measure(chunk)
                     val decision = frame.decision
                     val now = nowMs()
@@ -242,6 +274,7 @@ class AudioTurnCapture(
                         } else unconfirmedOnsetAt = null
                         awaitingConfirmation = unconfirmedOnsetAt?.let { audioAt - it < 96 } == true
                         if (decision.isSpeech) {
+                            endpointGateFiredAtMs = null
                             // Confirmed speech ends the pause the latched
                             // verdict and any veto hold belonged to.
                             lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
@@ -507,6 +540,22 @@ class AudioTurnCapture(
                     speechQueue.targetSilenceMs = endpoint.silenceMs
                     val endpointSilenceMs = SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint,
                         rawCoverage, audioBytes, lastSpeechSample, audioAt - lastSpeechAt)
+                    if (hasSpeech && endpointSilenceMs >= endpoint.silenceMs && !awaitingConfirmation &&
+                        endpointGateFiredAtMs == null) {
+                        endpointGateFiredAtMs = now
+                        log("capture_speech_end_wall_ms=${lastSpeechAtMs ?: audioAt}")
+                        log("capture_endpoint_gate_fired speechEndToGateMs=${(now - (lastSpeechAtMs ?: now)).coerceAtLeast(0)} " +
+                            "recognitionBacklogMs=${speechQueue.bufferedAudioMs}")
+                    }
+                    if (hasSpeech && endpointSilenceMs >= endpoint.silenceMs && !awaitingConfirmation &&
+                        speechQueue.bufferedAudioMs > 0 && !smartVerdictBinding && !pendingEndpoint) {
+                        // Mark the audio-time endpoint immediately. Subsequent classified
+                        // frames drain without optional partial ASR work; sealing still waits
+                        // for the exact collector frontier below.
+                        pendingEndpoint = true
+                        pendingAudio.clear()
+                        log("capture_endpoint_drain_priority enabled=true backlogMs=${speechQueue.bufferedAudioMs}")
+                    }
                     var reason = when {
                         endRequested -> "explicit_stop"
                         // A model-ready wake only replays the last classified frame.
@@ -719,7 +768,13 @@ class AudioTurnCapture(
                             }
                             val nonverbal = TranscriptContent.isSoundOnly(resolvedFinal)
                             finalTranscript = if (nonverbal) "" else TranscriptContent.speech(resolvedFinal)
-                            if (nonverbal) log(if (captionOnly) "nonverbal_caption ignored=true original_audio_retained=true" else "nonverbal_candidate ignored=true destination=none microphone=kept_open")
+                            finalTranscriptDisposition = when {
+                                nonverbal -> "sound_event_caption_blanked"
+                                finalTranscript.isBlank() -> "final_decode_empty"
+                                else -> "final_decode_text"
+                            }
+                            if (nonverbal) log("final_transcript_disposition=$finalTranscriptDisposition finalizedDecodeChars=${resolvedFinal.length} " +
+                                (if (captionOnly) "nonverbal_caption ignored=true original_audio_retained=true" else "nonverbal_candidate ignored=true destination=none microphone=kept_open"))
                             if (transcriber != null && transcriber?.retryEmptyFinal != false && finalTranscript.isBlank() && !allowAudioOnlyTurns && !nonverbal && recognitionIssue == null &&
                                 asrRecoveryAttempts < MAX_ASR_RECOVERY_ATTEMPTS) {
                                 val candidate = recoveryAudio.snapshot()
@@ -767,6 +822,7 @@ class AudioTurnCapture(
                                     endRequested = false
                                     finalTranscript = ""
                                     finalAsrStatus = "pending"
+                                    finalTranscriptDisposition = "candidate_rejected_before_transcript"
                                     captionFinalizationReason = "not_attempted"
                                     log("final_candidate_rejected policy=existing_playback_echo microphone=kept_open")
                                 }
@@ -879,7 +935,10 @@ class AudioTurnCapture(
                 // flowOn's producer is cancelled and joined before the owner can
                 // borrow the next reader. Prefetched but unacknowledged PCM stays
                 // in the call session's history for that reader.
-                if (acceptedTurn != null) turnCompleted.complete(acceptedTurn!!)
+                if (acceptedTurn != null) {
+                    log("capture_turn_finalized gateToFinalizedMs=${endpointGateFiredAtMs?.let { (nowMs() - it).coerceAtLeast(0) } ?: "unobserved"}")
+                    turnCompleted.complete(acceptedTurn!!)
+                }
                 else if (!turnCompleted.isCompleted) {
                     nativePause?.invalidate(NativePauseInvalidation.CAPTURE_FAILED)
                     shadow { it.onInvalidated("capture_failed"); it.close() }

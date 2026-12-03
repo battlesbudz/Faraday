@@ -25,8 +25,6 @@ internal data class VoiceTurnRequest(
     val asrEngine: AsrEngine,
     val ttsEngine: TtsEngine,
     val asrTurnId: String,
-    /** Reply interruption-confirmation probe; independent of [captionAsrEnabled]. */
-    val replyProbeEnabled: Boolean
 )
 
 /** Fully prepared resources. Their release owner is [VoiceTurnLifetime], not this value. */
@@ -45,7 +43,6 @@ internal data class PreparedVoiceTurn(
     val correction: CapturedVoiceTurn?,
     val directAudioTurn: Boolean,
     val replyAsrEnabled: Boolean,
-    val replyProbeEnabled: Boolean,
     /** Route B: primed-audio owner for this direct-audio turn, when armed. */
     val primedAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null,
     /** True when this turn answers on the live persistent call conversation,

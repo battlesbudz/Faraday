@@ -25,7 +25,8 @@ internal class NativeSpeculativeResponseBackend(private val engine: LiteRtLmEngi
         return try {
             // Uses the existing beginTurn/finishTurn/awaitIdle path, not an SDK
             // side door or second Conversation. No action executor is reachable.
-            engine.generateSealedAudio(input.exactPrompt, input.audio, onToken, maxPendingCallbacks = 64)
+            engine.generateSealedAudio(input.exactPrompt, input.audio, onToken,
+                NativeConversationMode.DIRECT_AUDIO, maxPendingCallbacks = 64)
         } finally {
             if (engine.onInferenceProgress === progress) engine.onInferenceProgress = previousProgress
             if (engine.benchmarkPurpose == com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.DRAFT)

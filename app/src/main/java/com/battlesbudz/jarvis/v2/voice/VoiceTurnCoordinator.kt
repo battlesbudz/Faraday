@@ -21,9 +21,9 @@ class VoiceTurnCoordinator(
         }
         val callId = session.currentCallId()
         transcript?.takeIf { it.isNotBlank() }?.let {
-            session.appendTranscript("You", it)
+            session.appendTranscript("You", it, captureId = replyId)
         }
-        if (replyId != null && callId != null) session.beginReply(callId, replyId)
+        if (replyId != null && callId != null) session.beginReply(callId, replyId, replyId)
         session.setState(VoiceSessionState.PROCESSING)
         val response = StringBuilder()
         return try {

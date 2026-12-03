@@ -1,12 +1,13 @@
 package com.battlesbudz.jarvis.v2.voice
 
 /** AudioTrack frame delivery, not acoustic audibility or word-level alignment. Fillers are excluded. */
-enum class SpeechDeliveryState { PENDING, PLAYING, COMPLETED, INTERRUPTED, FAILED }
+enum class SpeechDeliveryState { PENDING, PLAYING, COMPLETED, INTERRUPTED, CANCELLED, FAILED }
 data class DeliveredSpeechSpan(val index: Int, val text: String, val startFrame: Long,
     val endFrame: Long, val sampleRate: Int, val sealed: Boolean = false)
 data class SpeechDelivery(val turnId: String, val state: SpeechDeliveryState = SpeechDeliveryState.PENDING,
     val playedFrames: Long = 0, val spans: List<DeliveredSpeechSpan> = emptyList(), val revision: Long = 0) {
-    val terminal get() = state in setOf(SpeechDeliveryState.COMPLETED, SpeechDeliveryState.INTERRUPTED, SpeechDeliveryState.FAILED)
+    val terminal get() = state in setOf(SpeechDeliveryState.COMPLETED, SpeechDeliveryState.INTERRUPTED,
+        SpeechDeliveryState.CANCELLED, SpeechDeliveryState.FAILED)
     val deliveredText get() = spans.filter { it.sealed && it.endFrame > it.startFrame && it.endFrame <= playedFrames }
         .joinToString(" ") { it.text }.trim()
     val partialSpanIndex get() = spans.firstOrNull {
@@ -40,7 +41,8 @@ class SpeechDeliveryLedger(private val turnId: String, private val onChange: (Sp
     }
     @Synchronized fun advance(head: Long, terminalState: SpeechDeliveryState? = null): SpeechDelivery {
         if (last.terminal) return last
-        require(terminalState == null || terminalState in setOf(SpeechDeliveryState.COMPLETED, SpeechDeliveryState.INTERRUPTED, SpeechDeliveryState.FAILED))
+        require(terminalState == null || terminalState in setOf(SpeechDeliveryState.COMPLETED, SpeechDeliveryState.INTERRUPTED,
+            SpeechDeliveryState.CANCELLED, SpeechDeliveryState.FAILED))
         val played = head.coerceIn(last.playedFrames, frames)
         val state = terminalState ?: if (played > 0) SpeechDeliveryState.PLAYING else SpeechDeliveryState.PENDING
         last = SpeechDelivery(turnId, state, played, spans.toList(), last.revision + 1)

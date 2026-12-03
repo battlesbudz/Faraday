@@ -44,7 +44,21 @@ internal data class ConversationInvocation(
      * blank when no transcript exists for the turn.
      */
     val asrTranscript: String? = null
-)
+) {
+    val userText: ConversationUserText
+        get() = if (directVoiceAudio) ConversationUserText.AudioOnly(replyIdentity ?: "unknown_capture")
+            else ConversationUserText.Text(prompt)
+}
+
+internal sealed interface ConversationUserText {
+    data class Text(val value: String) : ConversationUserText
+    data class AudioOnly(val captureId: String) : ConversationUserText
+}
+
+internal fun ConversationUserText.recordKey(): String = when (this) {
+    is ConversationUserText.Text -> value
+    is ConversationUserText.AudioOnly -> "[Audio-only request: $captureId]"
+}
 
 internal data class ConversationCallbacks(
     val onToken: (String) -> Unit,

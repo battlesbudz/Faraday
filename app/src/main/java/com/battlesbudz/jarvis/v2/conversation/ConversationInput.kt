@@ -20,7 +20,7 @@ internal class SnapshotImageUndeliverableException(cause: Throwable) :
 /** Typed inference input selection, including the one permitted incremental-to-text fallback. */
 internal class ConversationInput(
     private val voiceAudio: ByteArray?,
-    private val directAudio: Boolean,
+    val directAudio: Boolean,
     private val textInput: IncrementalVoiceInput?,
     val imageBytes: ByteArray?,
     val attachedAudio: ByteArray?,
@@ -28,6 +28,9 @@ internal class ConversationInput(
     private val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
     private val primedAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null
 ) {
+    /** Certified by ConversationGeneration after the session owner has ensured the native mode. */
+    var certifiedMode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode =
+        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
     init {
         require(sealedVoiceAudio == null || directAudio && voiceAudio != null && textInput == null) {
             "Sealed native audio requires one complete direct-audio request"
@@ -112,7 +115,7 @@ internal class ConversationInput(
             // the sealed route instead of failing the turn. Retry never
             // re-enters here — a spent prefill is not authoritative input.
             val result = primedAudio.answerWithSealedFallback(prompt, sealedVoiceAudio, onToken) {
-                engine.generateSealedAudio(prompt, sealedVoiceAudio, onToken)
+                engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
             }
             primedUsed = primedAudio.usedPriming
             routeBPrimingOutcome = if (primedUsed) "used"
@@ -127,8 +130,8 @@ internal class ConversationInput(
             result
         }
         directAudio -> {
-            if (sealedVoiceAudio != null) engine.generateSealedAudio(prompt, sealedVoiceAudio, onToken)
-            else engine.generateAudio(prompt, requireNotNull(voiceAudio), onToken)
+            if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
+            else engine.generateAudio(certifiedMode, prompt, requireNotNull(voiceAudio), onToken)
         }
         textInput != null -> {
             engine.onPromptSubmitted(prompt, 0)
@@ -144,14 +147,14 @@ internal class ConversationInput(
                 // undeliverable and the generation owner substitutes the
                 // honest disclosure instead of a labels-only answer.
                 if (imageBytes != null) generateWithImage(engine, prompt, imageBytes, onToken)
-                else engine.generate(prompt, onToken)
+                else engine.generate(certifiedMode, prompt, onToken)
             }
             if (imageBytes != null && textInput.imageSubmissionAccepted) snapshotImageSubmitted = true
             result
         }
         // Retained voice audio accompanies ASR text but must not override that mode.
         voiceAudio != null -> if (imageBytes != null) generateWithImage(engine, prompt, imageBytes, onToken)
-            else engine.generate(prompt, onToken)
+            else engine.generate(certifiedMode, prompt, onToken)
         else -> retry(engine, prompt, onToken)
     }
 
@@ -172,7 +175,7 @@ internal class ConversationInput(
                                           image: ByteArray, onToken: (String) -> Unit): GenerationResult {
         var outputStarted = false
         try {
-            return engine.generate(prompt, image) { token ->
+            return engine.generate(certifiedMode, prompt, image) { token ->
                 if (token.isNotBlank()) outputStarted = true
                 onToken(token)
             }.also { snapshotImageSubmitted = true }
@@ -191,11 +194,11 @@ internal class ConversationInput(
     suspend fun retry(engine: ConversationBackend, prompt: String, onToken: (String) -> Unit): GenerationResult {
         speculativeResultUsed = false
         return when {
-        directAudio -> if (sealedVoiceAudio != null) engine.generateSealedAudio(prompt, sealedVoiceAudio, onToken)
-            else engine.generateAudio(prompt, requireNotNull(voiceAudio), onToken)
-        attachedAudio != null -> engine.generateAudio(prompt, attachedAudio, onToken)
-        imageBytes != null -> engine.generate(prompt, imageBytes, onToken)
-        else -> engine.generate(prompt, onToken)
+        directAudio -> if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
+            else engine.generateAudio(certifiedMode, prompt, requireNotNull(voiceAudio), onToken)
+        attachedAudio != null -> engine.generateAudio(certifiedMode, prompt, attachedAudio, onToken)
+        imageBytes != null -> engine.generate(certifiedMode, prompt, imageBytes, onToken)
+        else -> engine.generate(certifiedMode, prompt, onToken)
         }
     }
 }

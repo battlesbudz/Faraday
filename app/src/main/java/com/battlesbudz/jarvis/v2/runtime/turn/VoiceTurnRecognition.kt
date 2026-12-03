@@ -172,7 +172,7 @@ internal class VoiceTurnRecognition(
             "sinceEndpointMs=${(System.nanoTime() - endpointAt) / 1_000_000}")
         val resolvedInput = FinalVoiceInputResolver(
             engine = com.battlesbudz.jarvis.v2.runtime.LiteRtFinalVoiceTranscriptionEngine(prepared.engine),
-            resetConversation = { conversation.reset() },
+            resetConversation = { reason -> conversation.reset(reason) },
             benchmark = observation.benchmark, turnTrace = observation.turnTrace, comparison = request.comparison,
             recordDiagnostic = diagnosticRecorder::recordImportant, reportStatus = call::status
         ).resolve(asrTranscript, audioBytes, prepared.directAudioTurn, recognitionIssue, request.asrEngine.label,
@@ -184,7 +184,8 @@ internal class VoiceTurnRecognition(
         observation.failure = recognitionIssue
         if (recognitionIssue != null) observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.REJECTED
         request.comparison?.put("recognition_issue", recognitionIssue ?: "none")
-        request.comparison?.put("resolved_transcript", resolvedTranscript)
+        if (prepared.directAudioTurn) request.comparison?.put("audio_only_resolution", "audio_only")
+        else request.comparison?.put("resolved_transcript", resolvedTranscript)
         if (com.battlesbudz.jarvis.v2.voice.TranscriptContent.isSoundOnly(resolvedTranscript)) {
             observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.NO_SPEECH
             prepared.incremental.close()
@@ -195,11 +196,15 @@ internal class VoiceTurnRecognition(
         val transcript = com.battlesbudz.jarvis.v2.voice.TranscriptContent.speech(resolvedTranscript)
         if (recognitionIssue == null && request.comparison?.request?.path != com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison.Path.GEMMA_DIRECT &&
             com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(transcript)) request.comparison?.mark("transcript_final")
-        request.comparison?.put("resolved_transcript", transcript)
+        if (prepared.directAudioTurn) request.comparison?.put("audio_only_resolution", "audio_only")
+        else request.comparison?.put("resolved_transcript", transcript)
         request.comparison?.put("raw_asr", asrTranscript)
         request.comparison?.put("recognition_issue", recognitionIssue ?: "none")
         diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_text",
-            "engine=${request.asrEngine.id} transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete\n" +
+            if (prepared.directAudioTurn)
+                "engine=${request.asrEngine.id} audioOnlyResolution=audio_only recognizerOutput=$asrTranscript " +
+                    "transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete"
+            else "engine=${request.asrEngine.id} transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete\n" +
                 "asr=$asrTranscript\nresolved=$transcript")
         if (asrTranscript.isBlank()) diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_decode",
             (prepared.activeCapture.finalRecognitionEvidence ?: "attempted=0 decoded=0 emptyReason=no_segments noSpeechMeasure=unavailable") +
@@ -232,14 +237,24 @@ internal class VoiceTurnRecognition(
             observation.benchmark.configuration("request_scope", "voice_control_stop")
             prepared.incremental.close()
             call.controller.appendTranscript("You", transcript)
-            conversation.reset()
+            conversation.reset("recognition_cleanup")
             diagnosticRecorder.recordImportant("Voice control: stop_reply source=final_transcript call_remains_active=true")
             lifetime.finalMessage = "Voice Call is listening — speak now."
             return VoiceStageResult.Finished(lifetime.finalMessage)
         }
         asrComparisonStore.update(request.asrTurnId, "prepared", false)
-        diagnosticRecorder.record("Voice ASR final\ntext=$transcript\naudioBytes=${audioBytes.size}\n" +
-            "prepared=false inputMode=${if (prepared.directAudioTurn) "gemma_audio" else "incremental_text"} audioForAnswer=${prepared.directAudioTurn}")
+        val transcriptDisposition = prepared.activeCapture.finalTranscriptDisposition
+        diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_transcript_landing",
+            "asrTranscriptChars=${asrTranscript.length} disposition=$transcriptDisposition " +
+                "decodeEvidence=${prepared.activeCapture.finalRecognitionEvidence ?: "unavailable"}")
+        if (prepared.directAudioTurn) {
+            diagnosticRecorder.record("Direct audio resolution\nmode=audio_only captureId=${request.asrTurnId}\n" +
+                "recognizerOutput=${asrTranscript ?: "absent"}\ntranscriptDisposition=$transcriptDisposition\n" +
+                "audioBytes=${audioBytes.size} prepared=false")
+        } else {
+            diagnosticRecorder.record("Voice ASR final\ntext=$transcript\naudioBytes=${audioBytes.size}\n" +
+                "prepared=false inputMode=incremental_text audioForAnswer=false")
+        }
         if (!prepared.directAudioTurn && transcript != asrTranscript) call.events.post {
             if (call.controller.currentCallId() == prepared.expectedCallId) call.events.transcript("You", transcript, true)
         }

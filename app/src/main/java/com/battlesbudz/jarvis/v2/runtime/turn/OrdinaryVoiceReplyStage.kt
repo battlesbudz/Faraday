@@ -132,7 +132,7 @@ internal class OrdinaryVoiceReplyStage(
                         lifetime.speechChunks.trySend(passage)
                         completed.complete(passage)
                     } else {
-                        conversation.start(ConversationInvocation(
+                        val generationJob = conversation.start(ConversationInvocation(
                             prompt = finalized.transcript,
                             history = prepared.voiceHistory,
                             imageUri = null,
@@ -224,6 +224,18 @@ internal class OrdinaryVoiceReplyStage(
                                 }
                             }
                         ))
+                        // Conversation admission can be declined before a Job is
+                        // created. The reply was already dispatched and its slot
+                        // is already open, so waiting on `completed` here would
+                        // leave the turn with neither a native submission nor a
+                        // terminal failure (the build-2112 E2 signature).
+                        completeRejectedConversationAdmission(generationJob, completed,
+                            onFailure = {
+                                diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "reply_generation_failure",
+                                    "type=admission_rejected stage=conversation_start nativeSubmission=false")
+                                diagnosticRecorder.recordImportant("Voice reply generation rejected before submission: type=admission_rejected")
+                            }, onToken = onToken,
+                            publishSpeech = { lifetime.speechChunks.trySend(AssistantText.forSpeech(it)) })
                     }
                     val text = completed.await()
                     if (!interruptionTest && finalized.recognitionIssue == null) conversation.job?.join()
@@ -275,9 +287,12 @@ internal class OrdinaryVoiceReplyStage(
                                         residentConversationClean = prepared.engine.hasNativeConversationHistory)
                                     check(session == com.battlesbudz.jarvis.v2.voice.FinalCaptionSessionPolicy.Session.ISOLATED)
                                     observation.benchmark.configuration("gemma_final_caption_session", "fresh_conversation")
-                                    conversation.reset()
+                                    conversation.reset("caption_generation_reset")
                                     prepared.engine.setToolsEnabled(false)
-                                    val heard = prepared.engine.generateAudio(com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.instructions, finalized.audioBytes, {})
+                                    val heard = prepared.engine.generateAudio(
+                                        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT,
+                                        com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.instructions,
+                                        finalized.audioBytes, {})
                                     captionEmittedToolCalls = heard.toolCalls.isNotEmpty()
                                     heard
                                 },
@@ -285,7 +300,7 @@ internal class OrdinaryVoiceReplyStage(
                                     check(prepared.engine.nativeResourcesSafeToRelease && !prepared.engine.isNativeQuarantined) {
                                         "Caption native drain failed; model ownership retained, reuse disabled"
                                     }
-                                    conversation.reset()
+                                    conversation.reset("caption_generation_cleanup")
                                 },
                                 observe = { event -> observation.benchmark.mark(event) }
                             )
@@ -443,8 +458,7 @@ internal class OrdinaryVoiceReplyStage(
                     diagnosticRecorder.recordTurnEvidence(request.asrTurnId, category, evidence)
                 }
                 replyCapture.listenBenchmarkedReply(prepared.output, prepared.asrDirectory, confirmed, asrEngine = request.asrEngine, trace = observation.turnTrace,
-                    recognitionEnabled = prepared.replyAsrEnabled,
-                    probeEnabled = prepared.replyProbeEnabled,
+                    recognitionEnabled = prepared.asrDirectory != null,
                     shadowOwner = resources.smartTurn,
                     shadowTelemetry = replyShadowTelemetry,
                     expectedCallId = prepared.expectedCallId,
@@ -595,4 +609,21 @@ internal class OrdinaryVoiceReplyStage(
         lifetime.finalMessage = "Voice Call turn complete. Heard: ${finalized.transcript}\nJarvis: ${response.text}"
         return VoiceStageResult.Finished(lifetime.finalMessage)
     }
+}
+
+/** Turns a rejected nullable admission into one typed, terminal voice reply instead of a wait. */
+internal fun completeRejectedConversationAdmission(
+    job: kotlinx.coroutines.Job?,
+    completed: CompletableDeferred<String>,
+    onFailure: () -> Unit,
+    onToken: (String) -> Unit,
+    publishSpeech: (String) -> Unit
+): Boolean {
+    if (job != null || completed.isCompleted) return false
+    val failure = "I couldn't complete that request. Please try again."
+    onFailure()
+    onToken(failure)
+    publishSpeech(failure)
+    completed.complete(failure)
+    return true
 }

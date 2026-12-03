@@ -39,6 +39,23 @@ internal data class RoutedConversation(
     val frontDoor: FrontDoorVerdict? = null
 )
 
+/** Keeps absent recognition distinct from a present decode with no words. */
+internal suspend fun directAudioCaptionVerdict(asrTranscript: String?,
+    classify: suspend (String) -> FrontDoorVerdict?): FrontDoorVerdict? {
+    val text = asrTranscript?.takeIf { com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(it) }
+    if (text != null) {
+        val verdict = classify(text) ?: return null
+        return if (verdict.cold) verdict.copy(decision = verdict.decision.copy(toolsOffered = false)) else verdict
+    }
+    if (asrTranscript == null) return null
+    return FrontDoorVerdict(FrontDoorDecision("nonverbal_caption", 0.0, 0.0, 0.0,
+        toolsOffered = false, actIntended = false, discussionConfident = false,
+        vetoConfident = false, windowUpgraded = false), cold = false, source = "caption_gate")
+}
+
+internal fun directAudioAllowsTools(frontDoor: FrontDoorVerdict?): Boolean =
+    frontDoor == null || frontDoor.toolsOffered && !frontDoor.cold
+
 /** Authoritative literal-action routing before approved memory, reference lookup or inference. */
 internal class ConversationRouting(
     private val historyAfterCutoff: () -> List<ChatEntry>,
@@ -54,6 +71,7 @@ internal class ConversationRouting(
                       phoneActions: ConversationActions,
                       onPhonePlanFinished: (ActionTurnRunner.Outcome) -> Unit): RoutedConversation? {
         val prompt = request.prompt
+        val recordPrompt = if (request.directVoiceAudio) "[Audio-only request]" else prompt
         val history = request.history
         val benchmark = reply.benchmark
         val postFinish = reply::postFinish
@@ -69,7 +87,7 @@ internal class ConversationRouting(
         diagnostics.record("Action route plan=${requestedActionPlan.javaClass.simpleName} " +
             "steps=${(requestedActionPlan as? ActionTurnPlan.Ready)?.steps?.map { it.request.name } ?: emptyList<String>()} " +
             "lookup=${turnPlan.lookupQuery != null} " +
-            "build=${BuildConfig.VERSION_CODE} user=${prompt.take(1000)} " +
+            "build=${BuildConfig.VERSION_CODE} userText=${recordPrompt.take(1000)} " +
             "condition=${(requestedActionPlan as? ActionTurnPlan.Ready)?.batteryCondition} " +
             "reason=${(requestedActionPlan as? ActionTurnPlan.Rejected)?.reason}")
         if (requestedActionPlan is ActionTurnPlan.Rejected) {
@@ -78,7 +96,7 @@ internal class ConversationRouting(
             request.incrementalVoice?.close()
             modelSession.reset()
             val rejection = requestedActionPlan.reason
-            turnOrchestrator.recordResponse(prompt, rejection, turnPlan)
+            turnOrchestrator.recordResponse(recordPrompt, rejection, turnPlan)
             postFinish(rejection)
             return null
         }
@@ -130,12 +148,12 @@ internal class ConversationRouting(
             savePhoneStatus(PhoneActionStatus(
                 request.conversationId, prompt, outcome.message))
             onPhonePlanFinished(outcome)
-            diagnostics.important("Action turn\nbuild=${BuildConfig.VERSION_CODE} user=${prompt.take(1000)}\n" +
+            diagnostics.important("Action turn\nbuild=${BuildConfig.VERSION_CODE} userText=${recordPrompt.take(1000)}\n" +
                 "steps=${plan.steps.map { it.request }} condition=${plan.batteryCondition} matched=${outcome.conditionMatched}\n" +
                 "conditionResult=${outcome.conditionResult?.message}\n" +
                 "receipts=${outcome.receipts.map { it.request to (it.result.outcome to it.result.message) }}\n" +
                 "completed=${outcome.completed} result=${outcome.message}")
-            turnOrchestrator.recordResponse(prompt, outcome.message, turnPlan)
+            turnOrchestrator.recordResponse(recordPrompt, outcome.message, turnPlan)
             postFinish(outcome.message)
             return null
         }
@@ -182,18 +200,21 @@ internal class ConversationRouting(
                 com.battlesbudz.jarvis.v2.actions.ActionRequest(
                     "run_in_sandbox", mapOf("command" to "")), prompt)))
         } else requestedActionPlan
-        val classifierText = if (request.directVoiceAudio) {
-            request.asrTranscript?.takeIf { it.isNotBlank() }
-        } else request.prompt
+        val classifierText = if (request.directVoiceAudio) null else request.prompt
         val frontDoorVerdict = if (actionPlan is ActionTurnPlan.NotAction &&
-            classifierText != null && !request.comparisonActive &&
+            (request.directVoiceAudio && request.asrTranscript != null || classifierText != null) && !request.comparisonActive &&
             !request.imageAttached && !request.audioAttached) {
             val previousUser = safeHistory.lastOrNull { it.role == "You" }?.text
-            frontDoor(classifierText, previousUser)?.also { verdict ->
+            val verdict = if (request.directVoiceAudio) directAudioCaptionVerdict(request.asrTranscript) { text ->
+                frontDoor(text, previousUser)
+            } else frontDoor(requireNotNull(classifierText), previousUser)
+            verdict?.also { value ->
                 diagnostics.summary(String.format(java.util.Locale.US,
                     "Front door verdict label=%s toolsOffered=%s actIntended=%s discussion=%s source=%s pAct=%.2f pRead=%.2f pChat=%.2f",
-                    verdict.label, verdict.toolsOffered, verdict.actIntended, verdict.discussionConfident,
-                    verdict.source, verdict.pAct, verdict.pRead, verdict.pChat))
+                    value.label, value.toolsOffered, value.actIntended, value.discussionConfident,
+                    value.source, value.pAct, value.pRead, value.pChat))
+                if (value.source == "caption_gate") diagnostics.summary(
+                    "Front door verdict label=nonverbal_caption toolsOffered=false source=caption_gate")
             }
         } else null
         return RoutedConversation(safeHistory, turnPlan, actionPlan, preparedTextInput, frontDoorVerdict)

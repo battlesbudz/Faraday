@@ -6,14 +6,17 @@ import com.google.ai.edge.litertlm.*
 
 /** Let each bundle use its own template; execution always stays with Jarvis's validated dispatcher. */
 internal fun modelConversationConfig(spec: LocalModelSpec, tools: List<OpenApiTool>, enabled: Boolean,
-                                     fixedVoicePreface: Boolean = false): ConversationConfig {
+                                     fixedVoicePreface: Boolean = false,
+                                     audioRequestInstruction: Boolean = false): ConversationConfig {
     val declarations = if (enabled && spec.supportsTools) tools.map { tool(it) } else emptyList()
-    require(!fixedVoicePreface || spec.incrementalGemmaInput && spec.supportsAudio && !enabled) {
-        "Fixed voice preface requires tool-disabled Gemma audio"
+    require(!audioRequestInstruction || fixedVoicePreface && spec.incrementalGemmaInput && spec.supportsAudio) {
+        "Direct-audio instructions require an audio-capable Gemma conversation"
     }
+    val systemInstruction = if (!fixedVoicePreface) null else Contents.of(
+        GemmaVoicePreface.systemInstruction(audioRequestInstruction))
     return if (spec.incrementalGemmaInput) ConversationConfig(
         tools = declarations, automaticToolCalling = false,
-        systemInstruction = if (fixedVoicePreface) Contents.of(GemmaVoicePreface.instructions) else null,
+        systemInstruction = systemInstruction,
         prefillPrefaceOnInit = fixedVoicePreface
     )
     else ConversationConfig(

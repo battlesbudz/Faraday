@@ -166,6 +166,33 @@ class ConversationContextPreparationTest {
         assertEquals(listOf("Play some music" to "new topic", "What is the weather?" to "new topic"), seen)
     }
 
+    @Test fun routeGatesUnverifiedMachineOutputBeforeClassifierAndPassesWordCaptionVerbatim() = runBlocking {
+        val f = Fixture()
+        val seen = mutableListOf<String>()
+        val classifierVerdict = FrontDoorVerdict(
+            FrontDoorDecision("CHAT", .1, .1, .8, false, false, true, false, false),
+            cold = false, source = "classifier")
+        val router = ConversationRouting({ f.currentHistory }, TurnOrchestrator(ReferenceGroundingClient()),
+            f.models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}),
+            frontDoor = { current, _ -> seen += current; classifierVerdict })
+        val actions = ConversationActions({ error("No Android executor") }, { _, _ -> error("No action admission") },
+            { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
+        suspend fun route(unverifiedMachineOutput: String): RoutedConversation = requireNotNull(router.route(
+            ConversationTurnRequest("audio-only", unverifiedMachineOutput, emptyList(), "conversation",
+                false, false, true, true, false, null, null, false), f.reply, actions) {})
+
+        for (unverifiedMachineOutput in listOf("[ [ [ [ [", "[SOUND]", "")) {
+            val routed = route(unverifiedMachineOutput)
+            assertEquals("unverified machine output: $unverifiedMachineOutput", "caption_gate", routed.frontDoor?.source)
+            assertFalse(routed.frontDoor?.toolsOffered ?: true)
+            assertFalse(routed.frontDoor?.actIntended ?: true)
+        }
+        assertTrue("non-word captions must not reach the classifier", seen.isEmpty())
+        val wordCaption = "What's the capital of France?"
+        assertSame(classifierVerdict, route(wordCaption).frontDoor)
+        assertEquals(listOf(wordCaption), seen)
+    }
+
     @Test fun adoptedMemoryReloadsPostCutoffHistoryBeforeBuildingPrompt() = runBlocking {
         val f = Fixture()
         f.memory.changed = true

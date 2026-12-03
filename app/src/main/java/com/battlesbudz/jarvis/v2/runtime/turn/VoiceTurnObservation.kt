@@ -83,6 +83,8 @@ internal class VoiceTurnObservation(
         val interrupted = when (delivery?.state) {
             SpeechDeliveryState.INTERRUPTED -> true
             SpeechDeliveryState.COMPLETED -> false
+            SpeechDeliveryState.CANCELLED -> null
+            SpeechDeliveryState.CANCELLED -> null
             else -> null
         }
         val playedMsBeforeStop = if (delivery?.state == SpeechDeliveryState.INTERRUPTED) {

@@ -137,7 +137,7 @@ class VoiceTurnRunnerTest {
                                          correction: CapturedVoiceTurn? = null): org.json.JSONArray {
             val callId = controller.beginCall(history.current.value.id).id
             val request = VoiceTurnRequest(null, null, false, false, AsrEngine.WHISPER,
-                TtsEngine.PIPER_NORTHERN, UUID.randomUUID().toString(), false)
+                TtsEngine.PIPER_NORTHERN, UUID.randomUUID().toString())
             observation = VoiceTurnObservation(context, request, history.current.value.id,
                 benchmarkStore, benchmarks, recorder, asr, tts, store)
             val lifetime = VoiceTurnLifetime(scope, createLease(), false).also { it.expectedResourceCall = callId }
@@ -170,7 +170,7 @@ class VoiceTurnRunnerTest {
                 LocalModelSpec("test", "test.litertlm", recommendedGpu = false), null, File("."), captureInput,
                 callId, allocateWithoutConstructor(VoiceModelSession::class.java), emptyList(),
                 allocateWithoutConstructor(PiperVoiceOutput::class.java), incremental, capture,
-                correction, false, false, false)
+                correction, false, false)
             VoiceTurnRecognition(call, conversation, resources, history, memory, orchestrator, recorder, asr)
                 .recognize(request, prepared, observation, lifetime)
             return recorder.snapshotJson().getJSONArray("turnEvidence")
@@ -202,7 +202,7 @@ class VoiceTurnRunnerTest {
             VoiceSessionUi.sessionAlive.value = true
             val runner = VoiceTurnRunner(scope, call, actions, orchestrator, { emptyList() },
                 selectRequest = { VoiceTurnRequest(null, null, true, false, AsrEngine.WHISPER,
-                    TtsEngine.PIPER_NORTHERN, UUID.randomUUID().toString(), replyProbeEnabled = true) },
+                    TtsEngine.PIPER_NORTHERN, UUID.randomUUID().toString()) },
                 createObservation = { request -> VoiceTurnObservation(context, request, history.current.value.id,
                     benchmarkStore, benchmarks, recorder, asr, tts, store).also { observation = it } },
                 createModelLease = createLease,

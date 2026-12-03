@@ -149,7 +149,13 @@ internal class SmartTurnCaptureObserver(
         lastAttemptAt = now
         if (!endpointEnabled) attempts++
         evidence.metric("smart_turn_observation_attempts", attempts)
-        val blocker = runCatching(admissionBlocker).getOrDefault("admission_unavailable") ?: if (frame.backlogMs > 40) "capture_backlog" else null
+        // Endpoint-pending snapshots are precisely the first-turn case that must
+        // survive cold ASR/Gemma contention. The bounded observer still has one
+        // worker and a two-request pause budget; backlog is not an admission veto.
+        val endpointPending = endpointEnabled && frame.hasSpeech && !frame.possibleSpeech &&
+            frame.silenceMs >= endpointPauseAdmissionMs
+        val blocker = (if (endpointPending) null else runCatching(admissionBlocker).getOrDefault("admission_unavailable")) ?:
+            if (frame.backlogMs > 40 && !endpointPending) "capture_backlog" else null
         if (blocker != null) {
             fallbackReason = blocker
             blocked++

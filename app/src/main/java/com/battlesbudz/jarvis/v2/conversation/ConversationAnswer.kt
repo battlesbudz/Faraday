@@ -39,6 +39,11 @@ internal data class ConversationAnswer(
      */
     val turnOwnership: TurnOwnership? = null
 ) {
+    /** Certified by the session owner before the turn prompt is assembled. */
+    var certifiedNativeMode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode =
+        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
+    /** The certified per-turn verdict; direct audio's native config keeps tools available across the call. */
+    var toolCallsAllowed: Boolean = false
     /** Audio refusal quarantine is created with the stream before this answer is assembled. */
     var audioRefusalStreamGate: AudioRefusalStreamGate? = null
 }

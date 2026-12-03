@@ -14,8 +14,6 @@ interface StreamingTranscriber : AutoCloseable {
     val segmentSoftLimitMs: Long get() = 15_000
     val segmentHardLimitMs: Long get() = 22_000
     fun observeSpeech(speech: Boolean) {}
-    /** Optional final-only mode for a bounded clip. Call before accept; finish must flush all audio. */
-    fun prepareForBoundedProbe(maxAudioMs: Long): String = "streaming"
     fun accept(pcm: ByteArray): String
     /** Feed all PCM, but permit engines to omit intermediate decoding while catching up. */
     fun accept(pcm: ByteArray, allowPartial: Boolean): String = accept(pcm)

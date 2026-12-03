@@ -15,9 +15,14 @@ class ModelConversationConfigTest {
             val ordinary = modelConversationConfig(spec, emptyList(), false)
             assertNull(ordinary.systemInstruction); assertFalse(ordinary.prefillPrefaceOnInit)
         }
-        assertTrue(runCatching {
-            modelConversationConfig(ModelCatalog.gemma4E2b, emptyList(), true, fixedVoicePreface = true)
-        }.isFailure)
+        val combined = modelConversationConfig(ModelCatalog.gemma4E2b, MobileActionToolDefinitions.all(),
+            true, fixedVoicePreface = true, audioRequestInstruction = true)
+        assertNotNull(combined.systemInstruction)
+        assertTrue(combined.tools.isNotEmpty())
+        assertFalse(combined.automaticToolCalling)
+        val systemInstruction = GemmaVoicePreface.systemInstruction(directAudio = true)
+        assertEquals(1, Regex(Regex.escape(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
+            .findAll(systemInstruction).count())
     }
     @Test fun communityBundlesReceiveToolsWithoutGemmaTemplatesOrAutomaticExecution() {
         val tools = MobileActionToolDefinitions.all()

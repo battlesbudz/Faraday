@@ -42,7 +42,12 @@ data class TranscriptEntry(
     val actions: List<VoiceActionOutcome> = emptyList(),
     val origin: TranscriptOrigin = TranscriptOrigin.SPOKEN,
     val metrics: com.battlesbudz.jarvis.v2.diagnostics.ReplyMetrics? = null
-)
+) {
+    /** Capture identity ties late machine captions to their own user/reply pair. */
+    var captureId: String? = null
+}
+
+internal fun TranscriptEntry.withCaptureId(value: String?): TranscriptEntry = copy().also { it.captureId = value }
 
 data class VoiceActionOutcome(val name: String, val message: String, val succeeded: Boolean)
 
@@ -51,8 +56,12 @@ fun TranscriptEntry.forConversation(): TranscriptEntry? {
     if (role != "Jarvis") return this
     val speech = delivery?.deliveredText ?: if (replyId == null && complete) text else ""
     val note = delivery?.takeIf { it.state != SpeechDeliveryState.COMPLETED }?.let {
-        if (it.partialSpanIndex != null) "[Reply interrupted within a speech segment; partial wording is unknown.]"
-        else if (speech.isNotBlank()) "[Reply ended before the remaining generated text was spoken.]" else ""
+        when {
+            it.state == SpeechDeliveryState.CANCELLED && speech.isBlank() -> "[Reply cancelled before playback.]"
+            it.partialSpanIndex != null -> "[Reply interrupted within a speech segment; partial wording is unknown.]"
+            speech.isNotBlank() -> "[Reply ended before the remaining generated text was spoken.]"
+            else -> ""
+        }
     }.orEmpty()
     val outcomes = actions.joinToString("\n") { "[Tool outcome: ${it.name}; succeeded=${it.succeeded}; ${it.message}]" }
     return listOf(speech, note, outcomes).filter { it.isNotBlank() }.joinToString("\n")

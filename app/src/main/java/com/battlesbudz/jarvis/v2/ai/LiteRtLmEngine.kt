@@ -18,6 +18,10 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal enum class NativeConversationMode { FIXED_PREFACE_VOICE, TOOL_VOICE, DIRECT_AUDIO, ORDINARY_TEXT, CODE }
+internal fun nativeModeTransitionRequired(current: NativeConversationMode?, requested: NativeConversationMode): Boolean =
+    current != requested
+
 /**
  * Real Android adapter for a .litertlm model.
  *
@@ -118,8 +122,14 @@ class LiteRtLmEngine(
 
     private var nativeSession = 0L
     private var nativeSubmissions = 0
+    private var liveConversationMode: NativeConversationMode? = null
+    private var certifiedConversationMode: NativeConversationMode? = null
+    internal val liveConversationModeTag: NativeConversationMode? get() = liveConversationMode
+    internal val certifiedConversationModeTag: NativeConversationMode? get() = certifiedConversationMode
     fun inputContextDescription(): String =
         "nativeSession=$nativeSession nativePriorSubmissions=$nativeSubmissions toolsEnabled=$toolsEnabled " +
+            "certifiedMode=${certifiedConversationMode ?: "unset"} liveMode=${liveConversationMode ?: "uncreated"} " +
+                "promptShape=${if (nativeSubmissions == 0) "seed" else "delta"} " +
             "fixedVoicePreface=${if (fixedVoicePreface) GemmaVoicePreface.POLICY else "none"} " +
             "systemInstructionChars=${if (fixedVoicePreface) GemmaVoicePreface.instructions.length else 0}"
 
@@ -200,8 +210,12 @@ class LiteRtLmEngine(
     internal suspend fun prepareVoiceConversation(isCurrent: () -> Boolean): Boolean {
         checkNativeWorkerThread()
         currentCoroutineContext().ensureActive()
-        check(modelSpec.incrementalGemmaInput && audioEnabled && !toolsEnabled)
-        if (!fixedVoicePreface) { resetConversation(); fixedVoicePreface = true }
+        check(modelSpec.incrementalGemmaInput && audioEnabled)
+        if (!fixedVoicePreface) {
+            resetConversation()
+            fixedVoicePreface = true
+            certifiedConversationMode = NativeConversationMode.FIXED_PREFACE_VOICE
+        }
         return try {
             val prepared = lifecycle.prepareConversation(isCurrent)
             currentCoroutineContext().ensureActive()
@@ -230,18 +244,42 @@ class LiteRtLmEngine(
         return prompt
     }
 
-    private suspend fun audioPrompt(prompt: String): String {
-        val dynamic = if (modelSpec.incrementalGemmaInput && !toolsEnabled) GemmaVoicePreface.userText(prompt) else null
-        val requested = dynamic != null
-        if (fixedVoicePreface != requested) {
-            check(!lifecycle.hasConversationHistory) { "Audio input mode change requires confirmed-history reset before prompt assembly" }
-            resetConversation()
-            fixedVoicePreface = requested
+    private suspend fun audioPrompt(prompt: String, mode: NativeConversationMode): String = when (mode) {
+        NativeConversationMode.DIRECT_AUDIO -> {
+            GemmaVoicePreface.directAudioUserText(prompt)
         }
-        return dynamic ?: prompt
+        NativeConversationMode.FIXED_PREFACE_VOICE -> GemmaVoicePreface.userText(prompt) ?: prompt
+        else -> prompt
+    }
+
+    internal suspend fun ensureConversationMode(mode: NativeConversationMode): Boolean {
+        val wantsFixedPreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        val wantsTools = mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        if (!nativeModeTransitionRequired(certifiedConversationMode, mode) &&
+            fixedVoicePreface == wantsFixedPreface && toolsEnabled == wantsTools) return false
+        resetConversation()
+        fixedVoicePreface = wantsFixedPreface
+        toolsEnabled = wantsTools
+        codeMode = mode == NativeConversationMode.CODE
+        certifiedConversationMode = mode
+        return true
+    }
+
+    /** Owner recovery when the live tag disagrees with its certified mode. */
+    internal suspend fun resetAndEnsureConversationMode(mode: NativeConversationMode): Boolean {
+        resetConversation()
+        fixedVoicePreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        toolsEnabled = mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        codeMode = mode == NativeConversationMode.CODE
+        certifiedConversationMode = mode
+        return true
     }
 
     override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
+        // Direct audio owns one system-plus-tools ConversationConfig for the
+        // entire call. The per-turn verdict is enforced after decoding, so a
+        // tool-policy request cannot reshape or remint this native session.
+        if (certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO) return false
         if (toolsEnabled == enabled && !(enabled && fixedVoicePreface)) return false
         resetConversation()
         if (enabled) fixedVoicePreface = false
@@ -279,8 +317,15 @@ class LiteRtLmEngine(
 
     private fun createConversation() = engine.createConversation(
         if (codeMode) codeConversationConfig(modelSpec)
-        else modelConversationConfig(modelSpec, tools, toolsEnabled, fixedVoicePreface)
-    )
+        else modelConversationConfig(modelSpec, tools, toolsEnabled, fixedVoicePreface,
+            audioRequestInstruction = certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO)
+    ).also { liveConversationMode = when {
+        codeMode -> NativeConversationMode.CODE
+        certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO -> NativeConversationMode.DIRECT_AUDIO
+        fixedVoicePreface -> NativeConversationMode.FIXED_PREFACE_VOICE
+        toolsEnabled -> NativeConversationMode.TOOL_VOICE
+        else -> NativeConversationMode.ORDINARY_TEXT
+    } }
 
     @OptIn(ExperimentalApi::class)
     override suspend fun initialize() {
@@ -303,6 +348,9 @@ class LiteRtLmEngine(
     override suspend fun resetConversation() = withContext(NonCancellable) {
         lifecycle.resetForConfirmedHistory()
         fixedVoicePreface = false
+        toolsEnabled = false
+        liveConversationMode = null
+        certifiedConversationMode = null
         // A reset is how every mode change already happens; it always
         // leaves code mode too, so a stale code conversation can never be
         // mistaken for a chat or voice one (scope section 3.5).
@@ -320,6 +368,18 @@ class LiteRtLmEngine(
         return generateWithContents(Contents.of(userPrompt), onToken, userPrompt.length, "text")
     }
 
+    /** Conversation submissions carry the session owner's certified native mode explicitly. */
+    internal suspend fun generate(
+        prompt: String,
+        mode: NativeConversationMode,
+        onToken: (String) -> Unit
+    ): GenerationResult {
+        val userPrompt = prompt
+        onPromptSubmitted(userPrompt, 0)
+        return generateWithContents(Contents.of(userPrompt), onToken, userPrompt.length,
+            "text:${mode.name.lowercase()}")
+    }
+
     suspend fun generate(
         prompt: String,
         imageBytes: ByteArray,
@@ -332,36 +392,52 @@ class LiteRtLmEngine(
             userPrompt.length, "image_text", imageBytes = imageBytes.size)
     }
 
+    internal suspend fun generate(
+        prompt: String,
+        imageBytes: ByteArray,
+        mode: NativeConversationMode,
+        onToken: (String) -> Unit
+    ): GenerationResult {
+        require(visionEnabled && modelSpec.supportsVision) { "$modelId does not support image input. Select a vision model." }
+        onPromptSubmitted(prompt, 0)
+        return generateWithContents(Contents.of(Content.ImageBytes(imageBytes), Content.Text(prompt)), onToken,
+            prompt.length, "image_text:${mode.name.lowercase()}", imageBytes = imageBytes.size)
+    }
+
     /**
      * Sends audio directly to the multimodal Gemma conversation.
      * The byte array should contain a supported audio file, preferably a
      * 16 kHz mono WAV for predictable on-device preprocessing.
      */
-    suspend fun generateAudio(
+    /** Mode is certified by ConversationModelSession before this submission is assembled. */
+    internal suspend fun generateAudio(
         prompt: String,
         audioBytes: ByteArray,
+        mode: NativeConversationMode,
         onToken: (String) -> Unit
     ): GenerationResult {
         require(audioEnabled && modelSpec.supportsAudio) { "$modelId requires Whisper for speech recognition." }
-        val userPrompt = audioPrompt(prompt)
+        val userPrompt = audioPrompt(prompt, mode)
         onPromptSubmitted(userPrompt, audioBytes.size)
         return generateWithContents(audioMessageContents(userPrompt, audioBytes), onToken,
-            userPrompt.length, "audio_text", audioBytes = audioBytes.size)
+            userPrompt.length, "audio_text:${mode.name.lowercase()}", audioBytes = audioBytes.size)
     }
 
-    /** Consume only a completed, fenced capture; SDK validation also forbids automatic tools. */
-    suspend fun generateSealedAudio(
+    /** Sealed audio follows the same explicit mode certificate as byte audio. */
+    internal suspend fun generateSealedAudio(
         prompt: String,
         artifact: Content.SealedAudioEmbeddings,
         onToken: (String) -> Unit,
+        mode: NativeConversationMode,
         maxPendingCallbacks: Int = Channel.UNLIMITED
     ): GenerationResult {
         require(audioEnabled && modelSpec.supportsAudio) { "$modelId does not support native audio input." }
         val pcmBytes = artifact.pcmSampleCount * 2
-        val userPrompt = audioPrompt(prompt)
+        val userPrompt = audioPrompt(prompt, mode)
         onPromptSubmitted(userPrompt, pcmBytes)
         return generateWithContents(Contents.of(Content.Text(userPrompt), artifact), onToken,
-            userPrompt.length, "sealed_audio_text", audioBytes = pcmBytes, maxPendingCallbacks = maxPendingCallbacks)
+            userPrompt.length, "sealed_audio_text:${mode.name.lowercase()}", audioBytes = pcmBytes,
+            maxPendingCallbacks = maxPendingCallbacks)
     }
 
     private suspend fun generateWithContents(
@@ -434,6 +510,7 @@ class LiteRtLmEngine(
         val ownerJob = currentCoroutineContext()[Job]
         nativeSubmissions++
         var completed = false
+        var emptyCompletion = false
         try {
             try {
             currentCoroutineContext().ensureActive()
@@ -481,6 +558,7 @@ class LiteRtLmEngine(
             }
             benchmark.measurement.consumerDrained()
             completed = true
+            emptyCompletion = output.isBlank() && toolCalls.isEmpty()
         } catch (error: Throwable) {
             benchmarkError = error
             benchmarkOutcome = if (error is CancellationException) PipelineBenchmarkOutcome.CANCELLED else PipelineBenchmarkOutcome.ERROR
@@ -491,10 +569,10 @@ class LiteRtLmEngine(
                 // replace it with a callback latch, coroutine timeout, or unchecked destructor.
                 val accepted = withContext(NonCancellable) {
                     lifecycle.finishTurn(nativeTurn,
-                        successful = { completed && ownerJob?.isActive != false },
+                        successful = { completed && !emptyCompletion && ownerJob?.isActive != false },
                         onDrained = { nativeTokens = readNativeTelemetry(it) })
                 }
-                if (accepted) benchmarkOutcome = PipelineBenchmarkOutcome.COMPLETE
+                if (accepted || emptyCompletion) benchmarkOutcome = PipelineBenchmarkOutcome.COMPLETE
                 else if (benchmarkError == null) {
                     throw CancellationException("Native turn cancelled while draining")
                 }

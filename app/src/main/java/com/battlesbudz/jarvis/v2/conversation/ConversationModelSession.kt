@@ -3,6 +3,7 @@ package com.battlesbudz.jarvis.v2.conversation
 import com.battlesbudz.jarvis.v2.ChatEntry
 import com.battlesbudz.jarvis.v2.ai.LiteRtLmEngine
 import com.battlesbudz.jarvis.v2.ai.LocalModelSpec
+import com.battlesbudz.jarvis.v2.ai.NativeConversationMode
 import com.battlesbudz.jarvis.v2.ai.createResidentEngine
 import com.battlesbudz.jarvis.v2.chat.ShortTermConversationContext
 
@@ -35,6 +36,9 @@ internal class ConversationModelSession(
 ) {
     /** Turn-local guard, installed only under Conversation's existing exclusive admission. */
     var beforeNativeMutation: suspend () -> Unit = {}
+    var lastResetReason: String? = null
+    /** Installed by the process composition owner; reset causes remain auditable. */
+    var recordResetDiagnostic: (String) -> Unit = {}
     var hasContext: Boolean
         get() = state.hasContext
         set(value) { state.hasContext = value }
@@ -48,7 +52,32 @@ internal class ConversationModelSession(
     fun addCharacters(count: Int) { state.characters += count }
     fun clearSummary() { shortTermContext.clear() }
     suspend fun close() { beforeNativeMutation(); state.engine?.close(); state.engine = null; clearContextAccounting() }
-    suspend fun reset() { beforeNativeMutation(); state.engine?.resetConversation(); clearContextAccounting() }
+    suspend fun reset() = resetForConfirmedHistory("conversation_session_reset")
+
+    suspend fun resetForConfirmedHistory(reason: String) {
+        beforeNativeMutation()
+        state.engine?.resetConversation()
+        clearContextAccounting()
+        lastResetReason = reason
+        recordResetDiagnostic("Native conversation reset reason=$reason")
+    }
+
+    suspend fun ensureMode(engine: ConversationBackend, mode: NativeConversationMode): Boolean {
+        beforeNativeMutation()
+        val liveTag = engine.liveConversationModeTag
+        val liveMismatch = liveTag != null && liveTag != mode
+        val changed = if (liveMismatch) engine.resetForConfirmedHistoryAndEnsureMode(mode,
+            "owner_live_mode_mismatch") else engine.ensureMode(mode)
+        if (changed || liveMismatch) {
+            clearContextAccounting()
+            lastResetReason = if (liveMismatch)
+                "owner_live_mode_mismatch:${liveTag?.name?.lowercase() ?: "uncreated"}_to_${mode.name.lowercase()}"
+            else "mode_transition:${mode.name.lowercase()}"
+            recordResetDiagnostic("Native conversation mode reset reason=$lastResetReason " +
+                "certified=${mode.name.lowercase()} live=${liveTag?.name?.lowercase() ?: "uncreated"}")
+        }
+        return changed
+    }
 
     suspend fun prepare(imageAttached: Boolean, audioAttached: Boolean, voiceAttached: Boolean,
                         reply: ConversationReply): ConversationBackend {
