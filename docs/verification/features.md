@@ -1,5 +1,28 @@
 # Feature and acceptance map
 
+## Native speculation rejected-draft retry — 3 December 2026
+
+A blank rejected voice draft carrying a native-speculation candidate retains
+the tools-off retry after speculation drains and the authoritative pass runs.
+Strict decoding and the routed `toolsOffered` verdict gate only ordinary
+recognized-ASR drafts. The blank-answer requirement, no-ASR suppression,
+handback behavior and speaker-ineligible call discard remain in force.
+
+Acceptance checks:
+
+- JVM logic: `ConversationGenerationTest.blockedDriverDrainsBeforeAnyToolsPolicyTransition`
+  and `directAudioWithToolsEnabledDoesNotPromoteSpeculation` cover speculation
+  drain, the authoritative tools-enabled pass and the tools-off retry. Ordinary
+  recognized-ASR coverage includes
+  `ConversationGenerationTest.speakerDowngradeConjoinsFrontDoorOfferForDirectAudioAndFailOpen`,
+  `ToolIntentHardBlockTest.idahoCapitalQuestionRejectsMediaPlayBeforeExecution`,
+  `ToolIntentHardBlockTest.directAudioVerdictCannotRouteMismatchedApprovalCallThroughFrontDoorPlan`,
+  and `ConversationGenerationTest.eligibleDirectAudioWithoutTranscriptFormsNoPlanAndKeepsAnswer`.
+- Failure case: speculative drafts cannot skip the authoritative pass or lose
+  the blank rejected-draft retry because their calls or verdict miss the
+  ordinary gates. Ordinary drafts still require both gates.
+- Verification status: these checks were not run for this revision.
+
 ## Speaker gate action downgrade, enrollment phrase display and thresholds — 2 December 2026
 
 A speaker decision below the action threshold can still admit chat, but the

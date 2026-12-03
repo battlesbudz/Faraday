@@ -761,21 +761,29 @@ internal class ConversationGeneration(
                                               fullPrompt: String) {
         draft.answer.turnOwnership?.checkCurrent()
         val invocation = draft.answer.invocation
-        val rejectedRecognizedVoiceCall = invocation.voiceAudio != null &&
+        val recognizedVoiceCall = invocation.voiceAudio != null &&
             invocation.asrTranscript?.isNotBlank() == true &&
-            draft.actionName == null && draft.generated.toolCalls.isNotEmpty() &&
+            draft.actionName == null && draft.generated.toolCalls.isNotEmpty()
+        val rejectedRecognizedVoiceCall = recognizedVoiceCall &&
             draft.generated.toolCalls.all { NativeActionDecoder.decodeStrict(it) != null } &&
             draft.answer.routed.frontDoor?.toolsOffered == true
-        val rejectedVoiceCallWithoutAnswer = rejectedRecognizedVoiceCall &&
-            invocation.nativeSpeculation != null &&
-            AssistantText.forDisplay(draft.generated.text).isBlank()
+        // Native speculation cannot stand in for the tools-enabled
+        // authoritative pass. Preserve its pre-gate retry behavior even when
+        // the speculative draft's rejected calls or verdict do not satisfy
+        // the ordinary recognized-ASR retry gates.
+        val rejectedSpeculativeVoiceCall = recognizedVoiceCall &&
+            invocation.nativeSpeculation != null
+        val recognizedVoiceRetryEligible = rejectedRecognizedVoiceCall || rejectedSpeculativeVoiceCall
+        val rejectedVoiceCallWithoutAnswer =
+            recognizedVoiceRetryEligible &&
+                AssistantText.forDisplay(draft.generated.text).isBlank()
         val rejectedUnrecognizedVoiceCall = invocation.voiceAudio != null &&
             invocation.asrTranscript.isNullOrBlank() && draft.actionName == null &&
             draft.generated.toolCalls.isNotEmpty()
         if (draft.generated.toolCalls.isEmpty() ||
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
             (invocation.voiceAudio != null && invocation.asrTranscript?.isNotBlank() == true &&
-                !rejectedRecognizedVoiceCall) ||
+                !recognizedVoiceRetryEligible) ||
             rejectedUnrecognizedVoiceCall ||
             AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
         val answer = draft.answer
