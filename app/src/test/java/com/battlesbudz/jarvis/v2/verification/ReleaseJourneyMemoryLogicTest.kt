@@ -310,8 +310,8 @@ class ReleaseJourneyMemoryLogicTest {
             .take(10)
             .flatMap { ancestor ->
                 sequenceOf(
-                    File(ancestor, "src/test/resources/reference-fixture.pdf"),
-                    File(ancestor, "app/src/test/resources/reference-fixture.pdf")
+                    File(ancestor, "src/androidTest/assets/reference-fixture.pdf"),
+                    File(ancestor, "app/src/androidTest/assets/reference-fixture.pdf")
                 )
             }
         val userDir = File(System.getProperty("user.dir"))

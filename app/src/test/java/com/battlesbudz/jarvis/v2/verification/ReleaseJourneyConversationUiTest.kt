@@ -183,7 +183,7 @@ class ReleaseJourneyConversationUiTest {
             tag("jarvis_wisp").assertExists(); VoiceSessionUi.armed.value = true
             tag("voice_call_overlay").assertExists(); tag("voice_call_status").assertExists()
             if (compose.onAllNodesWithText("Dismiss", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) text("Dismiss").performClick()
-            click("memory_open"); tag("jarvis_wisp").assertExists(); text("Memory").assertExists(); click("memory_nav_chat")
+            click("memory_open"); tag("jarvis_wisp").assertExists(); compose.onAllNodesWithText("Memory", useUnmergedTree = true).onFirst().assertExists(); click("memory_nav_chat")
             tag("chat_composer").assertExists(); assertEquals("The parent Memory-to-Chat route must preserve an active call", callsBeforeRoute, ends.get())
             tag("inline_approval_${combinedChoice.task.id}").assertExists(); text("Set media volume to 25%").assertExists(); text("Waiting for your approval").assertExists()
             click("task_deny_${combinedChoice.task.id}"); assertEquals(ToolTaskState.CANCELLED, combinedLedger.get(combinedChoice.task.id)?.state)
@@ -192,7 +192,7 @@ class ReleaseJourneyConversationUiTest {
             assertEquals("Memory-to-Voice must preserve the same call", callsBeforeRoute, ends.get()); VoiceSessionUi.armed.value = false; fixtureRoot.deleteRecursively()
 
             show { androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) { androidx.compose.material3.Text("Underlying call surface"); MemoryScreen(memoryOs = MemoryOs(memoryFile), onBack = { memoryBacks.incrementAndGet() }, callActive = true, callStatus = "A deliberately long controlled call status that must keep the End call action visible on a narrow screen.", onEndCall = { done -> ends.incrementAndGet(); done("Voice Call ended.") }) } }
-            text("Memory").assertExists(); tag("memory_back").performClick()
+            compose.onAllNodesWithText("Memory", useUnmergedTree = true).onFirst().assertExists(); tag("memory_back").performClick()
             val memoryEnd = tag("voice_call_end").getUnclippedBoundsInRoot()
             val memoryRootBounds = compose.onRoot().getUnclippedBoundsInRoot()
             assertTrue("Memory must keep End call visible beside a long status", memoryEnd.right > memoryEnd.left && memoryEnd.right <= memoryRootBounds.right)
