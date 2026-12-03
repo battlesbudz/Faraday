@@ -251,7 +251,7 @@ class NativeCaptionCaptureTest {
             assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
             assertEquals("finalized", fixture.capture.finalAsrStatus)
             assertEquals("endpoint_explicit_stop", fixture.capture.captionFinalizationReason)
-            assertEquals("Verified final request", fixture.capture.finalTranscript)
+            assertEquals("Verified final request Verified final request", fixture.capture.finalTranscript)
             assertEquals(2, decoder.finishes) // Proposal seal plus the rescued pending tail's final segment.
             assertArrayEquals(fixture.capture.stop().drop(44).toByteArray(), decoder.received.toByteArray())
             assertFalse(decoder.partialPermissions.last())

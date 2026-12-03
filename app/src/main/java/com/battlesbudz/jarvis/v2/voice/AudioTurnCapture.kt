@@ -471,14 +471,11 @@ class AudioTurnCapture(
                         else SmartTurnEndpointPolicy.deadlineDecision(smartDecision, smartEligibility,
                             audioBytes, lastSpeechSample, deadlineVetoHold)
                     val smartComplete = endpoint.cue == "smart_turn_complete"
-                    // A Smart-Turn-decided endpoint is final: the queue-drain fire
-                    // condition and the final-transcript guard do not re-open it below.
-                    // The finalization drain may only hold the seal until queued or
-                    // unclassified audio is resolved; it never re-judges the endpoint
-                    // or the transcript. LEGACY keeps that finality on the Whisper
-                    // route only; DEADLINE binds on every route.
-                    val smartVerdictBinding = smartComplete &&
-                        (turnStopPolicy == TurnStopPolicy.DEADLINE || !captionOnly)
+                    // A sane Smart-Turn COMPLETE is endpoint authority on both audio
+                    // and caption routes. Caption text supplies the final transcript,
+                    // but cannot reopen the endpoint. The finalization drain may still
+                    // hold the seal until queued or unclassified audio is resolved.
+                    val smartVerdictBinding = smartComplete
                     if (nativeEligibility.allowed) nativeEligibleFrames++
                     if (nativeEligibility.allowed && !exactCollectorCoverage) nativeUncoveredEndpointFrames++
                     val nativeReason = if (nativeEligibility.allowed && !exactCollectorCoverage)
