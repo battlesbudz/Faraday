@@ -1,14 +1,8 @@
 package com.battlesbudz.jarvis.v2.verification
 
 import android.content.Context
-import android.content.ContentProvider
 import android.content.ContentValues
-import android.content.pm.ProviderInfo
-import android.database.Cursor
-import android.database.MatrixCursor
-import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.provider.OpenableColumns
+import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import com.battlesbudz.jarvis.v2.ai.LocalModelSpec
 import com.battlesbudz.jarvis.v2.ai.ModelStore
@@ -19,7 +13,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowContentResolver
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -39,13 +32,14 @@ class ReleaseJourneyMediaStoreShadowTest {
         val file = store.fileFor(spec)
         val preferences = context.getSharedPreferences("model_setup", android.content.Context.MODE_PRIVATE)
         val key = "sha256_${spec.id}"
-        // ModelStore imports through ContentResolver, so expose the fixture as
-        // a provider-backed content URI as OpenDocument does on device.
-        val source = File(context.cacheDir, spec.fileName).apply { writeBytes(bytes) }
-        val provider = ModelImportFixtureProvider(source)
-        provider.attachInfo(context, ProviderInfo().apply { authority = "release-model-import"; packageName = context.packageName })
-        ShadowContentResolver.registerProviderInternal("release-model-import", provider)
-        val uri = Uri.parse("content://release-model-import/${spec.fileName}")
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, spec.fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+        }
+        val resolver = context.contentResolver
+        val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
         try {
             assertTrue(store.importModel(uri, spec).isSuccess)
             assertTrue(store.hasModel(spec))
@@ -82,34 +76,11 @@ class ReleaseJourneyMediaStoreShadowTest {
             assertTrue(com.battlesbudz.jarvis.v2.ai.ModelStore(context).isUsable(spec))
             assertArrayEquals(bytes, file.readBytes())
         } finally {
-            source.delete()
+            resolver.delete(uri, null, null)
             file.delete()
             File(file.parentFile, "${spec.fileName}.part").delete()
             val edit = preferences.edit()
             preferences.all.keys.filter { it.contains(spec.id) }.forEach { edit.remove(it) }
             edit.commit()
         }
-    }}
-
-private class ModelImportFixtureProvider(private val source: File) : ContentProvider() {
-    override fun onCreate() = true
-    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
-        val columns = if (projection == null) arrayOf(OpenableColumns.DISPLAY_NAME)
-            else Array(projection.size) { projection[it] }
-        return MatrixCursor(columns).apply {
-            addRow(Array<Any?>(columns.size) { index ->
-                when (columns[index]) {
-                    OpenableColumns.DISPLAY_NAME -> source.name
-                    OpenableColumns.SIZE -> source.length()
-                    else -> null
-                }
-            })
-        }
-    }
-    override fun getType(uri: Uri): String? = "application/octet-stream"
-    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
-    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
-}
+}}

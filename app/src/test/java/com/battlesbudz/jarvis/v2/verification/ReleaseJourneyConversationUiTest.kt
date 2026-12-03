@@ -24,6 +24,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -116,7 +117,7 @@ class ReleaseJourneyConversationUiTest {
             tag("voice_tab").assertDoesNotExist(); tag("chat_tab").assertDoesNotExist()
             click("voice_call_open"); tag("voice_call_overlay").assertExists(); back()
             assertEquals("Back leaves the call bubble open without ending the call", 0, ends.get()); tag("voice_call_overlay").assertExists()
-            click("memory_open"); text("Memory").assertExists(); click("memory_nav_chat")
+            click("memory_open"); compose.onAllNodesWithText("Memory", useUnmergedTree = true).onFirst().assertExists(); click("memory_nav_chat")
             compose.waitUntil(15_000) { forceChatAck.count == 0L }
             assertTrue("Memory return must be consumed before checking the shared call surface", forceChatAck.count == 0L)
             tag("chat_composer").assertExists(); tag("voice_call_overlay").assertExists()
@@ -256,7 +257,7 @@ class ReleaseJourneyConversationUiTest {
         text("No speech detected. Try recording again.").assertExists(); tag("chat_composer").assertTextContains("Existing draft dictated words"); assertEquals(0, sends.get())
         tag("chat_composer").performTextClearance(); type("chat_composer", "Reviewed and edited"); click("chat_send"); assertEquals(1, sends.get()); assertNull(audioSent.get())
         renderModel(textOnlyModel.copy(supportsAudio = true)); click("chat_voice_input"); tag("dictation_send").assertExists()
-        val beforeAudioSend = transcribes.get(); click("dictation_send"); assertEquals(2, sends.get()); assertEquals("Send must include a transcript", beforeAudioSend + 1, transcribes.get())
+        val beforeAudioSend = transcribes.get(); click("dictation_send"); compose.waitUntil(15_000) { sends.get() == 2 }; assertEquals(2, sends.get()); assertEquals("Send must include a transcript", beforeAudioSend + 1, transcribes.get())
         val saved = history.current.value.messages.last(); assertEquals("dictated words", saved.text); assertTrue(saved.spoken); assertNotNull(saved.attachment)
         val reloaded = ConversationHistory(prefs).current.value.messages.last(); assertEquals(saved.text, reloaded.text); assertEquals(saved.attachment, reloaded.attachment)
         tag("chat_voice_input").assertExists(); text("Play voice message").assertExists()

@@ -11,7 +11,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.test.assertTextContains
@@ -25,6 +27,9 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import com.battlesbudz.jarvis.v2.chat.ConversationHistory
 import com.battlesbudz.jarvis.v2.diagnostics.*
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome
@@ -94,6 +99,25 @@ class ReleaseJourneyMemoryUiTest {
         val cobaltNotes = "Cobalt reference notes for verification."
         val indigo = "I prefer indigo notebooks for verification"
         val persistent = "I prefer persistent amber tea for verification"
+        val memoryLifecycleOwner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this).apply { currentState = Lifecycle.State.CREATED }
+        }
+        fun mountMemoryScreen(loadedMarker: String? = null) {
+            mount {
+                CompositionLocalProvider(LocalLifecycleOwner provides memoryLifecycleOwner) {
+                    MemoryScreen(memoryOs = memoryOs, onBack = {})
+                }
+            }
+            compose.waitUntil(15_000) {
+                if (loadedMarker == null) {
+                    compose.onAllNodesWithText("Loading saved memories…", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isEmpty()
+                } else {
+                    compose.onAllNodesWithText(loadedMarker, substring = true, useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+        }
         fun addManual(content: String, category: String, topic: String) {
             // The harness composes this dialog trigger in the viewport; its
             // parent is not a scroll container in this route.
@@ -105,7 +129,7 @@ class ReleaseJourneyMemoryUiTest {
             tag("memory_new_content").assertDoesNotExist()
         }
         try {
-            mount { MemoryScreen(memoryOs = memoryOs, onBack = {}) }
+            mountMemoryScreen()
             compose.onAllNodesWithText("Memory", useUnmergedTree = true).onFirst().assertExists()
             clickTag("memory_new"); txt("Add a memory").assertExists()
             input("memory_new_content", "Bank account number 1234 5678 9012 3456")
@@ -153,7 +177,7 @@ class ReleaseJourneyMemoryUiTest {
             val reloaded = SQLiteMemoryStore(file).use { checkNotNull(it.read().snapshot) }
             assertTrue("A separately opened store must retain the approved record after recreation", reloaded.memories.any { it.content == persistent && it.reviewStatus == MemoryReviewStatus.APPROVED })
             assertTrue("Manual category/topic organization must also survive a separate store reopen", reloaded.memories.any { it.content == atlas && it.wikiAssignment == MemoryWikiAssignment(WikiCategory.KNOWLEDGE, "Verified links") })
-            mount { MemoryScreen(memoryOs = memoryOs, onBack = {}) }
+            mountMemoryScreen(persistent)
             clickTag("memory_wiki_tab"); searchMemory("persistent amber tea", persistent); clearSearch()
             clickTag("memory_erase_all"); txt("Erase all memories?").assertExists(); clickText("Cancel"); txt("Erase all memories?").assertDoesNotExist()
             searchMemory("persistent amber tea", persistent); clearSearch(); clickTag("memory_erase_all")
@@ -163,7 +187,7 @@ class ReleaseJourneyMemoryUiTest {
             val pendingOnly = checkNotNull(memoryOs.propose(MemoryProposal("Pending ledger-only note", MemorySource("release-pending-only", "manual", System.currentTimeMillis()))).memory)
             val rejectedOnly = checkNotNull(memoryOs.propose(MemoryProposal("Rejected ledger-only note", MemorySource("release-rejected-only", "manual", System.currentTimeMillis() + 1))).memory)
             assertEquals(MemoryOutcome.REJECTED, memoryOs.reject(rejectedOnly.id, rejectedOnly.revision).outcome)
-            mount { MemoryScreen(memoryOs = memoryOs, onBack = {}) }; clickTag("memory_history_tab")
+            mountMemoryScreen(pendingOnly.content); clickTag("memory_history_tab")
             txt(pendingOnly.content).performScrollTo().assertExists(); txt(rejectedOnly.content).performScrollTo().assertExists()
             clickTag("memory_erase_all"); txt("Erase all memories?").assertExists(); clickTag("memory_delete_all_confirm")
             txt("No memory history yet.").assertExists()
