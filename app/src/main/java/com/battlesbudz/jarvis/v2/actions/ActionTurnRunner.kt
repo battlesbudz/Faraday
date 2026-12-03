@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.actions
 
 import com.battlesbudz.jarvis.v2.ai.ToolCall
 import java.util.concurrent.CancellationException
+import org.json.JSONObject
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.yield
@@ -33,7 +34,9 @@ class ActionTurnRunner(
     fun validateBatch(plan: ActionTurnPlan.Ready, completed: List<Receipt>, calls: List<ToolCall>): Batch {
         if (plan.batteryCondition != null) return Batch.Rejected("A battery condition needs a fresh Android reading before dispatch.")
         val remaining = plan.steps.drop(completed.size)
-        val decoded = calls.map { NativeActionDecoder.decodeStrict(it) }
+        val decoded = calls.map { call ->
+            NativeActionDecoder.decodeStrict(call) ?: sanitizedOpenAppDecode(call, remaining)
+        }
         if (decoded.any { it == null }) return Batch.Rejected()
         val requests = decoded.filterNotNull()
         // Screen mutations (D23), browse_submit (D11) and run_in_sandbox
@@ -98,14 +101,8 @@ class ActionTurnRunner(
         for (request in requests) {
             val expectedStep = remaining.getOrNull(next)
             val expected = expectedStep?.request
-            val audioAppPackageMetadata = audioOpenAppPackageMetadataMatch(request, expected)
-            if (expected != null && (same(request, expected) || audioAppPackageMetadata)) {
-                // The direct-audio open_app plan may deliberately remove a
-                // model-invented package after the spoken app name matched.
-                // Dispatch the sanitized plan request, never the raw call's
-                // package metadata, while retaining the call for reporting.
-                accepted += if (audioAppPackageMetadata) expected else request
-                reported += request; next++ // explicit repeated user steps take precedence
+            if (expected != null && same(request, expected)) {
+                accepted += request; reported += request; next++ // explicit repeated user steps take precedence
             } else if ((completed.map { it.request } + accepted).any { same(request, it) }) {
                 // Replay is acknowledged with its existing receipt but never dispatched again.
                 reported += request
@@ -141,10 +138,27 @@ class ActionTurnRunner(
         else -> false
     }
 
-    private fun audioOpenAppPackageMetadataMatch(left: ActionRequest, right: ActionRequest?): Boolean =
-        right != null && left.name == "open_app" && right.name == "open_app" &&
-            left.arguments.keys == setOf("app", "package") && right.arguments.keys == setOf("app") &&
-            left.arguments["app"]?.trim()?.equals(right.arguments["app"]?.trim(), ignoreCase = true) == true
+    /**
+     * The direct-audio plan may sanitize a model open_app call by dropping
+     * an invented package argument (the spoken app name is the authority).
+     * The strict decoder rejects that call outright for its undeclared
+     * argument, so re-decode it without the package — but only when a
+     * remaining plan step is exactly the sanitized request. validateRest
+     * still enforces the batch sequence afterwards, and no other tool or
+     * argument gets this tolerance.
+     */
+    private fun sanitizedOpenAppDecode(call: ToolCall, remaining: List<ActionTurnPlan.Step>): ActionRequest? {
+        if (call.name != "open_app") return null
+        val json = runCatching { JSONObject(call.arguments) }.getOrNull() ?: return null
+        val args = when {
+            json.has("args") && json.opt("args") is JSONObject && json.length() == 1 -> json.getJSONObject("args")
+            else -> json
+        }
+        if (!args.has("package")) return null
+        val stripped = JSONObject(args.toString()).apply { remove("package") }
+        val decoded = NativeActionDecoder.decodeStrict(ToolCall(call.name, stripped.toString())) ?: return null
+        return decoded.takeIf { candidate -> remaining.any { step -> same(candidate, step.request) } }
+    }
 }
 
 /** Complete explicit phone plans already have exact authority; no model acknowledgements are needed. */
