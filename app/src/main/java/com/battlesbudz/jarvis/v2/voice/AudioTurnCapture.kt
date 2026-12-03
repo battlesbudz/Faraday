@@ -471,11 +471,10 @@ class AudioTurnCapture(
                         else SmartTurnEndpointPolicy.deadlineDecision(smartDecision, smartEligibility,
                             audioBytes, lastSpeechSample, deadlineVetoHold)
                     val smartComplete = endpoint.cue == "smart_turn_complete"
-                    // A sane Smart-Turn COMPLETE is endpoint authority on both audio
-                    // and caption routes. Caption text supplies the final transcript,
-                    // but cannot reopen the endpoint. The finalization drain may still
-                    // hold the seal until queued or unclassified audio is resolved.
-                    val smartVerdictBinding = smartComplete
+                    // Smart-Turn COMPLETE binds on the native route or under DEADLINE;
+                    // caption-only legacy routes retain their acoustic-clock gate.
+                    val smartVerdictBinding = smartComplete &&
+                        (turnStopPolicy == TurnStopPolicy.DEADLINE || !captionOnly)
                     if (nativeEligibility.allowed) nativeEligibleFrames++
                     if (nativeEligibility.allowed && !exactCollectorCoverage) nativeUncoveredEndpointFrames++
                     val nativeReason = if (nativeEligibility.allowed && !exactCollectorCoverage)
@@ -616,11 +615,15 @@ class AudioTurnCapture(
                             finalDecodeMs += nowMs() - finishAt
                             currentCoroutineContext().ensureActive()
                             if (turnCompleted.isCompleted) return@collect
+                            // This guard arbitrates acoustic-clock endpoints only. A
+                            // Smart-Turn COMPLETE is final on both routes, as it already
+                            // was wherever the verdict bound.
                             // DEADLINE never lets the final transcript defer or
                             // re-lengthen an endpoint: it is an ingredient of the
                             // seal (produced by finish() above), never a re-judgment.
                             if (reason == "trailing_silence" && turnStopPolicy != TurnStopPolicy.DEADLINE &&
-                                !smartVerdictBinding && endpoint.silenceMs < legacyEndpoint.silenceMs &&
+                                !smartVerdictBinding && !smartComplete &&
+                                endpoint.silenceMs < legacyEndpoint.silenceMs &&
                                 rawFinal.isNotBlank() && !TranscriptContent.isSoundOnly(rawFinal)) {
                                 val finalCue = AdaptiveTurnEnd().also { it.update(TranscriptContent.speech(rawFinal), nowMs()) }.decision(nowMs())
                                 if (finalCue.cue in setOf("unfinished", "uncertain", "explicit_hesitation") &&
