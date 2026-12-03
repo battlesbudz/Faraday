@@ -2142,6 +2142,13 @@ class ReleaseJourneyTest {
                         })
                 } }
             } }
+            // The composer is fixed chrome below the transcript: resolve it with a
+            // plain find() (waits up to 15 s, never swipes) before enterText, so
+            // enabled() -> scrollTo() finds it on the first lookup. A scrollTo()
+            // swipe fired on a first-composition miss drags the transcript list
+            // away from its tail and unlatches tail-follow, leaving the
+            // live-transcript item uncomposed (pass-17 test30, 36-phone).
+            find(By.res("chat_composer"))
             enterText(By.res("chat_composer"), "Keep my draft")
             hideKeyboardWithoutNavigating() // Keep the activity alive when no IME was opened.
             device.waitForIdle()
