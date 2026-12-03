@@ -25,7 +25,7 @@ class OrdinaryVoiceReplyAdmissionTest {
 
     @Test fun acceptedAdmissionAndAlreadyCompletedTurnAreNotReclassifiedAsFailures() {
         val failures = mutableListOf<String>()
-        assertFalse(completeRejectedConversationAdmission(CompletableDeferred(), CompletableDeferred(),
+        assertFalse(completeRejectedConversationAdmission(CompletableDeferred<Unit>(), CompletableDeferred(),
             onFailure = { failures += "failure" }, onToken = {}, publishSpeech = {}))
         val done = CompletableDeferred<String>().apply { complete("finished") }
         assertFalse(completeRejectedConversationAdmission(null, done,
