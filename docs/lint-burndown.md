@@ -14,7 +14,7 @@ documented below. No error-severity finding is baselined.
 | NewApi | 5 | Fixed: API 31 communication routing is guarded; API 30 uses legacy routing. |
 | StateFlowValueCalledInComposition | 4 | Fixed: flow mutation/read callbacks are hoisted outside the composition lambda. Four more sites of the same check surfaced later in the round-2 test sources (three in ReleaseJourneyConversationUiTest, one in the restored test27) and were fixed the same way (collectAsState at the composition root); the final gate's lint report is the authority. |
 | SuspiciousIndentation | 1 | Fixed: indentation corrected; the existing rejection recovery nesting was right. |
-| ProduceStateDoesNotAssignValue | 1 | Fixed: producer assigns the decoded thumbnail, including `null` for non-image attachments. |
+| ProduceStateDoesNotAssignValue | 1 | Fixed: the thumbnail decode now runs in a `remember` + `LaunchedEffect(attachment.uri)` pair with the same initial value, restart-on-uri-change and cancellation semantics. (The lint checker kept flagging the producer through three assignment forms — conditional statement, if-expression, and block statement — although the producer did assign `value`; the restructured form is the standard idiom and removes the flagged call.) |
 | PermissionImpliesUnsupportedChromeOsHardware | 1 | Fixed: optional camera feature declaration added. |
 | Recycle | 7 | Baseline: justified exception — false positive; every site already closes its stream/cursor with `use {}` (verified by reading each site); evidence below. |
 | StaticFieldLeak | 3 | Baseline: justified exceptions; evidence below. |
