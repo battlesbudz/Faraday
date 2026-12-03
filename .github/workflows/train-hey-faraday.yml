@@ -67,7 +67,7 @@ jobs:
           pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install 'git+https://github.com/whatsnowplaying/audio-metadata@d4ebb238e6a401bb1a5aaaac60c9e2b3cb30929f'
           pip install 'git+https://github.com/ohf-voice/micro-wake-word@4665173cd35f1cff9a61e06fc427f124766c488e'
-          pip install piper-phonemize-cross==1.2.1 piper-tts faster-whisper 'av==12.3.0' 'datasets<4' soundfile scipy pyyaml
+          pip install piper-phonemize-cross==1.2.1 piper-tts faster-whisper 'av==12.3.0' 'datasets<4' soundfile scipy pyyaml tensorboard
 
       - name: Fetch piper-sample-generator and LibriTTS-R voice
         run: |
