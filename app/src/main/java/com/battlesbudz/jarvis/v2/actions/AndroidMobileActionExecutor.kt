@@ -115,7 +115,8 @@ class AndroidMobileActionExecutor(
                 // refusal, platform verdict and foreground observation are
                 // reported distinctly — never an inferred "Android blocked"
                 // diagnosis.
-                launchViaRoute(launchIntent, resolution.app.label, resolution.app.packageName)
+                launchViaRoute(launchIntent, resolution.app.label, resolution.app.packageName,
+                    verifyAssistantHandoff = true)
             }
         }
         is MobileAction.MediaControl -> {
@@ -264,7 +265,12 @@ class AndroidMobileActionExecutor(
      * observation, screenshot capture, and vision analysis — the only
      * verified launch).
      */
-    private fun launchViaRoute(intent: Intent, label: String, observePackage: String?): ExecutionResult {
+    private fun launchViaRoute(
+        intent: Intent,
+        label: String,
+        observePackage: String?,
+        verifyAssistantHandoff: Boolean
+    ): ExecutionResult {
         val visible = canLaunchDirectly()
         val bindingAvailable = assistantBindingAvailable()
         val route = resolveBackgroundLaunchRoute(visible, bindingAvailable, overlayExempt())
@@ -272,7 +278,20 @@ class AndroidMobileActionExecutor(
         return when (route) {
             BackgroundLaunchRoute.SELECTED_ASSISTANT -> {
                 val result = assistantLaunch(intent, label)
-                if (result != null) return result
+                if (result != null) {
+                    if (result.outcome != ExecutionResult.Outcome.UNKNOWN_COMPLETION) return result
+                    if (verifyAssistantHandoff) {
+                        val verification = launchVerifier.verify(observePackage, label)
+                        onDiagnostic("App launch route=selected_assistant label=$label verification=$verification")
+                        return when (verification) {
+                            LaunchVerification.Verified -> verifiedLaunchReceipt(
+                                label, BackgroundLaunchRoute.SELECTED_ASSISTANT,
+                                platformError = null, verification = LaunchVerification.Verified)
+                            is LaunchVerification.Unconfirmed -> result
+                        }
+                    }
+                    return result
+                }
                 // The binding was unavailable after all: fall through to the
                 // remaining routes rather than misreporting a refusal.
                 onDiagnostic("App launch route=assistant_binding_unavailable label=$label")
@@ -366,7 +385,7 @@ class AndroidMobileActionExecutor(
         label: String
     ): ExecutionResult {
         val observePackage = intent.resolveActivity(context.packageManager)?.packageName
-        val result = launchViaRoute(intent, label, observePackage)
+        val result = launchViaRoute(intent, label, observePackage, verifyAssistantHandoff = false)
         return viewIntentReceipt(result, label)
     }
 

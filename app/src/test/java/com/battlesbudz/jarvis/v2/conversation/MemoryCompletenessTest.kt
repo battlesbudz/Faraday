@@ -248,6 +248,7 @@ class MemoryCompletenessTest {
         assertTrue(packet.text.contains("Copy names, numbers, and dates exactly as written."))
         assertTrue(packet.text.contains("State the user's facts in second person, as theirs"))
         assertTrue(packet.text.contains("never in first person as your own"))
+        assertTrue(packet.text.contains("Questions about you aren't answered from them."))
         assertFalse(packet.text.contains("answer whole"))
     }
 
