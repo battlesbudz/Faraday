@@ -24,12 +24,34 @@ class AsyncWhisperSessionTest {
         session.accept(ByteArray(64_000))
         assertEquals("", session.finish())
         val evidence = session.recognitionEvidence
-        assertTrue(evidence.contains("attempted=1"))
-        assertTrue(evidence.contains("decoded=1"))
+        assertTrue(evidence.contains("attempted=2"))
+        assertTrue(evidence.contains("decoded=2"))
         assertTrue(evidence.contains("emptyReason=empty_text"))
         assertTrue(evidence.contains("textChars=0"))
+        assertTrue(evidence.contains("finalReused=false"))
+        assertTrue(evidence.contains("final:textChars=0"))
         assertTrue(evidence.contains("noSpeechMeasure=unavailable"))
         session.close()
+    }
+    @Test fun emptyLastPartialForcesFreshFinalDecodeWhileNonEmptyPartialIsReused() {
+        for ((partialText, expectedFinalReused) in listOf("" to false, "recognized words" to true)) {
+            val calls = AtomicInteger()
+            val partialDone = CountDownLatch(1)
+            val session = AsyncWhisperSession(
+                decode = { calls.incrementAndGet(); partialText },
+                release = {},
+                log = { if (it.startsWith("whisper_partial")) partialDone.countDown() }
+            )
+            try {
+                session.observeSpeech(true)
+                session.accept(ByteArray(48_000))
+                assertTrue(partialDone.await(2, TimeUnit.SECONDS))
+                assertEquals(partialText, session.finish())
+                assertEquals(if (expectedFinalReused) 1 else 2, calls.get())
+                assertTrue(session.recognitionEvidence.contains("finalReused=$expectedFinalReused"))
+                assertEquals(!expectedFinalReused, session.recognitionEvidence.contains("final:"))
+            } finally { session.close() }
+        }
     }
     @Test fun deferredPartialsKeepEveryAudioByteForFinalDecode() {
         val clips = mutableListOf<ByteArray>()

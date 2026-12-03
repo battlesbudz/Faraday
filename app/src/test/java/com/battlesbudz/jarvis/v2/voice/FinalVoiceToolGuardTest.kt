@@ -18,7 +18,28 @@ class FinalVoiceToolGuardTest {
         assertTrue(FinalVoiceToolGuard.allows("set volume to 50 actually 20", "set_volume", mapOf("level" to "20")))
     }
     @Test fun unspokenPackageCannotOverrideNamedApp() {
-        assertFalse(FinalVoiceToolGuard.allows("open youtube", "open_app", mapOf("app" to "YouTube", "package" to "com.instagram.android")))
+        assertEquals(FinalVoiceToolGuard.Decision.Allowed(),
+            FinalVoiceToolGuard.evaluate("Open Faraday", "open_app", mapOf("app" to "Faraday")))
+        val decision = FinalVoiceToolGuard.evaluate("Open Faraday", "open_app",
+            mapOf("app" to "Faraday", "package" to "com.example.faraday"))
+        assertEquals(FinalVoiceToolGuard.Decision.Allowed(dropPackageArgument = true), decision)
+        assertFalse(FinalVoiceToolGuard.allows("open youtube", "open_app",
+            mapOf("app" to "YouTube", "package" to "com.instagram.android")))
+        assertFalse("drop-package decisions remain false under the legacy Boolean API",
+            FinalVoiceToolGuard.allows("Open Faraday", "open_app",
+                mapOf("app" to "Faraday", "package" to "com.example.faraday")))
+        assertTrue(FinalVoiceToolGuard.allows("Open Faraday", "open_app", mapOf("app" to "Faraday")))
+    }
+    @Test fun unspokenPackageDoesNotRescueUnspokenTarget() {
+        val decision = FinalVoiceToolGuard.evaluate("Open Faraday", "open_app",
+            mapOf("app" to "Fareday", "package" to "com.example.faraday"))
+        assertEquals(FinalVoiceToolGuard.Decision.Rejected(
+            "the call named a package that was not in the spoken request"), decision)
+    }
+    @Test fun absentTargetHasSpecificBasisWhenNoPackageWasProposed() {
+        assertEquals(FinalVoiceToolGuard.Decision.Rejected(
+            "the app named in the call, 'Fareday', does not appear in the spoken request"),
+            FinalVoiceToolGuard.evaluate("Open Faraday", "open_app", mapOf("app" to "Fareday")))
     }
     @Test fun spokenReminderAllowsMatchingMessageAndTime() {
         // The voice turn that produced the build-1002 confabulation must pass

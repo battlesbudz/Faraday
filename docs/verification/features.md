@@ -195,17 +195,17 @@ Eligibility is an explicit gate (`ai/RouteBPrimingPolicy`) because a raw
 Session cannot be given what the Conversation route gives the model: the
 parity unit is the app-level decomposition (system slot, user text, tool
 declarations, audio payload), and the gate admits only decompositions that
-are Session-equal. Measured against production, NO current catalog shape
-qualifies: generation enables tools for every direct-audio turn on a
-tool-capable model (and every catalog audio model is tool-capable), and
-the fixed-voice-preface decomposition parks the instructions in the
-native system slot. Those shapes stay on the sealed Conversation route,
-so this change is behavior-preserving on the current catalog: preparation
-records `route_b_priming_armed=false:tools_enabled_for_turn` for ordinary
-direct-audio turns. The machinery arms unchanged the day a tools-disabled,
-preface-free audio configuration exists; `RouteBPromptParityTest` pins the
-boundary against the real prompt builder, preface stripper and tool
-catalog, and its catalog test fails first if the catalog changes.
+are Session-equal. Direct-audio turns with a nonblank final ASR transcript
+offer tools only when the front-door verdict offers them; when no final
+transcript is available, tools stay enabled as before. Even when the verdict
+disables tools, the fixed-voice-preface decomposition parks the instructions
+in the native system slot, so no current catalog shape qualifies for Route B.
+Those shapes stay on the sealed Conversation route, and preparation records
+`route_b_priming_armed=false:tools_enabled_for_turn` whenever tools are
+enabled. The machinery arms unchanged when a tools-disabled, preface-free
+audio configuration exists; `RouteBPromptParityTest` pins the boundary
+against the real prompt builder, preface stripper and tool catalog, and its
+catalog test fails first if the catalog changes.
 
 Acceptance checks:
 - JVM logic: `RouteBPrimingPolicyTest` (every exclusion reason, the one
@@ -7462,6 +7462,46 @@ the build, open a conversation and load the model with a chat,
 then go to the model browser and switch E2B to E4B — the exact
 case that failed on build 1823 — and confirm it switches; then
 run a short voice call and one code-mode round on the new model.
+
+## Launch outcomes and spoken-tool rejection records
+
+Assistant-routed app launches now use the existing launch verifier after an
+unknown handoff result; verified openings become SUCCEEDED, unconfirmed
+openings retain the assistant receipt, and failed handoffs skip verification.
+Direct-audio tool drops retain a factual rejection record for retries, claim
+correction and voice action history. A spoken app name can discard model-only
+package metadata before execution. Memory packets state that records describe
+the user only and do not answer questions about Jarvis. Unit coverage lives in
+`AssistantLaunchVerificationTest`, `ToolIntentHardBlockTest`,
+`FinalVoiceToolGuardTest`, `ConversationGenerationTest`, and memory packet tests.
+Physical device, real-model and acoustic coverage is not established here.
+## Whisper transcript-of-record finalization — 2 December 2026
+
+Every caption-only endpoint now calls `finish()` when its transcriber exists,
+including Smart Turn COMPLETE and the formerly idle-caption path. Smart Turn
+still binds the endpoint under DEADLINE; the final decode runs at the same
+finalization point as ordinary ASR, before the existing drain check. The drain,
+endpointing and capture frontier are unchanged, so this preserves their existing
+audio coverage and latency behavior. An empty last partial no longer counts as
+a final transcript when audio is held: `AsyncWhisperSession.finish()` performs
+a fresh decode; non-empty exact-window partial reuse remains intact. Blank-turn
+decode evidence now carries finalization status/reason, and every non-correction
+turn gets `caption_finalization` evidence.
+
+Pinned by JVM tests: `NativeCaptionCaptureTest` (idle and pending caption
+endpoints finalize decoded text; Smart Turn COMPLETE always finishes; no
+capture-level idle retirement), `SmartTurnAudioEndpointTest` (COMPLETE keeps
+the stop verdict and decodes the final text), `AsyncWhisperSessionTest` (blank
+partial triggers a fresh final decode while a non-blank exact-window partial is
+reused), and `FinalWhisperFarewellSnapshotTest` (idle-finalized evidence is
+eligible only with final decoded text). `IdleWhisperCaptionTest` continues to
+pin the transcriber-level retire/resume mechanism.
+
+Not established here: Android integration, real Whisper inference, or physical
+device audio. The previously observed 8,381 ms capture completion remains
+unexplained at the predicate level; this change deliberately adds no drain
+timeout and does not alter the finalization drain.
+
 
 
 ## Test-suite round 2 migration checkpoint — 2 December 2026

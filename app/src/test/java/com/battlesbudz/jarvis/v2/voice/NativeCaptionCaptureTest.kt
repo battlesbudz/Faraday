@@ -17,7 +17,7 @@ class NativeCaptionCaptureTest {
             val encoder = RecordingEncoder()
             val generations = mutableListOf<Long>()
             val owner = RetainedPcmEncoderWorker({ generation -> generations += generation; encoder }, { true })
-            val fixture = Fixture(this, decoder, allowed = { optimized }, observer = owner)
+            val fixture = Fixture(this, decoder, observer = owner)
             try {
                 fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
                 assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
@@ -31,10 +31,10 @@ class NativeCaptionCaptureTest {
                 assertEquals(1, encoder.seals)
                 assertEquals(1, encoder.closes)
                 assertArrayEquals(pcmToFloat(pcm), encoder.samples.toFloatArray(), 0f)
-                assertEquals(if (optimized) 0 else 1, decoder.finishes)
-                assertEquals(if (optimized) "" else "Verified final request", fixture.capture.finalTranscript)
-                assertEquals(if (optimized) "skipped_idle_caption" else "finalized", fixture.capture.finalAsrStatus)
-                assertEquals(if (optimized) "clean_native_idle" else "route_or_playback_guard", fixture.capture.captionFinalizationReason)
+                assertEquals(1, decoder.finishes)
+                assertEquals("Verified final request", fixture.capture.finalTranscript)
+                assertEquals("finalized", fixture.capture.finalAsrStatus)
+                assertEquals("clean_native_idle_finalized", fixture.capture.captionFinalizationReason)
                 assertEquals(1, decoder.closes)
                 assertEquals(1, fixture.microphoneStops)
                 assertEquals(1, fixture.detectorCloses)
@@ -72,13 +72,13 @@ class NativeCaptionCaptureTest {
         } finally { fixture.capture.stop() }
     }
 
-    @Test fun busyOrUnsupportedCapabilityFallsBackWithoutChangingFinalRecognition() = runBlocking<Unit> {
+    @Test fun idleFinalizationDoesNotProbeRetirementCapability() = runBlocking<Unit> {
         val decoder = CaptionDecoder(retirable = false); val fixture = Fixture(this, decoder)
         try {
             fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
             assertTrue(fixture.capture.awaitTurnCompletion())
-            assertEquals("worker_busy_or_unsupported", fixture.capture.captionFinalizationReason)
-            assertEquals(1, decoder.retireAttempts); assertEquals(1, decoder.finishes)
+            assertEquals("clean_native_idle_finalized", fixture.capture.captionFinalizationReason)
+            assertEquals(0, decoder.retireAttempts); assertEquals(1, decoder.finishes)
             assertEquals("Verified final request", fixture.capture.finalTranscript)
         } finally { fixture.capture.stop() }
     }
@@ -117,7 +117,7 @@ class NativeCaptionCaptureTest {
         for (onset in listOf(999L, 1000L, 1350L)) assertTrue(echo.needsFinalTranscript(onset))
         assertFalse(echo.needsFinalTranscript(1351))
         val decoder = CaptionDecoder()
-        val fixture = Fixture(this, decoder, allowed = { !echo.needsFinalTranscript(it) })
+        val fixture = Fixture(this, decoder, needsFinalTranscript = echo::needsFinalTranscript)
         try {
             fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
             assertTrue(fixture.capture.awaitTurnCompletion())
@@ -171,38 +171,42 @@ class NativeCaptionCaptureTest {
         assertTrue(decoders.all { it.closes == 1 })
     }
 
-    @Test fun pendingEndpointCannotRetireCaptionAfterLegacyFinalization() = runBlocking<Unit> {
+    @Test fun pendingEndpointAlwaysFinalizesCaptionAndNeverRetiresIt() = runBlocking<Unit> {
         val decoder = CaptionDecoder(retirable = false)
         val fixture = Fixture(this, decoder)
         decoder.onFinish = { fixture.bufferedMs = 100 }
         try {
             fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
             assertEquals(null, fixture.capture.endpointDecisionAtNs)
-            decoder.retirable = true
             decoder.onFinish = {}
             fixture.bufferedMs = 0
             fixture.emit(1600, speech = false)
             assertTrue(fixture.capture.awaitTurnCompletion())
             assertEquals("pending_endpoint", fixture.capture.captionFinalizationReason)
-            assertEquals(1, decoder.retireAttempts)
-            assertEquals(1, decoder.finishes) // Segmented finish is idempotent while sealed.
+            assertEquals("finalized", fixture.capture.finalAsrStatus)
+            assertEquals("Verified final request", fixture.capture.finalTranscript)
+            assertEquals(0, decoder.retireAttempts)
+            assertEquals(1, decoder.finishes) // The sealed segmented final remains the record through drain.
         } finally { fixture.capture.stop() }
     }
 
-    @Test fun successfulRetirementFollowedByStrongOrQuietContinuationKeepsOriginalAsrOwnerAndPcm() = runBlocking<Unit> {
+    @Test fun finalizedPendingEndpointInvalidatedBySpeechContinuesWithOriginalAsrOwnerAndPcm() = runBlocking<Unit> {
         for (quietTail in listOf(false, true)) {
             val decoders = mutableListOf<CaptionDecoder>()
             lateinit var fixture: Fixture
             fixture = Fixture(this, factory = {
                 CaptionDecoder().also { decoder ->
                     decoders += decoder
-                    decoder.onRetire = { fixture.bufferedMs = 100 }
+                    // Only the proposal's decode creates the simulated drain.
+                    // A continuation segment's final decode must not invent a
+                    // second hardware backlog after the test has drained it.
+                    if (decoders.size == 1) decoder.onFinish = { fixture.bufferedMs = 100 }
                 }
             })
             try {
                 fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
                 assertEquals(null, fixture.capture.endpointDecisionAtNs)
-                decoders.single().onRetire = {}
+                decoders.single().onFinish = {}
                 decoders.single().partial = "Please continue explaining"
                 fixture.bufferedMs = 0
                 fixture.emit(1600); fixture.emit(1700); fixture.emit(1800)
@@ -212,33 +216,34 @@ class NativeCaptionCaptureTest {
                 }
                 fixture.emit(if (quietTail) 3300 else 3000, speech = false)
                 assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
-                assertEquals("The invalidated caption proposal must not manufacture a segment", 1, decoders.size)
+                assertEquals("Resumed speech continues through a fresh sealed-segment boundary", 2, decoders.size)
                 assertEquals(null, fixture.capture.recognitionIssue)
-                assertEquals(if (quietTail) "quiet_asr_evidence" else "clean_native_idle", fixture.capture.captionFinalizationReason)
-                assertEquals(if (quietTail) 1 else 0, decoders.single().finishes)
+                assertEquals(if (quietTail) "quiet_asr_evidence" else "clean_native_idle_finalized", fixture.capture.captionFinalizationReason)
+                assertEquals(1, decoders.first().finishes)
+                assertEquals(1, decoders.last().finishes)
                 val pcm = fixture.capture.stop().drop(44).toByteArray()
-                assertArrayEquals(pcm, decoders.single().received.toByteArray())
+                assertArrayEquals(pcm, decoders.flatMap { it.received.toByteArray().asIterable() }.toByteArray())
             } finally { fixture.capture.stop() }
         }
     }
 
-    @Test fun successfulRetirementWithOnlyPendingSilenceRemainsExplicitlyNotFinalAsr() = runBlocking<Unit> {
+    @Test fun idleCaptionAtPendingEndpointStillRunsFinalDecode() = runBlocking<Unit> {
         val decoder = CaptionDecoder(); val fixture = Fixture(this, decoder)
-        decoder.onRetire = { fixture.bufferedMs = 100 }
+        decoder.onFinish = { fixture.bufferedMs = 100 }
         try {
             fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
             assertEquals(null, fixture.capture.endpointDecisionAtNs)
             fixture.bufferedMs = 0; fixture.emit(1600, speech = false)
             assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
-            assertEquals("skipped_idle_caption", fixture.capture.finalAsrStatus)
-            assertEquals("", fixture.capture.finalTranscript)
-            assertEquals(0, decoder.finishes)
+            assertEquals("finalized", fixture.capture.finalAsrStatus)
+            assertEquals("Verified final request", fixture.capture.finalTranscript)
+            assertEquals(1, decoder.finishes)
         } finally { fixture.capture.stop() }
     }
 
-    @Test fun explicitFinishAfterRetiredPendingProposalRestoresFinalAsrGuard() = runBlocking<Unit> {
+    @Test fun explicitFinishAfterPendingProposalStillFinalizesAsr() = runBlocking<Unit> {
         val decoder = CaptionDecoder(); val fixture = Fixture(this, decoder)
-        decoder.onRetire = { fixture.bufferedMs = 100 }
+        decoder.onFinish = { fixture.bufferedMs = 100 }
         try {
             fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
             assertEquals(null, fixture.capture.endpointDecisionAtNs)
@@ -246,34 +251,34 @@ class NativeCaptionCaptureTest {
             assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
             assertEquals("finalized", fixture.capture.finalAsrStatus)
             assertEquals("endpoint_explicit_stop", fixture.capture.captionFinalizationReason)
-            assertEquals("Verified final request", fixture.capture.finalTranscript)
-            assertEquals(1, decoder.finishes)
+            assertEquals("Verified final request Verified final request", fixture.capture.finalTranscript)
+            assertEquals(2, decoder.finishes) // Proposal seal plus the rescued pending tail's final segment.
             assertArrayEquals(fixture.capture.stop().drop(44).toByteArray(), decoder.received.toByteArray())
             assertFalse(decoder.partialPermissions.last())
         } finally { fixture.capture.stop() }
     }
 
-    @Test fun capacityAfterRetiredPendingProposalReplaysEveryPendingFrameExactlyOnce() = runBlocking<Unit> {
+    @Test fun capacityAfterPendingFinalizationKeepsEveryPendingFrameExactlyOnce() = runBlocking<Unit> {
         val decoder = CaptionDecoder(); val fixture = Fixture(this, decoder, maxAudioMs = 700, rejectLimit = true)
-        decoder.onRetire = { fixture.bufferedMs = 100 }
+        decoder.onFinish = { fixture.bufferedMs = 100 }
         try {
             fixture.capture.start(); fixture.strongPhrase(); fixture.emit(1500, speech = false)
             assertEquals(null, fixture.capture.endpointDecisionAtNs)
             fixture.emit(1600, speech = false); fixture.emit(1700, speech = false)
-            assertEquals(0, decoder.finishes)
+            assertEquals(1, decoder.finishes)
             fixture.emit(1800, speech = false)
             assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
             assertEquals("gemma_audio_request_exceeds_limit", fixture.capture.recognitionIssue)
             assertEquals("endpoint_audio_input_limit", fixture.capture.captionFinalizationReason)
             assertEquals("finalized", fixture.capture.finalAsrStatus)
-            assertEquals(1, decoder.finishes)
+            assertEquals(2, decoder.finishes) // Proposal seal plus the rescued pending tail's final segment.
             assertEquals(700 * 32, decoder.received.size())
             assertArrayEquals(fixture.capture.stop().drop(44).toByteArray(), decoder.received.toByteArray())
             assertFalse(decoder.partialPermissions.last())
         } finally { fixture.capture.stop() }
     }
 
-    @Test fun adaptiveCuesAndSilenceThresholdsAreIdenticalWithAndWithoutFastPath() = runBlocking<Unit> {
+    @Test fun adaptiveCuesAndSilenceThresholdsAreIdenticalAcrossCaptionFinalization() = runBlocking<Unit> {
         for ((text, threshold, cue) in listOf(
             Triple("What time is it?", 350L, "complete_and_stable"),
             Triple("Tell me about", 1800L, "unfinished"),
@@ -282,7 +287,7 @@ class NativeCaptionCaptureTest {
             Triple("", 900L, "no_transcript"))) {
             for (optimized in listOf(false, true)) {
                 val decoder = CaptionDecoder(partial = text)
-                val fixture = Fixture(this, decoder, allowed = { optimized }, silenceMs = null)
+                val fixture = Fixture(this, decoder, silenceMs = null)
                 try {
                     fixture.capture.start(); fixture.strongPhrase()
                     fixture.emit(300 + threshold, speech = false)
@@ -290,7 +295,7 @@ class NativeCaptionCaptureTest {
                     assertEquals(threshold, fixture.metrics.single().targetSilenceMs)
                     assertEquals(cue, fixture.metrics.single().endpointCue)
                     assertEquals((300 + threshold) * 1_000_000, fixture.capture.endpointDecisionAtNs)
-                    assertEquals(if (optimized) 0 else 1, decoder.finishes)
+                    assertEquals(1, decoder.finishes)
                 } finally { fixture.capture.stop() }
             }
         }
@@ -345,12 +350,12 @@ class NativeCaptionCaptureTest {
         scope: CoroutineScope,
         decoder: StreamingTranscriber? = null,
         factory: () -> StreamingTranscriber = { requireNotNull(decoder) },
-        allowed: (Long?) -> Boolean = { true },
         captionOnly: Boolean = true,
         silenceMs: Long? = 1200,
         maxAudioMs: Int = 28_000,
         rejectLimit: Boolean = false,
         observer: RetainedPcmObserver? = null,
+        needsFinalTranscript: (Long?) -> Boolean = { false },
     ) {
         var clock = 0L
         var bufferedMs = 0L
@@ -377,7 +382,7 @@ class NativeCaptionCaptureTest {
             onPartialTranscript = partials::add, onMetrics = { metric, _ -> metrics += metric },
             trailingSilenceMs = silenceMs, allowAudioOnlyTurns = true, captionOnly = captionOnly,
             maxAudioDurationMs = maxAudioMs, rejectAtAudioLimit = rejectLimit,
-            retainedPcmObserver = observer, canRetireIdleCaption = allowed)
+            retainedPcmObserver = observer, needsFinalTranscript = needsFinalTranscript)
         suspend fun strongPhrase() { emit(100); emit(200); emit(300) }
         suspend fun emit(at: Long, speech: Boolean = true, probability: Float = if (speech) .95f else .01f,
                          amplitude: Int = if (speech) 1800 else 0, samples: Int = 1600) {

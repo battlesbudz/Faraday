@@ -111,7 +111,7 @@ internal class AsyncWhisperSession(
             worker.submit<String> {
                 val queueWaitMs = (System.nanoTime() - queuedAt) / 1_000_000
                 failure?.let { throw IllegalStateException("Whisper background decoding failed", it) }
-                val reused = latest.end == end
+                val reused = latest.end == end && (latest.text.isNotBlank() || snapshot.isEmpty() || end <= 0)
                 finalReused = reused
                 val began = System.nanoTime()
                 val result = if (reused) latest.text else work.measure(AsrRecognitionWorkAccumulator.Phase.FINAL, snapshot.size / 2) { decodeObserved(snapshot, "final") }

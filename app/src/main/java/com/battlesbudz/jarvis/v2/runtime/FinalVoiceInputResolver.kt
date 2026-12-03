@@ -155,8 +155,8 @@ internal class FinalVoiceInputResolver(
                 // no corroboration — may not be answered from its retained
                 // audio until a transcription confirms real words. On build
                 // 1771 the Smart Turn caption skip left exactly such a turn
-                // with no transcription at all (finalAsrStatus=
-                // skipped_smart_turn_caption) and no [NO_SPEECH] gate, and
+                // with no transcription at all (the former Smart Turn
+                // caption omission) and no [NO_SPEECH] gate, and
                 // the answer model answered noise. A final ASR transcript
                 // confirms without a new decode; otherwise the bounded Gemma
                 // transcription above is the confirmation. Confirmed words
