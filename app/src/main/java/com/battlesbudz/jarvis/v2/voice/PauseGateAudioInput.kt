@@ -99,7 +99,7 @@ class PauseGateAudioInput(
                     onset.clear()
                     return@collect
                 }
-                if (active && !speech.isSpeech && episode.sizeBytes() == 0) active = false
+                if (active && !speech.isSpeech && episode.sizeBytes() == 0L) active = false
                 // Before a pause, audio remains private to this feeder. It cannot become a turn.
             }
         } finally {

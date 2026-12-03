@@ -24,6 +24,10 @@ internal interface FinalVoiceTranscriptionEngine {
     val hasFixedVoicePreface: Boolean
     var benchmarkPurpose: PipelineBenchmarkPurpose
     suspend fun setToolsEnabled(enabled: Boolean)
+    suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode) {
+        setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+            mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+    }
     suspend fun generateAudio(prompt: String, audioPcm: ByteArray,
                               onStreamToken: (String) -> Unit = {}): GenerationResult
     suspend fun generateAudio(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode, prompt: String,
@@ -43,6 +47,9 @@ internal class LiteRtFinalVoiceTranscriptionEngine(
         set(value) { delegate.benchmarkPurpose = value }
     override suspend fun setToolsEnabled(enabled: Boolean) {
         delegate.setToolsEnabled(enabled)
+    }
+    override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode) {
+        delegate.ensureConversationMode(mode)
     }
     override suspend fun generateAudio(prompt: String, audioPcm: ByteArray,
         onStreamToken: (String) -> Unit): GenerationResult =
@@ -114,11 +121,11 @@ internal class FinalVoiceInputResolver(
             var sawToolCalls = false
             return try {
                 val heardText = kotlinx.coroutines.withTimeout(transcriptionTimeoutMs) {
-                    if (!resident) engine.ensureConversationMode(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+                    if (!resident) engine.ensureMode(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
                     VoiceTranscriptResolver.retryEmptyAudio { attempt ->
                         if (!resident) {
                             resetConversation("recognition_retry")
-                            engine.ensureConversationMode(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+                            engine.ensureMode(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
                         }
                         recordDiagnostic("Voice audio fallback: stage=submit attempt=$attempt deadlineMs=$transcriptionTimeoutMs " +
                             if (resident) "policy=resident_confirmation_no_reset" else "toolsEnabled=false")

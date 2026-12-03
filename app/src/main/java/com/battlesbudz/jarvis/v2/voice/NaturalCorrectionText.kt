@@ -27,8 +27,9 @@ object NaturalCorrectionText {
         return Regex("[^.!?;\\n]+[.!?;\\n]*").findAll(tail).map { it.value.trim() }
             .filter { clause ->
                 val normalized = RecognizedInterruptionWords.words(clause).joinToString(" ")
+                val playbackPhrase = " ${playback.joinToString(" ")} "
                 normalized.isNotBlank() && !PlaybackEchoText.resemblesPlayback(normalized, playback) &&
-                    !(" ${playback.joinToString(" ")} ").contains(" $normalized ")
+                    !playbackPhrase.contains(" $normalized ")
             }.joinToString(" ").ifBlank { null }
     }
 }

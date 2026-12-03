@@ -290,9 +290,9 @@ internal class OrdinaryVoiceReplyStage(
                                     conversation.reset("caption_generation_reset")
                                     prepared.engine.setToolsEnabled(false)
                                     val heard = prepared.engine.generateAudio(
-                                        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT,
                                         com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.instructions,
-                                        finalized.audioBytes, {})
+                                        finalized.audioBytes,
+                                        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT, {})
                                     captionEmittedToolCalls = heard.toolCalls.isNotEmpty()
                                     heard
                                 },

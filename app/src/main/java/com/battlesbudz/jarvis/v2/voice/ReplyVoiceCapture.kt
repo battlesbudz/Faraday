@@ -89,9 +89,9 @@ class ReplyVoiceCapture(private val context: Context, private val log: (String) 
                 }, log = log)
             capture = AudioTurnCapture(gated, this,
                 createDetector = { SileroSpeechDetector.create(context.assets) },
-                createTranscriber = if (recognitionEnabled) {{ LazyStreamingTranscriber {
+                createTranscriber = if (recognitionEnabled) {
                     asrEngine.create(requireNotNull(asrDirectory), log = log, modelSession = modelSession)
-                } }} else null,
+                } else null,
                 log = log, trailingSilenceMs = if (recognitionEnabled) null else 650L,
                 maxAudioDurationMs = if (recognitionEnabled) 25000 else GemmaAudioInputPolicy.MAX_CAPTURE_MS,
                 rejectAtAudioLimit = !recognitionEnabled, captionOnly = !recognitionEnabled,

@@ -307,7 +307,7 @@ internal class ConversationRecovery(
                         "Do not recap, apologize, quote earlier sentences, or call tools. " +
                         "Resolve follow-ups using the dialogue above. " + AnswerQualityPolicy.repairInstruction("repetition_or_unhelpful_draft")
                     // Disable native tool production as well as keeping repair outside dispatch.
-                    engine.ensureConversationMode(if (directAudioComparison) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+                    engine.ensureMode(if (directAudioComparison) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
                     engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
                     val repair = VoiceRepetitionRepair.run(voiceRepetitionGuard) { emit ->
                         if (directAudioComparison) engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
@@ -362,7 +362,7 @@ internal class ConversationRecovery(
         answer.repetitionGuard?.discardPending()
         val prompt = answer.turnPrompt.build(answer.invocation.prompt, null, answer.promptHistory,
             seedContext = true) + AudioAccessRefusal.CORRECTION
-        engine.ensureConversationMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+        engine.ensureMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         // Resubmit the retained audio itself, as the original generation's
         // retry does, instead of asking for an answer about audio the model
@@ -438,7 +438,7 @@ internal class ConversationRecovery(
         answer.repetitionGuard?.discardPending()
         val prompt = answer.turnPrompt.build(answer.invocation.prompt, null, answer.promptHistory,
             seedContext = true) + VisionPerceptionClaim.CORRECTION
-        engine.ensureConversationMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+        engine.ensureMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val voiceAudio = answer.invocation.voiceAudio
         val regenerated = if (answer.directAudio && voiceAudio != null) {

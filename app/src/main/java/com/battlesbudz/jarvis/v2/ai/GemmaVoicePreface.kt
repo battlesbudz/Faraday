@@ -8,8 +8,6 @@ internal object GemmaVoicePreface {
     val instructions: String get() = VoiceResponsePolicy.instructions
     fun systemInstruction(directAudio: Boolean): String = instructions + if (directAudio)
         "\n\n" + com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST else ""
-    fun systemInstruction(directAudio: Boolean): String = instructions + if (directAudio)
-        "\n\n" + com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST else ""
     fun userText(prompt: String): String? {
         val prefix = instructions + "\n\n"
         if (!prompt.startsWith(prefix)) return null
