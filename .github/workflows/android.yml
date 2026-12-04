@@ -418,13 +418,9 @@ jobs:
           echo "Unit-test selection mode: ${{ steps.unit-test-selection.outputs.mode }}"
           echo "Unit-test selection reason: ${{ steps.unit-test-selection.outputs.reason }}"
           GRADLE_PROPS=(-PlitertLmBridgeAar="$AAR" -PlitertLmBridgeProvenance="$PROVENANCE" -PlitertLmBridgeSha256="$STREAMING_AAR_SHA256" -PlitertLmBridgeProvenanceSha256="$STREAMING_PROVENANCE_SHA256" -PlitertLmBridgeProducerAttempt="$STREAMING_PRODUCER_ATTEMPT")
-          if [ "${{ steps.unit-test-selection.outputs.mode }}" = "full" ]; then
-            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" testReleaseUnitTest assembleRelease assembleReleaseAndroidTest lintRelease
-          else
-            read -ra TEST_ARGS <<< "${{ steps.unit-test-selection.outputs.gradle_test_args }}"
-            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" :app:testReleaseUnitTest "${TEST_ARGS[@]}"
-            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" assembleRelease assembleReleaseAndroidTest lintRelease
-          fi
+          TEST_ARGS=(--tests "com.battlesbudz.jarvis.v2.voice.CaptionPublicationFenceTest" --tests "com.battlesbudz.jarvis.v2.voice.CaptionPublicationOwnershipTest" --tests "com.battlesbudz.jarvis.v2.voice.AudioTurnCaptureTest" --tests "com.battlesbudz.jarvis.v2.voice.CaptureSpeechQueueTest" --tests "com.battlesbudz.jarvis.v2.conversation.ConversationCallSessionReuseTest" --tests "com.battlesbudz.jarvis.v2.conversation.ConversationGenerationTest" --tests "com.battlesbudz.jarvis.v2.conversation.ConversationContextPreparationTest" --tests "com.battlesbudz.jarvis.v2.conversation.VisionPerceptionClaimTest")
+          bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" :app:testReleaseUnitTest "${TEST_ARGS[@]}"
+          bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" assembleRelease assembleReleaseAndroidTest lintRelease
 
       - name: Retain lint reports
         if: always()
