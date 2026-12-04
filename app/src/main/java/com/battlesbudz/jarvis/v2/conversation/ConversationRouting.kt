@@ -208,9 +208,11 @@ internal class ConversationRouting(
                 frontDoor(text, previousUser)
             } else frontDoor(requireNotNull(classifierText), previousUser)
             verdict?.also { value ->
+                val effectiveToolsOffered = if (request.directVoiceAudio)
+                    directAudioAllowsTools(value) else value.toolsOffered
                 diagnostics.summary(String.format(java.util.Locale.US,
                     "Front door verdict label=%s toolsOffered=%s actIntended=%s discussion=%s source=%s pAct=%.2f pRead=%.2f pChat=%.2f",
-                    value.label, value.toolsOffered, value.actIntended, value.discussionConfident,
+                    value.label, effectiveToolsOffered, value.actIntended, value.discussionConfident,
                     value.source, value.pAct, value.pRead, value.pChat))
                 if (value.source == "caption_gate") diagnostics.summary(
                     "Front door verdict label=nonverbal_caption toolsOffered=false source=caption_gate")

@@ -103,6 +103,11 @@ internal class ConversationGeneration(
             (routed.actionPlan is ActionTurnPlan.Ready || frontDoorAllowsTools)
         val nativeMode = certifiedModeForTurn(directAudio, allowTools)
         turnOwnership?.checkCurrent()
+        // A mode/tool-policy transition mutates the same native owner borrowed
+        // by pause speculation. Drain only when this certification will really
+        // change the backend mode; an exact matching mode remains promotable.
+        if (modelSession.modeWillChange(engine, nativeMode))
+            invocation.nativeSpeculation?.beforeNativeMutation()
         val modeChanged = modelSession.ensureMode(engine, nativeMode)
         diagnostics.summary("Native conversation mode certified=${nativeMode.name.lowercase()} " +
             "live=${engine.liveConversationModeTag?.name?.lowercase() ?: "uncreated"} " +
@@ -811,6 +816,10 @@ internal class ConversationGeneration(
         diagnostics.summary("Tool call parse failure discarded call=${salvaged?.name ?: "unparseable"} " +
             "policy=regenerate_without_tools")
         modelSession.reset()
+        // Rebuild the failed turn under an explicitly tool-free generation
+        // policy. The salvaged multi-step call is evidence of malformed
+        // output only; it is never executed or passed back to the model.
+        engine.setToolsEnabled(false)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val retryPrompt = prompt + "\nThe previous output contained a tool call that could not be read. " +
             "Answer the user's current message directly as normal text. Do not call a tool."

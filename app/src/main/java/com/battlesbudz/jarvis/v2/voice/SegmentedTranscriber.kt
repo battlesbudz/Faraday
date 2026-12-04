@@ -34,6 +34,7 @@ class SegmentedTranscriber(
     private var replay = byteArrayOf()
     private var closed = false
     private var sealed = false
+    val isSealed: Boolean get() = sealed
     private var captionRetired = false
     private var last = ""
     private var finalSegment = ""

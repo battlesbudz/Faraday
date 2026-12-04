@@ -290,10 +290,12 @@ class AudioTurnCapture(
                         // (build 1697, call ee63fa69). A genuine onset still invalidates
                         // once the detector confirms it (96 ms confirmation window).
                         if (pendingEndpoint && decision.isSpeech) {
-                            // pendingEndpoint is only an audio-time drain marker. The
-                            // transcriber has not been sealed yet, so resumed speech
-                            // continues in the existing segment without a resume call.
-                            resumedProposalSegmentCount = (transcriber as? SegmentedTranscriber)?.segments
+                            // Finalization may have sealed ASR while awaiting the
+                            // endpoint frontier. Reopen only that actual sealed
+                            // owner; the ordinary old-pause path remains unsealed.
+                            val segmented = transcriber as? SegmentedTranscriber
+                            if (segmented?.isSealed == true) segmented.resumeAfterEndpoint()
+                            resumedProposalSegmentCount = segmented?.segments
                             pendingEndpoint = false
                             asrRecoveryAttempts = 0
                             finalNativeEndpointGuard = null
