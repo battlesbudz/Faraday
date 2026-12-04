@@ -156,35 +156,44 @@ internal class SmartTurnShadow(
                 var unknown: SmartTurnUnknown? = null
                 try {
                     if (!request.cancelled.get()) {
-                        if (backend == null) {
-                            val start = clock()
-                            try {
-                                val created = backendFactory()
-                                synchronized(lock) { backend = created }
-                            } finally {
-                                initNanos = (clock() - start).coerceAtLeast(0)
-                            }
+                        // A request already overdue at pickup expires here, before
+                        // any backend construction or inference is spent on it.
+                        // Slow initialization AFTER this gate is a different case:
+                        // the decision window is anchored at decision start below,
+                        // so init time never eats the inference budget.
+                        if (clock() - request.snapshot.capturedAtNanos >= deadlineNanos) {
+                            unknown = SmartTurnUnknown.DEADLINE
                         } else {
-                            initNanos = 0L // Existing worker-owned session reused; no setup performed.
-                        }
-                        decisionStartedAt = clock()
-                        synchronized(lock) {
-                            if (active === request && !request.cancelled.get()) {
-                                request.deadline?.cancel(false)
-                                request.deadline = timer!!.schedule({ expire(request) }, deadlineNanos, TimeUnit.NANOSECONDS)
+                            if (backend == null) {
+                                val start = clock()
+                                try {
+                                    val created = backendFactory()
+                                    synchronized(lock) { backend = created }
+                                } finally {
+                                    initNanos = (clock() - start).coerceAtLeast(0)
+                                }
+                            } else {
+                                initNanos = 0L // Existing worker-owned session reused; no setup performed.
                             }
-                        }
-                        if (!request.cancelled.get()) {
-                            val samples = request.snapshot.copySamples()
-                            backendCalledAt = clock()
-                            try { prediction = backend!!.infer(samples, request.id, request.cancelled) }
-                            finally { backendReturnedAt = clock() }
-                        }
-                        prediction?.let {
-                            if (!it.probability.isFinite() || it.probability !in 0f..1f ||
-                                it.frontendNanos < 0 || it.inferenceNanos < 0) {
-                                prediction = null
-                                unknown = SmartTurnUnknown.INVALID_RESULT
+                            decisionStartedAt = clock()
+                            synchronized(lock) {
+                                if (active === request && !request.cancelled.get()) {
+                                    request.deadline?.cancel(false)
+                                    request.deadline = timer!!.schedule({ expire(request) }, deadlineNanos, TimeUnit.NANOSECONDS)
+                                }
+                            }
+                            if (!request.cancelled.get()) {
+                                val samples = request.snapshot.copySamples()
+                                backendCalledAt = clock()
+                                try { prediction = backend!!.infer(samples, request.id, request.cancelled) }
+                                finally { backendReturnedAt = clock() }
+                            }
+                            prediction?.let {
+                                if (!it.probability.isFinite() || it.probability !in 0f..1f ||
+                                    it.frontendNanos < 0 || it.inferenceNanos < 0) {
+                                    prediction = null
+                                    unknown = SmartTurnUnknown.INVALID_RESULT
+                                }
                             }
                         }
                     }
