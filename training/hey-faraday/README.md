@@ -41,3 +41,10 @@ Stages (see `pipeline.py`):
 Note: the augmentation and negative datasets carry mixed licenses
 (see the upstream notebook); models trained with them are for
 non-commercial personal use.
+
+## Round 2 attempt 4
+
+Adds alternate-spelling and diverse Piper voice positives, expands the
+hard-negative phrases, and makes mined-negative phase 2 opt-in with
+`WW_PHASE2=1`. Training weights can be overridden with
+`WW_NEG_CLASS_WEIGHT`, `WW_POS_SAMPLING_WEIGHT`, and `WW_GEN_NEG_PENALTY`.

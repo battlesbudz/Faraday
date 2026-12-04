@@ -54,6 +54,10 @@ HARD_NEGATIVE_PHRASES = [
     "michael faraday",
     "faraday cage",
     "a fair day",
+    "hey fairy day",
+    "hey harry day",
+    "faraday's law",
+    "the faraday cage",
 ]
 
 
@@ -184,14 +188,130 @@ def stage_generate(args):
         shutil.move(str(wav), EVAL_POS_DIR / wav.name)
     log(f"held out {len(held_out)} eval positives; {len(wavs) - len(held_out)} remain for training")
 
+    variant_count = max(250, args.samples // 8)
+    for variant in SPELLING_CANDIDATES:
+        if variant == spelling:
+            continue
+        variant_dir = WORK / "variant_samples" / variant.replace(" ", "_")
+        variant_wavs = generate_samples(variant, variant_count, 50, variant_dir)
+        for wav in variant_wavs:
+            shutil.move(
+                str(wav),
+                SAMPLES_DIR / f"variant_{variant.replace(' ', '_')}_{wav.name}",
+            )
+        log(f"alternate spelling {variant!r}: {len(variant_wavs)} training clips")
+    log(f"generated {variant_count} clips for each alternate spelling")
+
     total_neg = 0
-    per_phrase = min(250, max(50, args.samples // 8))
+    per_phrase = min(400, max(250, args.samples // 40))
     for phrase in HARD_NEGATIVE_PHRASES:
         generate_samples(phrase, per_phrase, 50, NEG_CLIPS_DIR / phrase.replace(" ", "_"))
         total_neg += per_phrase
     log(f"generated ~{total_neg} hard-negative clips across {len(HARD_NEGATIVE_PHRASES)} phrases")
 
     _generate_cross_voice_eval()
+    _generate_piper_training_positives()
+
+
+def _generate_piper_training_positives():
+    """Add diverse piper-tts positives from voices excluded from evaluation."""
+    import urllib.request
+
+    single_speaker_voices = [
+        "en_US-arctic-medium",
+        "en_US-bryce-medium",
+        "en_US-danny-low",
+        "en_US-hfc_female-medium",
+        "en_US-hfc_male-medium",
+        "en_US-joe-medium",
+        "en_US-john-medium",
+        "en_US-kathleen-low",
+        "en_US-kristin-medium",
+        "en_US-kusal-medium",
+        "en_US-l2arctic-medium",
+        "en_US-lessac-high",
+        "en_US-lessac-medium",
+        "en_US-ljspeech-high",
+        "en_US-ljspeech-medium",
+        "en_US-norman-medium",
+        "en_US-patrick-medium",
+        "en_US-reza_ibrahim-medium",
+        "en_US-sam-medium",
+        "en_GB-alba-medium",
+        "en_GB-aru-medium",
+        "en_GB-cori-high",
+        "en_GB-cori-medium",
+        "en_GB-jenny_dioco-medium",
+        "en_GB-northern_english_male-medium",
+        "en_GB-southern_english_female-low",
+        "en_GB-southern_english_male-medium",
+    ]
+    multi_speaker_voices = [
+        "en_US-libritts-high",
+        "en_US-vctk-medium",
+        "en_GB-vctk-medium",
+    ]
+    voice_dir = WORK / "piper_voices"
+    voice_dir.mkdir(parents=True, exist_ok=True)
+    SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+    succeeded = 0
+    total_clips = 0
+
+    for name in single_speaker_voices + multi_speaker_voices:
+        locale, speaker_quality = name.split("-", 1)
+        speaker, quality = speaker_quality.rsplit("-", 1)
+        base = (
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/"
+            f"{locale}/{speaker}/{quality}/{name}"
+        )
+        onnx = voice_dir / f"{name}.onnx"
+        json_path = Path(str(onnx) + ".json")
+        outputs = []
+        try:
+            if not onnx.exists():
+                urllib.request.urlretrieve(base + ".onnx", onnx)
+            if not json_path.exists():
+                urllib.request.urlretrieve(base + ".onnx.json", json_path)
+
+            if name in multi_speaker_voices:
+                render_jobs = (
+                    (speaker_id, scale, i)
+                    for speaker_id in range(16)
+                    for scale in ("0.95", "1.05")
+                    for i in range(4)
+                )
+            else:
+                render_jobs = (
+                    (None, scale, i)
+                    for scale in ("0.9", "1.0", "1.1")
+                    for i in range(16)
+                )
+
+            for speaker_id, scale, i in render_jobs:
+                suffix = f"_{speaker_id}" if speaker_id is not None else ""
+                out = SAMPLES_DIR / f"piper_{name}{suffix}_{scale}_{i}.wav"
+                command = [
+                    sys.executable, "-m", "piper", "--model", str(onnx),
+                    "--length-scale", scale,
+                ]
+                if speaker_id is not None:
+                    command.extend(["--speaker", str(speaker_id)])
+                command.extend(["--output_file", str(out)])
+                outputs.append(out)
+                subprocess.run(
+                    command, input="Hey Faraday.", text=True, cwd=WORK, check=True
+                )
+            succeeded += 1
+            total_clips += len(outputs)
+            log(f"piper training voice {name}: {len(outputs)} clips")
+        except Exception as exc:
+            for out in outputs:
+                out.unlink(missing_ok=True)
+            log(f"piper training voice {name} failed and was skipped: {exc!r}")
+
+    log(f"piper training positives: {succeeded} voices, {total_clips} clips")
+    if succeeded < 15:
+        raise SystemExit(f"only {succeeded} Piper training voices succeeded; need at least 15")
 
 
 def _generate_cross_voice_eval():
@@ -505,10 +625,13 @@ def _fetch_zip(url, dest_dir, fname):
 def stage_train(args):
     import yaml
 
+    positive_sampling_weight = float(os.environ.get("WW_POS_SAMPLING_WEIGHT", "2.0"))
+    generated_negative_penalty = float(os.environ.get("WW_GEN_NEG_PENALTY", "1.0"))
+    negative_class_weight = int(os.environ.get("WW_NEG_CLASS_WEIGHT", "20"))
     features = [
         {
             "features_dir": "generated_augmented_features",
-            "sampling_weight": 2.0,
+            "sampling_weight": positive_sampling_weight,
             "penalty_weight": 1.0,
             "truth": True,
             "truncation_strategy": "truncate_start",
@@ -517,7 +640,7 @@ def stage_train(args):
         {
             "features_dir": "generated_negative_features",
             "sampling_weight": 5.0,
-            "penalty_weight": 1.0,
+            "penalty_weight": generated_negative_penalty,
             "truth": False,
             "truncation_strategy": "truncate_start",
             "type": "mmap",
@@ -567,7 +690,7 @@ def stage_train(args):
         "features": features,
         "training_steps": [args.steps],
         "positive_class_weight": [1],
-        "negative_class_weight": [20],
+        "negative_class_weight": [negative_class_weight],
         "learning_rates": [0.001],
         "batch_size": 128,
         "time_mask_max_size": [0],
@@ -621,58 +744,62 @@ def stage_train(args):
     # with those segments as high-penalty negatives. Any failure here is
     # logged loudly and the phase-1 model is kept (the eval stage reports
     # whichever model is on disk; ANALYSIS records which one shipped).
-    try:
-        mined_dir = _mine_false_accepts(model)
-        if mined_dir is not None:
-            _make_feature_set(mined_dir, WORK / "mined_negative_features",
-                              _notebook_augmenter())
-            features.append({
-                "features_dir": "mined_negative_features",
-                "sampling_weight": 5.0,
-                "penalty_weight": 2.0,
-                "truth": False,
-                "truncation_strategy": "truncate_start",
-                "type": "mmap",
-            })
-            config["features"] = features
-            # Upstream treats training_steps as the cumulative target when
-            # restoring a checkpoint: phase 1 ended at args.steps, so this
-            # asks for 8,000 additional steps with the mined set in the pool.
-            config["training_steps"] = [args.steps + 8000]
-            with open(config_path, "w") as fh:
-                yaml.dump(config, fh)
-            log("phase 2: fine-tuning with mined false-accept negatives")
-            run(
-                [
-                    sys.executable, "-m", "microwakeword.model_train_eval",
-                    "--training_config", config_path,
-                    "--train", "1",
-                    "--restore_checkpoint", "1",
-                    "--test_tf_nonstreaming", "0",
-                    "--test_tflite_nonstreaming", "0",
-                    "--test_tflite_nonstreaming_quantized", "0",
-                    "--test_tflite_streaming", "0",
-                    "--test_tflite_streaming_quantized", "1",
-                    "--use_weights", "best_weights",
-                    "mixednet",
-                    "--pointwise_filters", "64,64,64,64",
-                    "--repeat_in_block", "1, 1, 1, 1",
-                    "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]",
-                    "--residual_connection", "0,0,0,0",
-                    "--first_conv_filters", "32",
-                    "--first_conv_kernel_size", "5",
-                    "--stride", "3",
-                ],
-                cwd=WORK,
-            )
-            if not model.exists():
-                raise SystemExit(f"phase-2 model not found at {model}")
-            log(f"phase 2 model: {model} ({model.stat().st_size} bytes)")
-            (WORK / "phase2_completed.txt").write_text("yes")
-    except Exception as exc:
-        log(f"PHASE 2 FAILED ({exc!r}); keeping the phase-1 model")
-        (WORK / "phase2_completed.txt").write_text("no")
+    if os.environ.get("WW_PHASE2") == "1":
+        try:
+            mined_dir = _mine_false_accepts(model)
+            if mined_dir is not None:
+                _make_feature_set(mined_dir, WORK / "mined_negative_features",
+                                  _notebook_augmenter())
+                features.append({
+                    "features_dir": "mined_negative_features",
+                    "sampling_weight": 5.0,
+                    "penalty_weight": 2.0,
+                    "truth": False,
+                    "truncation_strategy": "truncate_start",
+                    "type": "mmap",
+                })
+                config["features"] = features
+                # Upstream treats training_steps as the cumulative target when
+                # restoring a checkpoint: phase 1 ended at args.steps, so this
+                # asks for 8,000 additional steps with the mined set in the pool.
+                config["training_steps"] = [args.steps + 8000]
+                with open(config_path, "w") as fh:
+                    yaml.dump(config, fh)
+                log("phase 2: fine-tuning with mined false-accept negatives")
+                run(
+                    [
+                        sys.executable, "-m", "microwakeword.model_train_eval",
+                        "--training_config", config_path,
+                        "--train", "1",
+                        "--restore_checkpoint", "1",
+                        "--test_tf_nonstreaming", "0",
+                        "--test_tflite_nonstreaming", "0",
+                        "--test_tflite_nonstreaming_quantized", "0",
+                        "--test_tflite_streaming", "0",
+                        "--test_tflite_streaming_quantized", "1",
+                        "--use_weights", "best_weights",
+                        "mixednet",
+                        "--pointwise_filters", "64,64,64,64",
+                        "--repeat_in_block", "1, 1, 1, 1",
+                        "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]",
+                        "--residual_connection", "0,0,0,0",
+                        "--first_conv_filters", "32",
+                        "--first_conv_kernel_size", "5",
+                        "--stride", "3",
+                    ],
+                    cwd=WORK,
+                )
+                if not model.exists():
+                    raise SystemExit(f"phase-2 model not found at {model}")
+                log(f"phase 2 model: {model} ({model.stat().st_size} bytes)")
+                (WORK / "phase2_completed.txt").write_text("yes")
+        except Exception as exc:
+            log(f"PHASE 2 FAILED ({exc!r}); keeping the phase-1 model")
+            (WORK / "phase2_completed.txt").write_text("no")
 
+    else:
+        (WORK / "phase2_completed.txt").write_text("no")
+        log("phase 2 skipped (WW_PHASE2 not set)")
 
 def _mine_false_accepts(model_path, hours_cap=4.0, max_clips=300):
     """Segments of LibriSpeech train-clean-100 the model fires on at 0.5."""
