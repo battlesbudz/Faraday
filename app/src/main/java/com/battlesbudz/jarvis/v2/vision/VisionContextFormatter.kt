@@ -27,12 +27,7 @@ object VisionContextFormatter {
             HarnessTemplate.render(config.nativeHeader, mapOf(
                 HarnessConfig.TOKEN_MS to snapshot.totalMs.toLong().toString()))
         )
-        parts += objectsLine(config, snapshot.detections.size) {
-            snapshot.detections.joinToString("; ") {
-                "${it.label} ${"%.2f".format(it.confidence)} at " +
-                    "[${it.box.x1.toInt()},${it.box.y1.toInt()},${it.box.x2.toInt()},${it.box.y2.toInt()}]"
-            }
-        }
+        parts += objectsLine(config, snapshot.detections.size) { detectionLines(snapshot.detections) }
         if (config.emitSegmentsLine && snapshot.segments.isNotEmpty()) {
             parts += config.segmentsLinePrefix + snapshot.segments.joinToString("; ") {
                 "${it.label} (${it.points.size}-point outline)"
@@ -77,12 +72,7 @@ object VisionContextFormatter {
             HarnessTemplate.render(config.serverHeader, mapOf(
                 HarnessConfig.TOKEN_MS to inferenceMs.toLong().toString()))
         )
-        parts += objectsLine(config, cleaned.size) {
-            cleaned.joinToString("; ") {
-                "${it.label} ${"%.2f".format(it.confidence)} at " +
-                    "[${it.box.x1.toInt()},${it.box.y1.toInt()},${it.box.x2.toInt()},${it.box.y2.toInt()}]"
-            }
-        }
+        parts += objectsLine(config, cleaned.size) { detectionLines(cleaned) }
         if (cleaned.isNotEmpty()) {
             if (config.emitCountsLine) {
                 val counts = cleaned.groupingBy { it.label }.eachCount().entries
@@ -126,4 +116,9 @@ object VisionContextFormatter {
         } else {
             config.objectsLinePrefix + count.toString() + config.objectsLineJoiner + items()
         }
+
+    private fun detectionLines(detections: List<Detection>): String = detections.joinToString("; ") {
+        "${it.label} ${"%.2f".format(it.confidence)} at " +
+            "[${it.box.x1.toInt()},${it.box.y1.toInt()},${it.box.x2.toInt()},${it.box.y2.toInt()}]"
+    }
 }

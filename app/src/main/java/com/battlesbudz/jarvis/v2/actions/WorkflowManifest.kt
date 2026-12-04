@@ -314,15 +314,7 @@ private fun parseStep(node: MNode, path: String): WorkflowStep {
                             b.reqString("outputName", "$path.bindings.$k")
                         )
                     }?.values?.toMap() ?: emptyMap(),
-                outputs = o.optObj("outputs", path)
-                    ?.mapValues { (k, v) ->
-                        when ((v as? MNode.Str)?.value) {
-                            "TEXT" -> WorkflowValueType.TEXT
-                            "NUMBER" -> WorkflowValueType.NUMBER
-                            "BOOLEAN" -> WorkflowValueType.BOOLEAN
-                            else -> throw IllegalArgumentException("$path.outputs.$k: unknown value type")
-                        }
-                    } ?: emptyMap()
+                outputs = parseOutputs(o, path)
             )
         }
         "branch" -> WorkflowStep.Branch(
@@ -362,19 +354,23 @@ private fun parseStep(node: MNode, path: String): WorkflowStep {
                 (it as? MNode.Str)?.value
                     ?: throw IllegalArgumentException("$path.requiredHostFunctions[]: expected string")
             },
-            outputs = o.optObj("outputs", path)
-                ?.mapValues { (k, v) ->
-                    when ((v as? MNode.Str)?.value) {
-                        "TEXT" -> WorkflowValueType.TEXT
-                        "NUMBER" -> WorkflowValueType.NUMBER
-                        "BOOLEAN" -> WorkflowValueType.BOOLEAN
-                        else -> throw IllegalArgumentException("$path.outputs.$k: unknown value type")
-                    }
-                } ?: emptyMap()
+            outputs = parseOutputs(o, path)
         )
         else -> throw IllegalArgumentException("$path: unknown step kind '${o["kind"]}'")
     }
 }
+
+/** The declared output value types of a tool/script step, or empty when undeclared. */
+private fun parseOutputs(o: Map<String, MNode>, path: String): Map<String, WorkflowValueType> =
+    o.optObj("outputs", path)
+        ?.mapValues { (k, v) ->
+            when ((v as? MNode.Str)?.value) {
+                "TEXT" -> WorkflowValueType.TEXT
+                "NUMBER" -> WorkflowValueType.NUMBER
+                "BOOLEAN" -> WorkflowValueType.BOOLEAN
+                else -> throw IllegalArgumentException("$path.outputs.$k: unknown value type")
+            }
+        } ?: emptyMap()
 
 private fun parseCondition(o: Map<String, MNode>, path: String): WorkflowCondition {
     val b = o.reqObj("binding", path)

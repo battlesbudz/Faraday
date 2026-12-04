@@ -91,6 +91,15 @@ private fun toolReviewFingerprint(tool: McpTool): String = McpProtocol.schemaHas
 private fun toolSchemaHashes(tools: List<McpTool>): Map<String, String> =
     tools.associate { it.name to toolReviewFingerprint(it) }
 
+private fun authenticationHeaders(
+    credentials: McpCredentialStore,
+    authRef: String?
+): MutableMap<String, String> = mutableMapOf<String, String>().apply {
+    authRef?.let { ref ->
+        credentials.getSecret(ref)?.let { secret -> this["Authorization"] = "Bearer $secret" }
+    }
+}
+
 /** Hard cap on tools/list pages followed during one discovery (item 3). */
 internal const val MAX_TOOLS_LIST_PAGES = 20
 
@@ -295,10 +304,7 @@ class McpRegistry(
         val status = servers[serverId] ?: return McpServerStatus(
             McpServerConfig("unknown", "Unknown server", "", null, enabled = false),
             McpServerState.NOT_CONFIGURED, "No MCP server is configured with id '$serverId'.")
-        val headers = mutableMapOf<String, String>()
-        status.config.authRef?.let { ref ->
-            credentials.getSecret(ref)?.let { secret -> headers["Authorization"] = "Bearer $secret" }
-        }
+        val headers = authenticationHeaders(credentials, status.config.authRef)
         val initId = nextId()
         val initResponse = try {
             http.postForResponse(status.config.url, McpProtocol.initializeRequest(initId),
@@ -353,20 +359,12 @@ class McpRegistry(
                         changedToolNames = status.changedToolNames + changed,
                         protocolVersion = negotiation.protocolVersion,
                         sessionId = negotiation.sessionId))
-                } else if (status.pendingSchemaHash != null) {
-                    // The discovered list matches the reviewed fingerprint
-                    // again (the server reverted): clear the pending review
-                    // honestly. Nothing new was granted; the reviewed
-                    // baseline simply holds.
-                    put(serverId, status.copy(state = McpServerState.CONNECTED,
-                        explanation = "Connected: ${tools.size} tool(s) available.",
-                        tools = tools,
-                        enabledTools = status.enabledTools.intersect(currentNames),
-                        schemaHash = newListHash, toolSchemaHashes = newPerTool,
-                        changedToolNames = emptySet(), pendingSchemaHash = null,
-                        protocolVersion = negotiation.protocolVersion,
-                        sessionId = negotiation.sessionId))
                 } else {
+                    // Either the discovered list matches the reviewed
+                    // fingerprint again (the server reverted: clear the
+                    // pending review honestly — nothing new was granted,
+                    // the reviewed baseline simply holds) or there was
+                    // never a pending review: same connected state.
                     put(serverId, status.copy(state = McpServerState.CONNECTED,
                         explanation = "Connected: ${tools.size} tool(s) available.",
                         tools = tools,
@@ -392,10 +390,7 @@ class McpRegistry(
      */
     fun reestablishSession(serverId: String): Boolean {
         val status = servers[serverId] ?: return false
-        val headers = mutableMapOf<String, String>()
-        status.config.authRef?.let { ref ->
-            credentials.getSecret(ref)?.let { secret -> headers["Authorization"] = "Bearer $secret" }
-        }
+        val headers = authenticationHeaders(credentials, status.config.authRef)
         val initId = nextId()
         val initResponse = try {
             http.postForResponse(status.config.url, McpProtocol.initializeRequest(initId),
@@ -479,10 +474,7 @@ class McpInvoker(
                 "'${tool.name}' is not enabled on '${status.config.name}'. " +
                     "(${ProviderWireNames.describePricing(tool.pricing)})")
         }
-        val headers = mutableMapOf<String, String>()
-        status.config.authRef?.let { ref ->
-            credentials.getSecret(ref)?.let { secret -> headers["Authorization"] = "Bearer $secret" }
-        }
+        val headers = authenticationHeaders(credentials, status.config.authRef)
         status.sessionId?.let { headers[McpProtocol.SESSION_HEADER] = it }
         var response = postCall(status, tool, call.arguments, headers)
             ?: return ProviderCallResult.TypedError(ProviderErrorCode.NETWORK_ERROR,
@@ -495,10 +487,7 @@ class McpInvoker(
         // nothing to recover and the 404 stands as the error.
         if (response.status == 404 && status.sessionId != null &&
             registry.reestablishSession(call.provider.id)) {
-            val retryHeaders = mutableMapOf<String, String>()
-            status.config.authRef?.let { ref ->
-                credentials.getSecret(ref)?.let { secret -> retryHeaders["Authorization"] = "Bearer $secret" }
-            }
+            val retryHeaders = authenticationHeaders(credentials, status.config.authRef)
             registry.status(call.provider.id)?.sessionId?.let {
                 retryHeaders[McpProtocol.SESSION_HEADER] = it
             }

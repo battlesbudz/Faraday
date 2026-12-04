@@ -70,11 +70,9 @@ internal class WorkflowCoordinator(
 ) : ReminderScheduling {
     /** The runtime startup barrier invokes this once, before accepting alarm work. */
     fun recoverAfterRestart(): Boolean = try {
-        workflowLedger.recoverAfterRestart()
-        true
+        workflowLedger.recoverAfterRestart(); true
     } catch (failure: ToolTaskStorageException) {
-        reportError(failure.userMessage())
-        false
+        reportError(failure.userMessage()); false
     }
 
     /** M2: the workflow ledger shares the task ledger's durable store. */
@@ -199,15 +197,14 @@ internal class WorkflowCoordinator(
     /** Settings toggle: explicit enable/disable; disabling pauses affected unfinished work (D17). */
     fun setWorkflowEnabled(id: String, enabled: Boolean) {
         try {
+            val scheduler = WorkflowAlarmScheduler(appContext)
             if (enabled) {
                 val scheduled = workflowLedger.enable(id)
-                val scheduler = WorkflowAlarmScheduler(appContext)
                 for (occurrence in scheduled) {
                     try { scheduler.schedule(occurrence) } catch (_: Exception) { /* receipt kept; retry on launch */ }
                 }
             } else {
                 val result = workflowLedger.disable(id)
-                val scheduler = WorkflowAlarmScheduler(appContext)
                 for (occurrenceId in result.pausedOccurrenceIds) {
                     try { scheduler.cancel(occurrenceId) } catch (_: Exception) { }
                 }
@@ -242,31 +239,23 @@ internal class WorkflowCoordinator(
         }
     }
 
-    fun runWorkflowOccurrence(occurrence: WorkflowOccurrence) {
-        scope.launch {
-            // Blocking verification on IO through runInterruptible: scope
-            // cancellation (teardown) interrupts blocking waits; ordinary
-            // speech barge-in never cancels this scope, so accepted
-            // actions survive it.
-            runInterruptible(Dispatchers.IO) {
-                runOrResume(occurrence, resume = false, isCancelled = { !isActive })
-            }
-        }
-    }
+    fun runWorkflowOccurrence(occurrence: WorkflowOccurrence) = launchRunOrResume(occurrence, resume = false)
 
     /**
      * Finding 4 (timer continuation resume): continue a run from its saved
      * position with its saved progress. Completed steps are never re-run and
      * their outputs stay available for argument bindings.
      */
-    fun resumeWorkflowOccurrence(occurrence: WorkflowOccurrence) {
+    fun resumeWorkflowOccurrence(occurrence: WorkflowOccurrence) = launchRunOrResume(occurrence, resume = true)
+
+    private fun launchRunOrResume(occurrence: WorkflowOccurrence, resume: Boolean) {
         scope.launch {
             // Blocking verification on IO through runInterruptible: scope
             // cancellation (teardown) interrupts blocking waits; ordinary
             // speech barge-in never cancels this scope, so accepted
             // actions survive it.
             runInterruptible(Dispatchers.IO) {
-                runOrResume(occurrence, resume = true, isCancelled = { !isActive })
+                runOrResume(occurrence, resume = resume, isCancelled = { !isActive })
             }
         }
     }

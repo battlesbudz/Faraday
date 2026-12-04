@@ -57,27 +57,36 @@ object TaskProgressNotification {
         }
     }
 
-    /** Progress update for a running group. Silent; replaces the previous post for the group. */
-    fun postProgress(context: Context, projection: TaskStatusProjection): Boolean {
+    /**
+     * Post a notification built by [build] for [key]. Best-effort and
+     * honest: false when posting is not allowed or the post fails.
+     */
+    private fun postBuilt(context: Context, key: String, build: Notification.Builder.() -> Unit): Boolean {
         if (!canPost(context)) return false
         return runCatching {
             channel(context)
             val manager = manager(context) ?: return false
             val builder = Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_info_details)
-                .setContentTitle("Jarvis: ${projection.label}")
-                .setContentText(projection.statusLine)
-                .setOnlyAlertOnce(true)
-                // No setSilent: the IMPORTANCE_LOW channel delivers silently.
-                .setOngoing(true)
+                .apply(build)
                 .apply { openApp(context)?.let { setContentIntent(it) } }
-            if (projection.totalSteps > 0) {
-                builder.setProgress(projection.totalSteps, projection.completedSteps, false)
-            }
-            manager.notify(notificationId(projection.groupId), builder.build())
+            manager.notify(notificationId(key), builder.build())
             true
         }.getOrDefault(false)
     }
+
+    /** Progress update for a running group. Silent; replaces the previous post for the group. */
+    fun postProgress(context: Context, projection: TaskStatusProjection): Boolean =
+        postBuilt(context, projection.groupId) {
+            setContentTitle("Jarvis: ${projection.label}")
+            setContentText(projection.statusLine)
+            setOnlyAlertOnce(true)
+            // No setSilent: the IMPORTANCE_LOW channel delivers silently.
+            setOngoing(true)
+            if (projection.totalSteps > 0) {
+                setProgress(projection.totalSteps, projection.completedSteps, false)
+            }
+        }
 
     /** Terminal update for a finished/cancelled/failed group. Silent; auto-cancels on tap. */
     fun postFinished(context: Context, projection: TaskStatusProjection): Boolean =
@@ -92,23 +101,14 @@ object TaskProgressNotification {
     fun postCallEndResult(context: Context, taskId: String, title: String, text: String): Boolean =
         postResult(context, "call-end:$taskId", title, text)
 
-    private fun postResult(context: Context, key: String, title: String, text: String): Boolean {
-        if (!canPost(context)) return false
-        return runCatching {
-            channel(context)
-            val manager = manager(context) ?: return false
-            manager.notify(notificationId(key), Notification.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_menu_info_details)
-                .setContentTitle(title)
-                .setContentText(text.take(256))
-                .setStyle(Notification.BigTextStyle().bigText(text))
-                .setAutoCancel(true)
-                // No setSilent: the IMPORTANCE_LOW channel delivers silently.
-                .apply { openApp(context)?.let { setContentIntent(it) } }
-                .build())
-            true
-        }.getOrDefault(false)
-    }
+    private fun postResult(context: Context, key: String, title: String, text: String): Boolean =
+        postBuilt(context, key) {
+            setContentTitle(title)
+            setContentText(text.take(256))
+            setStyle(Notification.BigTextStyle().bigText(text))
+            setAutoCancel(true)
+            // No setSilent: the IMPORTANCE_LOW channel delivers silently.
+        }
 
     fun cancel(context: Context, groupId: String) {
         runCatching { manager(context)?.cancel(notificationId(groupId)) }

@@ -113,23 +113,19 @@ object CodeActionParser {
     private fun recover(body: String, thinking: String?, malformedNote: String?): CodeParseResult {
         val bare = CONTENT_BLOCK.find(body)?.groupValues?.get(1)
         if (bare != null && looksLikeHtml(bare)) {
-            return recovered(CodeAction.WriteFile(
-                CodeProjectStore.INDEX_FILE_NAME, envelopeBody(bare)),
+            return recoveredIndex(envelopeBody(bare),
                 CodeParseSource.RECOVERED_CONTENT_BLOCK, thinking)
         }
         val fenced = HTML_FENCE.find(body)?.groupValues?.get(1)
         if (fenced != null && looksLikeHtml(fenced)) {
-            return recovered(CodeAction.WriteFile(
-                CodeProjectStore.INDEX_FILE_NAME, envelopeBody(fenced)),
+            return recoveredIndex(envelopeBody(fenced),
                 CodeParseSource.RECOVERED_MARKDOWN_FENCE, thinking)
         }
         val docStart = htmlDocumentStart(body)
         if (docStart >= 0) {
             val docEnd = body.lastIndexOf("</html>", ignoreCase = true)
             if (docEnd > docStart) {
-                return recovered(CodeAction.WriteFile(
-                    CodeProjectStore.INDEX_FILE_NAME,
-                    body.substring(docStart, docEnd + "</html>".length)),
+                return recoveredIndex(body.substring(docStart, docEnd + "</html>".length),
                     CodeParseSource.RECOVERED_RAW_HTML, thinking)
             }
         }
@@ -142,11 +138,14 @@ object CodeActionParser {
         return CodeParseResult.Failed(reason, thinking)
     }
 
-    private fun recovered(
-        action: CodeAction.WriteFile,
+    /** One recovered `write_file` for `index.html`, from [content] as given. */
+    private fun recoveredIndex(
+        content: String,
         source: CodeParseSource,
         thinking: String?
-    ): CodeParseResult = CodeParseResult.Actions(listOf(action), source, thinking)
+    ): CodeParseResult = CodeParseResult.Actions(
+        listOf(CodeAction.WriteFile(CodeProjectStore.INDEX_FILE_NAME, content)), source, thinking
+    )
 
     private fun tagBody(inner: String, tag: String): String? =
         Regex("<$tag>(.*?)</$tag>", RegexOption.DOT_MATCHES_ALL).find(inner)?.groupValues?.get(1)

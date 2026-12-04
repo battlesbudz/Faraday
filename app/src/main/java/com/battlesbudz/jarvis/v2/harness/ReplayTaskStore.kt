@@ -52,9 +52,7 @@ class ReplayTaskStore(
 
     private fun pruneLocked() {
         val files = filesLocked()
-        if (files.size > maxTurns) {
-            files.take(files.size - maxTurns).forEach { it.delete() }
-        }
+        if (files.size > maxTurns) files.take(files.size - maxTurns).forEach { it.delete() }
     }
 
     companion object {

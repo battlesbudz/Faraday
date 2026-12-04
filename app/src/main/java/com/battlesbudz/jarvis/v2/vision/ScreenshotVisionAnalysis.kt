@@ -120,14 +120,10 @@ private fun isNonBlank(bitmap: Bitmap): Boolean {
     val xStep = maxOf(1, bitmap.width / 32)
     val yStep = maxOf(1, bitmap.height / 32)
     val samples = ArrayList<Int>()
-    var y = 0
-    while (y < bitmap.height) {
-        var x = 0
-        while (x < bitmap.width) {
+    for (y in 0 until bitmap.height step yStep) {
+        for (x in 0 until bitmap.width step xStep) {
             samples += bitmap.getPixel(x, y)
-            x += xStep
         }
-        y += yStep
     }
     return hasVisibleContent(samples.toIntArray())
 }

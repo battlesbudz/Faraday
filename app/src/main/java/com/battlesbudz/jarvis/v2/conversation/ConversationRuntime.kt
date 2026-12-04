@@ -102,6 +102,9 @@ internal class ConversationCoordinator(
         // busy check cannot fix this; the gate is the one serialization point.
         // Voice and accepted-action turns skip the gate: their caller holds
         // the model lease for the whole turn.
+        fun busyRejection(failure: String, message: String) {
+            reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, failure); reply.finish(message); reply.finishBenchmark()
+        }
         if (input.voiceAudio == null && input.frozenActionPlan == null && !input.callOwned) {
             when (admitConversationTurn(
                 acquireGate = modelSession.tryBeginModelOperation,
@@ -110,22 +113,19 @@ internal class ConversationCoordinator(
             )) {
                 ConversationAdmission.ADMITTED -> Unit
                 ConversationAdmission.GATE_BUSY -> {
-                    reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, "model_operation_busy")
-                    reply.finish("A voice or model operation is still active. Please finish it first.")
-                    reply.finishBenchmark()
+                    busyRejection("model_operation_busy",
+                        "A voice or model operation is still active. Please finish it first.")
                     return null
                 }
                 ConversationAdmission.SESSION_BUSY -> {
-                    reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, "conversation_busy")
-                    reply.finish("The previous response is still finishing. Please try again in a moment.")
-                    reply.finishBenchmark()
+                    busyRejection("conversation_busy",
+                        "The previous response is still finishing. Please try again in a moment.")
                     return null
                 }
             }
         } else if (!ConversationWork.activeJobs.compareAndSet(0, 1)) {
-            reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, "conversation_busy")
-            reply.finish("The previous response is still finishing. Please try again in a moment.")
-            reply.finishBenchmark()
+            busyRejection("conversation_busy",
+                "The previous response is still finishing. Please try again in a moment.")
             return null
         }
         runCatching { onTurnStarted() }

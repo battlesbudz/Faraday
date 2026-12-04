@@ -272,6 +272,10 @@ internal class ModelSetupOperations(
 
     private val downloadGeneration = DownloadGenerationGate()
 
+    /** A generation-gated callback: only the newest download invocation publishes. */
+    private fun <T> liveCallback(generation: Int, callback: (T) -> Unit): (T) -> Unit =
+        { value -> if (downloadGeneration.isCurrent(generation)) callback(value) }
+
     fun download(
         spec: LocalModelSpec,
         onProgress: (Long, Long) -> Unit,
@@ -285,12 +289,8 @@ internal class ModelSetupOperations(
         val liveProgress: (Long, Long) -> Unit = { downloaded, total ->
             if (downloadGeneration.isCurrent(generation)) onProgress(downloaded, total)
         }
-        val liveReport: (String) -> Unit = { message ->
-            if (downloadGeneration.isCurrent(generation)) report(message)
-        }
-        val liveFinished: (String) -> Unit = { message ->
-            if (downloadGeneration.isCurrent(generation)) onFinished(message)
-        }
+        val liveReport: (String) -> Unit = liveCallback(generation, report)
+        val liveFinished: (String) -> Unit = liveCallback(generation, onFinished)
         val request = OneTimeWorkRequestBuilder<JarvisModelSetupWorker>()
             .setInputData(workDataOf("model_id" to spec.id,
                 "prepare_voice" to (spec.id == store.selectedModel().id)))

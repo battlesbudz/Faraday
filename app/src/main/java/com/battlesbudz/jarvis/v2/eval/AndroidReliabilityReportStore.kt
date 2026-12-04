@@ -43,14 +43,9 @@ class AndroidReliabilityReportStore(context: Context) : ReliabilityReportStore {
     }
 
     override fun clear(modelId: String) {
-        prefs.edit()
-            .remove(key(modelId, "percent"))
-            .remove(key(modelId, "passed"))
-            .remove(key(modelId, "total"))
-            .remove(key(modelId, "summary"))
-            .remove(key(modelId, "ran_at"))
-            .remove(key(modelId, "fingerprint"))
-            .remove(key(modelId, "suite_version"))
-            .apply()
+        val editor = prefs.edit()
+        listOf("percent", "passed", "total", "summary", "ran_at", "fingerprint", "suite_version")
+            .forEach { editor.remove(key(modelId, it)) }
+        editor.apply()
     }
 }

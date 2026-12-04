@@ -23,20 +23,17 @@ class PipelineBenchmarkArchive(
     }
     internal val envelopeBytes: Int get() = PREFIX.toByteArray(Charsets.UTF_8).size + SUFFIX.length
 
-    fun read(): Loaded {
-        if (!file.exists()) return Loaded(emptyList())
-        return try {
-            require(file.length() <= maxBytes) { "Benchmark archive exceeds its size limit" }
-            val root = JSONObject(file.readText(Charsets.UTF_8))
-            require(root.getInt("schemaVersion") == 1) { "Unsupported benchmark archive version" }
-            val array = root.getJSONArray("samples")
-            require(array.length() <= maxRecords) { "Benchmark archive exceeds its record limit" }
-            Loaded(bound((0 until array.length()).map { PipelineBenchmarkTurn.read(array.getJSONObject(it)) }))
-        } catch (_: Exception) {
-            // Keep bounded corrupt evidence separate; never echo archive contents into diagnostics.
-            if (file.length() <= maxBytes) runCatching { Files.move(file.toPath(), File(file.parentFile, "${file.name}.corrupt").toPath(), StandardCopyOption.REPLACE_EXISTING) }
-            Loaded(emptyList(), "Stored benchmark records could not be read. Recording new samples; the bounded archive was retained for diagnosis.")
-        }
+    fun read(): Loaded = if (!file.exists()) Loaded(emptyList()) else try {
+        require(file.length() <= maxBytes) { "Benchmark archive exceeds its size limit" }
+        val root = JSONObject(file.readText(Charsets.UTF_8))
+        require(root.getInt("schemaVersion") == 1) { "Unsupported benchmark archive version" }
+        val array = root.getJSONArray("samples")
+        require(array.length() <= maxRecords) { "Benchmark archive exceeds its record limit" }
+        Loaded(bound((0 until array.length()).map { PipelineBenchmarkTurn.read(array.getJSONObject(it)) }))
+    } catch (_: Exception) {
+        // Keep bounded corrupt evidence separate; never echo archive contents into diagnostics.
+        if (file.length() <= maxBytes) runCatching { Files.move(file.toPath(), File(file.parentFile, "${file.name}.corrupt").toPath(), StandardCopyOption.REPLACE_EXISTING) }
+        Loaded(emptyList(), "Stored benchmark records could not be read. Recording new samples; the bounded archive was retained for diagnosis.")
     }
 
     fun bound(samples: List<PipelineBenchmarkTurn>): List<PipelineBenchmarkTurn> {

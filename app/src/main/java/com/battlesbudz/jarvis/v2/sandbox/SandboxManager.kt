@@ -190,9 +190,7 @@ class SandboxManager(private val context: Context) {
     /** Closes every sandbox session (Reset and shutdown paths). */
     fun closeAllSessions() {
         val copy = synchronized(sessions) { sessions.toList() }
-        for (session in copy) {
-            SessionManager.get().close(session)
-        }
+        copy.forEach { SessionManager.get().close(it) }
     }
 
     /**

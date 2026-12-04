@@ -258,15 +258,13 @@ class PhoneVisionClient(
         )
     }
 
-    private fun parseJson(body: String, endpoint: String): JSONObject {
-        return try {
-            JSONObject(body)
-        } catch (error: Exception) {
-            throw PhoneVisionException(
-                "Phone Inference server returned an unexpected response " +
-                    "($endpoint body is not JSON: ${body.take(120)})."
-            )
-        }
+    private fun parseJson(body: String, endpoint: String): JSONObject = try {
+        JSONObject(body)
+    } catch (error: Exception) {
+        throw PhoneVisionException(
+            "Phone Inference server returned an unexpected response " +
+                "($endpoint body is not JSON: ${body.take(120)})."
+        )
     }
 
     private fun readBody(connection: HttpURLConnection, code: Int): String {
