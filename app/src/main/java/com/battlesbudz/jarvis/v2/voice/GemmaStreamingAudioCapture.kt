@@ -14,10 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** Turn-owned adapter. Capture observes retained bytes; only a joined complete
- * request can expose immutable SDK content. No microphone or tool authority.
- * Route B Option A: when [provisionalRowSink] is set, rows of encoder steps
- * completed during capture are forwarded to it as they accumulate; the sink
- * must be non-blocking and must never throw back into the encoder worker. */
+ * request can expose immutable SDK content. No microphone or tool authority. */
 internal class GemmaStreamingAudioCapture(
     private val artifact: GemmaStreamingArtifactStore.Lease,
     turnId: String,
@@ -63,17 +60,7 @@ internal class GemmaStreamingAudioCapture(
         // byte budget bounds data events; leave room for seal/control events too.
         maxEvents = PREPARATION_MAX_EVENTS,
         onWork = onEncoderWork,
-        onProvisionalRows = { _, snapshot -> provisionalRowSink?.invoke(snapshot) },
     )
-
-    /**
-     * Route B Option A consumer for provisional encoder rows, invoked on the
-     * encoder worker thread between appends. Set before capture starts (the
-     * priming owner on an eligible turn, or the diagnostics spike); null
-     * disables the surface and capture behaves exactly as before.
-     */
-    @Volatile
-    var provisionalRowSink: ((RetainedPcmEncoderWorker.ProvisionalRows) -> Unit)? = null
 
     override fun onPcm(retainedPcm16: ByteArray) = worker.onPcm(retainedPcm16)
     override fun onCandidateDiscarded() = worker.onCandidateDiscarded()
