@@ -111,7 +111,12 @@ class ReplyInterruptionTest {
         var stopped = 0
         val completion = CapturedVoiceTurn("unverified machine transcript at completion", byteArrayOf(1, 2, 3, 4))
         val outcome = runInterruptibleReply(
-            reply = { playbackStarted.complete(Unit); awaitCancellation() },
+            // The reply is still playing when the capture completes, but it
+            // does complete: Finished carries the reply's own result, so no
+            // outcome can exist before then (the production handoff path
+            // awaits the reply the same way). A never-completing reply here
+            // deadlocked this test and stalled the full suite.
+            reply = { playbackStarted.complete(Unit); delay(50); "answer completed" },
             listen = { confirm ->
                 playbackStarted.await()
                 val hasAudiblePlayback = false
@@ -133,6 +138,7 @@ class ReplyInterruptionTest {
         assertEquals(0, stopped)
         assertTrue(marks.isEmpty())
         val finished = outcome as ReplyOutcome.Finished
+        assertEquals("answer completed", finished.value)
         assertNotNull(finished.followup)
         assertEquals(completion, finished.followup)
     }
