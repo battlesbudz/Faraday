@@ -44,8 +44,7 @@ internal suspend fun directAudioCaptionVerdict(asrTranscript: String?,
     classify: suspend (String) -> FrontDoorVerdict?): FrontDoorVerdict? {
     val text = asrTranscript?.takeIf { com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(it) }
     if (text != null) {
-        val verdict = classify(text) ?: return null
-        return if (verdict.cold) verdict.copy(decision = verdict.decision.copy(toolsOffered = false)) else verdict
+        return classify(text)
     }
     if (asrTranscript == null) return null
     return FrontDoorVerdict(FrontDoorDecision("nonverbal_caption", 0.0, 0.0, 0.0,

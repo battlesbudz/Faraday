@@ -537,7 +537,7 @@ class ConversationGenerationTest {
         val (draft, backend) = generate()
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.startsWith(backend.requests.first().prompt + "\nThe previous output"))
-        assertEquals(listOf(false, false), backend.tools)
+        assertEquals(listOf(false), backend.tools) // One ordinary-text mode certification covers the retry.
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
         assertEquals("A fresh answer.", draft.generated.text)
         assertNull(draft.actionResultMessage)
@@ -551,7 +551,7 @@ class ConversationGenerationTest {
         assertSame(audio, backend.requests.last().audio)
         // Direct-audio uses one system-plus-tools native configuration for the
         // entire call. App authorization stays verdict-bound after decoding.
-        assertEquals(listOf(true, true), backend.tools)
+        assertEquals(listOf(true), backend.tools) // One direct-audio mode certification covers the retry.
         assertTrue("No-transcript direct audio keeps tools on for its first authoritative generation",
             backend.tools.first())
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
@@ -560,7 +560,8 @@ class ConversationGenerationTest {
     @Test fun directAudioChatVerdictKeepsUnifiedNativeToolsButBlocksPerTurnToolAuthorization() = runBlocking {
         val events = mutableListOf<String>()
         val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
-            backend = Backend(events, emitToolCallWhenDisabled = false),
+            backend = Backend(events, emitToolCallWhenDisabled = false,
+                scriptedResults = listOf(GenerationResult("A fresh answer.", 1, null))),
             asrTranscript = "Hello there", frontDoor = frontDoorVerdict(toolsOffered = false,
                 actIntended = false))
         assertEquals("A fresh answer.", draft.generated.text)
@@ -996,7 +997,7 @@ class ConversationGenerationTest {
         val draft = generateWithBackend(backend, null)
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("tool-call markup"))
-        assertEquals(listOf(false, false), backend.tools)
+        assertEquals(listOf(false), backend.tools) // Claim regeneration reuses the certified mode.
         assertEquals("The note says hello.", draft.generated.text)
         assertNull(draft.actionResultMessage)
         val final = ConversationFinalizer.resolve(AssistantText.forDisplay(draft.generated.text),

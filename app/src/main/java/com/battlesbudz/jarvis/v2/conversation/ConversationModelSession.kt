@@ -63,8 +63,17 @@ internal class ConversationModelSession(
     }
 
     suspend fun ensureMode(engine: ConversationBackend, mode: NativeConversationMode): Boolean {
-        beforeNativeMutation()
         val liveTag = engine.liveConversationModeTag
+        val desiredTools = selectedModel().supportsTools &&
+            (mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO)
+        // Unified direct-audio mode keeps its native tool declarations across
+        // turns. A repeated certification is not a native mutation and must
+        // not drain/reset the resident call or a matching pause speculation.
+        // Backends without a mode tag retain the same no-op guarantee when
+        // their observable tool policy already matches.
+        val modeMayChange = liveTag != mode &&
+            (liveTag != null || engine.toolsEnabled != desiredTools)
+        if (modeMayChange) beforeNativeMutation()
         val liveMismatch = liveTag != null && liveTag != mode
         val changed = if (liveMismatch) engine.resetForConfirmedHistoryAndEnsureMode(mode,
             "owner_live_mode_mismatch") else engine.ensureMode(mode)

@@ -290,9 +290,10 @@ class AudioTurnCapture(
                         // (build 1697, call ee63fa69). A genuine onset still invalidates
                         // once the detector confirms it (96 ms confirmation window).
                         if (pendingEndpoint && decision.isSpeech) {
-                            val segmented = transcriber as? SegmentedTranscriber
-                            segmented?.resumeAfterEndpoint()
-                            resumedProposalSegmentCount = segmented?.segments
+                            // pendingEndpoint is only an audio-time drain marker. The
+                            // transcriber has not been sealed yet, so resumed speech
+                            // continues in the existing segment without a resume call.
+                            resumedProposalSegmentCount = (transcriber as? SegmentedTranscriber)?.segments
                             pendingEndpoint = false
                             asrRecoveryAttempts = 0
                             finalNativeEndpointGuard = null
@@ -643,18 +644,16 @@ class AudioTurnCapture(
                                 captionOnly -> "clean_native_idle_finalized"
                                 else -> "worker_busy_or_unsupported"
                             }
-                            // A deferred proposal has already sealed this segment. At a
-                            // guarded endpoint its post-proposal frames were held outside
-                            // ASR, so commit the proposal and feed that tail into a fresh
-                            // segment before producing the final record. Confirmed resumed
-                            // speech clears pendingEndpoint and moves the buffer into
+                            // At a guarded endpoint post-proposal frames were held outside
+                            // ASR. The transcriber remains live until finish() below, so
+                            // feed that tail into its current segment before the final
+                            // record. Confirmed resumed speech moves the buffer into
                             // resumedAudio earlier in this frame; that transition is
                             // mutually exclusive with this rescue.
                             val rescuePendingTail = pendingEndpoint && reason != "trailing_silence"
                             if (rescuePendingTail) {
                                 val segmented = transcriber as? SegmentedTranscriber
                                 if (segmented != null) {
-                                    segmented.resumeAfterEndpoint()
                                     val tail = pendingAudio.snapshot()
                                     transcriber?.observeSpeech(true)
                                     if (tail.isNotEmpty()) transcriber?.accept(tail, allowPartial = false)
@@ -773,8 +772,9 @@ class AudioTurnCapture(
                                 finalTranscript.isBlank() -> "final_decode_empty"
                                 else -> "final_decode_text"
                             }
-                            if (nonverbal) log("final_transcript_disposition=$finalTranscriptDisposition finalizedDecodeChars=${resolvedFinal.length} " +
-                                (if (captionOnly) "nonverbal_caption ignored=true original_audio_retained=true" else "nonverbal_candidate ignored=true destination=none microphone=kept_open"))
+                            if (nonverbal) log((if (captionOnly) "nonverbal_caption" else "nonverbal_candidate") +
+                                " ignored=true destination=${if (captionOnly) "retained_audio" else "none"} microphone=kept_open " +
+                                "final_transcript_disposition=$finalTranscriptDisposition finalizedDecodeChars=${resolvedFinal.length}")
                             if (transcriber != null && transcriber?.retryEmptyFinal != false && finalTranscript.isBlank() && !allowAudioOnlyTurns && !nonverbal && recognitionIssue == null &&
                                 asrRecoveryAttempts < MAX_ASR_RECOVERY_ATTEMPTS) {
                                 val candidate = recoveryAudio.snapshot()

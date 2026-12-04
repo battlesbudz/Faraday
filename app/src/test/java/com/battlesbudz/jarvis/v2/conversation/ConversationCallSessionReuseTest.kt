@@ -126,7 +126,12 @@ class ConversationCallSessionReuseTest {
         val prompt = backend.requests.single()
         assertTrue(prompt.contains(VoiceResponsePolicy.instructions))
         assertFalse(prompt.contains(GemmaAudioInputPolicy.REQUEST))
-        assertTrue(prompt.length > 1_200)
+        // The old 1,200-char floor counted the request boilerplate that A5
+        // removed from user-role text. The fresh seed still carries the full
+        // voice instructions and the empty current-user boundary.
+        assertTrue(prompt.startsWith(VoiceResponsePolicy.instructions))
+        assertTrue(prompt.contains("Current user message:\n"))
+        assertTrue(prompt.length > VoiceResponsePolicy.instructions.length)
         assertEquals(listOf(true), backend.tools)
     }
 

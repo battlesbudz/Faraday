@@ -257,7 +257,7 @@ class VisionPerceptionClaimTest {
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.contains("cannot see anything right now"))
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
-        assertEquals(listOf(false, false), backend.tools)
+        assertEquals(listOf(false), backend.tools) // The reset preserves the already-certified text mode.
         assertEquals(HONEST_REGEN, draft.generated.text)
         assertNull(draft.actionResultMessage)
     }

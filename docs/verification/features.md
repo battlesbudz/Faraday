@@ -5575,6 +5575,15 @@ present; length budget), and `ConversationPromptBuilderTest`
 (resident assembly returns only the current message; non-resident
 assembly unchanged).
 
+Direct-audio mode is certified once at the turn boundary; app-side
+authorization still comes from that turn's verdict. A retry clears
+conversation history and re-seeds the prompt while retaining the
+already-certified native mode, so it does not repeat a tools-mode
+transition or add a reset beyond the retry's history reset. Fresh direct-audio
+seeds contain the voice instructions and an empty user-message
+boundary; their size is no longer measured against the removed
+user-role request boilerplate.
+
 Not established by this entry: everything on a phone. Cross-turn
 reuse is bridge-supported for cleanly completed turns (the vendored
 LiteRT-LM patch's reuse guard forbids sends only after a cancelled

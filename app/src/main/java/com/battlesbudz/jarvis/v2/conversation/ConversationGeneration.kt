@@ -103,7 +103,6 @@ internal class ConversationGeneration(
             (routed.actionPlan is ActionTurnPlan.Ready || frontDoorAllowsTools)
         val nativeMode = certifiedModeForTurn(directAudio, allowTools)
         turnOwnership?.checkCurrent()
-        invocation.nativeSpeculation?.beforeNativeMutation()
         val modeChanged = modelSession.ensureMode(engine, nativeMode)
         diagnostics.summary("Native conversation mode certified=${nativeMode.name.lowercase()} " +
             "live=${engine.liveConversationModeTag?.name?.lowercase() ?: "uncreated"} " +
@@ -351,7 +350,6 @@ internal class ConversationGeneration(
         if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY) {
             diagnostics.summary("Generation outcome=EMPTY recovery=one_full_seed_resubmission")
             modelSession.resetForConfirmedHistory("empty_generation_retry")
-            modelSession.ensureMode(engine, nativeMode)
             generated = try {
                 input.retry(engine, fullPromptText ?: submission.text, { token -> telemetry.token(token); stream.accept(token) })
             } catch (error: Throwable) {
@@ -372,7 +370,6 @@ internal class ConversationGeneration(
                 if (routed.plan.kind == com.battlesbudz.jarvis.v2.ai.TurnKind.FACTUAL_LOCAL_FIRST) {
                     diagnostics.summary("Generation outcome=EMPTY recovery=reference_eligible_final_resubmission")
                     modelSession.resetForConfirmedHistory("empty_generation_reference_retry")
-                    modelSession.ensureMode(engine, nativeMode)
                     generated = input.retry(engine, fullPromptText ?: submission.text,
                         { token -> telemetry.token(token); stream.accept(token) })
                 }
@@ -814,7 +811,6 @@ internal class ConversationGeneration(
         diagnostics.summary("Tool call parse failure discarded call=${salvaged?.name ?: "unparseable"} " +
             "policy=regenerate_without_tools")
         modelSession.reset()
-        modelSession.ensureMode(engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val retryPrompt = prompt + "\nThe previous output contained a tool call that could not be read. " +
             "Answer the user's current message directly as normal text. Do not call a tool."
@@ -828,7 +824,6 @@ internal class ConversationGeneration(
             AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
         val answer = draft.answer
         modelSession.reset()
-        modelSession.ensureMode(answer.engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         diagnostics.summary("Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=false")
         val rejectionRecord = toolRejectionPromptBlock(draft.toolRejections)
         val prompt = fullPrompt + "\nThe previous output contained an invalid tool call. Answer the user's current message directly as normal text. Do not call a tool." + rejectionRecord
@@ -859,7 +854,6 @@ internal class ConversationGeneration(
             draft.generated.toolCalls.isNotEmpty()) return
         if (!ToolCallMarkup.contains(draft.generated.text)) return
         modelSession.reset()
-        modelSession.ensureMode(answer.engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         diagnostics.summary("Legacy tool markup in text draft policy=regenerate_without_tools")
         val prompt = fullPrompt + "\nThe previous output contained tool-call markup instead of an answer. " +
@@ -897,7 +891,6 @@ internal class ConversationGeneration(
         if (!AudioAccessRefusal.isRefusal(AssistantText.forDisplay(draft.generated.text))) return
         val answer = draft.answer
         modelSession.reset()
-        modelSession.ensureMode(answer.engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + AudioAccessRefusal.CORRECTION
         answer.audioRefusalStreamGate?.beginReplacement()
@@ -933,7 +926,6 @@ internal class ConversationGeneration(
         if ((!hasRejections && !actionIntended) || !ActionCompletionClaim.isClaim(AssistantText.forDisplay(draft.generated.text))) return
         val answer = draft.answer
         modelSession.reset()
-        modelSession.ensureMode(answer.engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + ActionCompletionClaim.CORRECTION + toolRejectionPromptBlock(draft.toolRejections)
         val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
@@ -1008,7 +1000,6 @@ internal class ConversationGeneration(
         }
         val triggerName = VisionPerceptionClaim.triggerName(trigger)
         modelSession.reset()
-        modelSession.ensureMode(answer.engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + VisionPerceptionClaim.CORRECTION
         val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
@@ -1047,7 +1038,6 @@ internal class ConversationGeneration(
         if (!MemoryDisregard.isDisregard(AssistantText.forDisplay(draft.generated.text), userPrompt)) return
         val answer = draft.answer
         modelSession.reset()
-        modelSession.ensureMode(answer.engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = answer.submittedPrompt + MemoryDisregard.CORRECTION
         val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
@@ -1089,7 +1079,6 @@ internal class ConversationGeneration(
         if (uncovered.isEmpty()) return
         val answer = draft.answer
         modelSession.reset()
-        modelSession.ensureMode(answer.engine, if (input.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         // A large packet on a broad question corrects toward the most
         // important facts (at most ten, woven in), not toward a recital of

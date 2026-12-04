@@ -238,9 +238,10 @@ class VoiceSessionController(
         val index = call.transcript.indexOfFirst { it.replyId == replyId }
         if (index < 0) return
         val original = call.transcript[index]
-        val transformed = transform(original).withCaptureId(original.captureId)
-        val entry = if (transformed.role == "Jarvis") transformed.copy(metrics =
-            (transformed.metrics ?: com.battlesbudz.jarvis.v2.diagnostics.ReplyMetrics.unavailable).withOutputText(transformed.text)) else transformed
+        val transformed = transform(original)
+        val entry = (if (transformed.role == "Jarvis") transformed.copy(metrics =
+            (transformed.metrics ?: com.battlesbudz.jarvis.v2.diagnostics.ReplyMetrics.unavailable).withOutputText(transformed.text)) else transformed)
+            .withCaptureId(original.captureId)
         if (entry == call.transcript[index]) return
         val entries = call.transcript.toMutableList().also { it[index] = entry }
         val updated = call.copy(transcript = entries)
