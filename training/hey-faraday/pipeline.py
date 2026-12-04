@@ -54,10 +54,6 @@ HARD_NEGATIVE_PHRASES = [
     "michael faraday",
     "faraday cage",
     "a fair day",
-    "hey fairy day",
-    "hey harry day",
-    "faraday's law",
-    "the faraday cage",
 ]
 
 
@@ -188,22 +184,25 @@ def stage_generate(args):
         shutil.move(str(wav), EVAL_POS_DIR / wav.name)
     log(f"held out {len(held_out)} eval positives; {len(wavs) - len(held_out)} remain for training")
 
-    variant_count = max(250, args.samples // 8)
-    for variant in SPELLING_CANDIDATES:
-        if variant == spelling:
-            continue
-        variant_dir = WORK / "variant_samples" / variant.replace(" ", "_")
-        variant_wavs = generate_samples(variant, variant_count, 50, variant_dir)
-        for wav in variant_wavs:
-            shutil.move(
-                str(wav),
-                SAMPLES_DIR / f"variant_{variant.replace(' ', '_')}_{wav.name}",
-            )
-        log(f"alternate spelling {variant!r}: {len(variant_wavs)} training clips")
-    log(f"generated {variant_count} clips for each alternate spelling")
+    if os.environ.get("WW_VARIANTS") == "1":
+        variant_count = max(250, args.samples // 8)
+        for variant in SPELLING_CANDIDATES:
+            if variant == spelling:
+                continue
+            variant_dir = WORK / "variant_samples" / variant.replace(" ", "_")
+            variant_wavs = generate_samples(variant, variant_count, 50, variant_dir)
+            for wav in variant_wavs:
+                shutil.move(
+                    str(wav),
+                    SAMPLES_DIR / f"variant_{variant.replace(' ', '_')}_{wav.name}",
+                )
+            log(f"alternate spelling {variant!r}: {len(variant_wavs)} training clips")
+        log(f"generated {variant_count} clips for each alternate spelling")
+    else:
+        log("variant-spelling positives skipped (WW_VARIANTS not set)")
 
     total_neg = 0
-    per_phrase = min(400, max(250, args.samples // 40))
+    per_phrase = min(250, max(50, args.samples // 8))
     for phrase in HARD_NEGATIVE_PHRASES:
         generate_samples(phrase, per_phrase, 50, NEG_CLIPS_DIR / phrase.replace(" ", "_"))
         total_neg += per_phrase

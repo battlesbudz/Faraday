@@ -48,3 +48,9 @@ Adds alternate-spelling and diverse Piper voice positives, expands the
 hard-negative phrases, and makes mined-negative phase 2 opt-in with
 `WW_PHASE2=1`. Training weights can be overridden with
 `WW_NEG_CLASS_WEIGHT`, `WW_POS_SAMPLING_WEIGHT`, and `WW_GEN_NEG_PENALTY`.
+
+## Round 2 attempt 5
+
+Alternate-spelling positives are opt-in with `WW_VARIANTS=1`. Hard negatives
+are reverted to the 11-phrase set at 250 clips per phrase; Piper training
+positives and opt-in phase 2 are retained.
