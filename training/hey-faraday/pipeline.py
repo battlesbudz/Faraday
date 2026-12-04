@@ -632,6 +632,16 @@ def stage_features(args):
             shutil.copy(str(wav), flat_neg / f"{wav.parent.name}_{wav.name}")
     _make_feature_set(flat_neg, WORK / "generated_negative_features", augmenter)
 
+    # Committed false-accept clips mined from eval-disjoint held-out speech.
+    mined_negatives = Path(__file__).resolve().parent / "mined-negatives"
+    if mined_negatives.exists() and any(mined_negatives.glob("*.wav")):
+        _make_feature_set(mined_negatives, WORK / "mined_negative_features", augmenter)
+        (WORK / "mined_negatives_included.txt").write_text("yes")
+        log("mined negative set included")
+    else:
+        (WORK / "mined_negatives_included.txt").write_text("no")
+        log("mined negative set SKIPPED: no committed WAV clips found")
+
     # Pre-generated negative spectrogram sets (upstream HF dataset).
     neg_root = WORK / "negative_datasets"
     if not neg_root.exists():
@@ -731,6 +741,19 @@ def stage_train(args):
                 "truncation_strategy": "random",
                 "type": "mmap",
             },
+        )
+    if (WORK / "mined_negatives_included.txt").exists() and (
+        WORK / "mined_negatives_included.txt"
+    ).read_text().strip() == "yes":
+        features.append(
+            {
+                "features_dir": "mined_negative_features",
+                "sampling_weight": 10.0,
+                "penalty_weight": 1.0,
+                "truth": False,
+                "truncation_strategy": "truncate_start",
+                "type": "mmap",
+            }
         )
     config = {
         "window_step_ms": 10,

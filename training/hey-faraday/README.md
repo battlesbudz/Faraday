@@ -61,3 +61,9 @@ Adds deterministic rate-perturbed positives: 0.65×, 0.75×, 0.85× and 1.2×
 duration copies of about 42% of training positives. The workflow exposes
 positive sampling weight, negative class weight and generated-negative penalty
 as inputs.
+
+## Round 2 attempt 7
+
+Adds 33 false-accept windows mined by the attempt-6 model from eval-disjoint
+held-out speech under `mined-negatives/`; they are trained as a sampling-weight-10
+negative set in the main mix.
