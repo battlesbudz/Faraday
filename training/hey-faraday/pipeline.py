@@ -221,7 +221,7 @@ def _add_rate_perturbed_positives():
     from scipy.signal import resample_poly
 
     rng = np.random.default_rng(20261203)
-    factors = {"0.6": (3, 5), "0.7": (7, 10), "0.8": (4, 5), "1.2": (6, 5)}
+    factors = {"0.65": (13, 20), "0.75": (3, 4), "0.85": (17, 20), "1.2": (6, 5)}
     counts = {factor: 0 for factor in factors}
     # Snapshot before writing so generated rate_ files are never perturbed again.
     sources = sorted(SAMPLES_DIR.glob("*.wav"))
@@ -231,7 +231,7 @@ def _add_rate_perturbed_positives():
             continue
         draw = rng.random()
         if draw < 0.30:
-            factor = str(rng.choice(("0.6", "0.7", "0.8")))
+            factor = str(rng.choice(("0.65", "0.75", "0.85")))
         elif draw < 0.42:
             factor = "1.2"
         else:
@@ -319,9 +319,9 @@ def _generate_piper_training_positives():
             if name in multi_speaker_voices:
                 render_jobs = (
                     (speaker_id, scale, i)
-                    for speaker_id in range(60)
+                    for speaker_id in range(16)
                     for scale in ("0.95", "1.05")
-                    for i in range(2)
+                    for i in range(4)
                 )
             else:
                 render_jobs = (
@@ -580,6 +580,30 @@ def _notebook_augmenter():
     )
 
 
+def _dry_augmenter():
+    from microwakeword.audio.augmentation import Augmentation
+
+    return Augmentation(
+        augmentation_duration_s=3.2,
+        augmentation_probabilities={
+            "SevenBandParametricEQ": 0.0,
+            "TanhDistortion": 0.0,
+            "PitchShift": 0.0,
+            "BandStopFilter": 0.0,
+            "AddColorNoise": 0.0,
+            "AddBackgroundNoise": 0.0,
+            "Gain": 1.0,
+            "RIR": 0.0,
+        },
+        impulse_paths=[str(WORK / "mit_rirs")],
+        background_paths=[str(WORK / "fma_16k"), str(WORK / "audioset_16k")],
+        background_min_snr_db=-5,
+        background_max_snr_db=10,
+        min_jitter_s=0.195,
+        max_jitter_s=0.205,
+    )
+
+
 def _make_feature_set(clips_dir, out_dir, augmenter):
     import os
 
@@ -623,6 +647,7 @@ def stage_features(args):
 
     augmenter = _notebook_augmenter()
     _make_feature_set(SAMPLES_DIR, WORK / "generated_augmented_features", augmenter)
+    _make_feature_set(SAMPLES_DIR, WORK / "generated_dry_features", _dry_augmenter())
 
     # Hard negatives: one Clips over all confusable-phrase clips.
     flat_neg = WORK / "generated_negatives_flat"
@@ -696,6 +721,14 @@ def stage_train(args):
             "type": "mmap",
         },
         {
+            "features_dir": "generated_dry_features",
+            "sampling_weight": 3.0,
+            "penalty_weight": 1.0,
+            "truth": True,
+            "truncation_strategy": "truncate_start",
+            "type": "mmap",
+        },
+        {
             "features_dir": "generated_negative_features",
             "sampling_weight": 5.0,
             "penalty_weight": generated_negative_penalty,
@@ -748,7 +781,7 @@ def stage_train(args):
         features.append(
             {
                 "features_dir": "mined_negative_features",
-                "sampling_weight": 5.0,
+                "sampling_weight": 10.0,
                 "penalty_weight": 1.0,
                 "truth": False,
                 "truncation_strategy": "truncate_start",

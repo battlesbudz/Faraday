@@ -68,9 +68,9 @@ Adds 33 false-accept windows mined by the attempt-6 model from eval-disjoint
 held-out speech under `mined-negatives/`; they are trained as a sampling-weight-10
 negative set in the main mix.
 
-## Round 2 attempt 8
+## Round 2 attempt 9
 
-Halves the mined-negative sampling weight after attempt 7's recall cost, shifts
-rate-perturbed positives to a faster 0.6×, 0.7×, and 0.8× band to cover fast
-speech, and expands multi-speaker Piper positives to 60 speakers for more voice
-diversity.
+Adds a dry-positive feature set using Gain-only augmentation alongside the
+augmented set. Augmented recall persistently beat clean recall, suggesting the
+model learned “phrase + noise” while the gate measures dry positives. The
+pipeline is otherwise the attempt-7 configuration.
