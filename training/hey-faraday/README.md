@@ -54,3 +54,10 @@ hard-negative phrases, and makes mined-negative phase 2 opt-in with
 Alternate-spelling positives are opt-in with `WW_VARIANTS=1`. Hard negatives
 are reverted to the 11-phrase set at 250 clips per phrase; Piper training
 positives and opt-in phase 2 are retained.
+
+## Round 2 attempt 6
+
+Adds deterministic rate-perturbed positives: 0.65×, 0.75×, 0.85× and 1.2×
+duration copies of about 42% of training positives. The workflow exposes
+positive sampling weight, negative class weight and generated-negative penalty
+as inputs.

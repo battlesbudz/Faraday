@@ -210,6 +210,50 @@ def stage_generate(args):
 
     _generate_cross_voice_eval()
     _generate_piper_training_positives()
+    _add_rate_perturbed_positives()
+
+
+def _add_rate_perturbed_positives():
+    """Add deterministic speed/pitch variants of a subset of training clips."""
+    import numpy as np
+    import scipy.io.wavfile
+    import soundfile as sf
+    from scipy.signal import resample_poly
+
+    rng = np.random.default_rng(20261203)
+    factors = {"0.65": (13, 20), "0.75": (3, 4), "0.85": (17, 20), "1.2": (6, 5)}
+    counts = {factor: 0 for factor in factors}
+    # Snapshot before writing so generated rate_ files are never perturbed again.
+    sources = sorted(SAMPLES_DIR.glob("*.wav"))
+    added = 0
+    for source in sources:
+        if source.name.startswith("rate_"):
+            continue
+        draw = rng.random()
+        if draw < 0.30:
+            factor = str(rng.choice(("0.65", "0.75", "0.85")))
+        elif draw < 0.42:
+            factor = "1.2"
+        else:
+            continue
+
+        try:
+            data, sample_rate = sf.read(str(source), dtype="float32", always_2d=False)
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            up, down = factors[factor]
+            changed = resample_poly(data, up, down)
+            changed = np.clip(changed, -1.0, 1.0)
+            output = (changed * 32767).astype(np.int16)
+            destination = SAMPLES_DIR / f"rate_{factor}_{source.name}"
+            scipy.io.wavfile.write(str(destination), sample_rate, output)
+            counts[factor] += 1
+            added += 1
+        except Exception as exc:
+            log(f"rate perturbation failed for {source.name}: {exc!r}; skipped")
+
+    per_factor = ", ".join(f"{factor}x={counts[factor]}" for factor in factors)
+    log(f"rate-perturbed positives: added {added} ({per_factor})")
 
 
 def _generate_piper_training_positives():
@@ -621,12 +665,17 @@ def _fetch_zip(url, dest_dir, fname):
 
 
 # ---------------------------------------------------------------- train
+def _training_override(name, default, convert):
+    value = os.environ.get(name)
+    return default if value is None or not value.strip() else convert(value)
+
+
 def stage_train(args):
     import yaml
 
-    positive_sampling_weight = float(os.environ.get("WW_POS_SAMPLING_WEIGHT", "2.0"))
-    generated_negative_penalty = float(os.environ.get("WW_GEN_NEG_PENALTY", "1.0"))
-    negative_class_weight = int(os.environ.get("WW_NEG_CLASS_WEIGHT", "20"))
+    positive_sampling_weight = _training_override("WW_POS_SAMPLING_WEIGHT", 2.0, float)
+    generated_negative_penalty = _training_override("WW_GEN_NEG_PENALTY", 1.0, float)
+    negative_class_weight = _training_override("WW_NEG_CLASS_WEIGHT", 20, int)
     features = [
         {
             "features_dir": "generated_augmented_features",

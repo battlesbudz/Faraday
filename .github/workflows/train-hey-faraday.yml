@@ -19,6 +19,18 @@ on:
         description: Force a sample-generator spelling (blank = measured choice)
         type: string
         default: ''
+      pos_weight:
+        description: Positive sampling weight (WW_POS_SAMPLING_WEIGHT)
+        type: string
+        default: '2.0'
+      neg_class_weight:
+        description: Negative class weight (WW_NEG_CLASS_WEIGHT)
+        type: string
+        default: '20'
+      gen_neg_penalty:
+        description: Generated-negative penalty (WW_GEN_NEG_PENALTY)
+        type: string
+        default: '1.0'
   push:
     branches: [feature/hey-faraday-wake-word]
     paths:
@@ -41,6 +53,9 @@ jobs:
       # weights-only default; the checkpoint is the official rhasspy
       # release artifact downloaded in this job.
       TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: '1'
+      WW_POS_SAMPLING_WEIGHT: ${{ inputs.pos_weight }}
+      WW_NEG_CLASS_WEIGHT: ${{ inputs.neg_class_weight }}
+      WW_GEN_NEG_PENALTY: ${{ inputs.gen_neg_penalty }}
     steps:
       - uses: actions/checkout@v4
 
