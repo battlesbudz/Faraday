@@ -107,9 +107,10 @@ class LatestServerVisionResult {
      * replacing any older one wholesale, so nothing accumulates.
      * Recorded for every dispatched frame, independent of the
      * vision-server gating. This newest-frame retention is the
-     * diagnostics witness; the frame a turn actually attaches is the
-     * one paired with the live entry by [recordSuccess] — the same
-     * dispatched bytes, kept with the result they produced.
+     * diagnostics witness. With a live entry, a turn attaches the frame
+     * paired with it by [recordSuccess] — the same dispatched bytes,
+     * kept with the result they produced. With no live entry, a fresh
+     * newest frame can attach alone, without track claims.
      */
     fun recordFrame(bytes: ByteArray, capturedAtMs: Long, geometry: FrameGeometry?) {
         synchronized(lock) { latestFrame = Frame(bytes, capturedAtMs, geometry) }
