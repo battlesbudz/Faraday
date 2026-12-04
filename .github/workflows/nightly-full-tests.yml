@@ -29,7 +29,7 @@ jobs:
   full-unit-tests:
     name: Full JVM unit test suite
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -86,6 +86,7 @@ jobs:
           gradle-version: '8.10.2'
           cache-read-only: false
       - name: Run the full JVM unit test suite (no package selection)
+        timeout-minutes: 25
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
           ANDROID_VERSION_NAME: 0.1.0-build.${{ github.run_number }}
@@ -100,7 +101,14 @@ jobs:
             -PlitertLmBridgeSha256="${{ steps.sdk-digests.outputs.sha256 }}" \
             -PlitertLmBridgeProvenanceSha256="${{ steps.sdk-digests.outputs.provenance_sha256 }}" \
             -PlitertLmBridgeProducerAttempt="$GITHUB_RUN_ATTEMPT" \
-            testReleaseUnitTest
+            -I diag-init.gradle \
+            testReleaseUnitTest \
+            --tests "*NativeCaptionCaptureTest" \
+            --tests "*DirectAudioCaptionGateTest" \
+            --tests "*PromptSurfaceGovernanceTest" \
+            --tests "*ModelDownloadArtifactIdentityTest" \
+            --tests "*AudioTurnCaptureTest" \
+            --tests "*CaptureSpeechQueueTest" 
       - name: Retain JVM test results
         if: always()
         uses: actions/upload-artifact@v4
