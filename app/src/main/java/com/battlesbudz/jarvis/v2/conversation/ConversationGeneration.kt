@@ -779,11 +779,13 @@ internal class ConversationGeneration(
      *    tool result only after a message that produced the call), so a
      *    validated salvage on a multi-step plan falls through to step 2
      *    instead of executing.
-     * 2. Otherwise the malformed call is discarded and the turn regenerates
-     *    once with tools disabled, mirroring [retryInvalidToolDraft], so it
-     *    completes as a normal text answer.
-     * A failure of the regeneration itself propagates: tools are disabled
-     * there, so it cannot be another parse failure of the same call.
+     * 2. A salvaged call on a multi-step plan is discarded and the turn
+     *    regenerates once with tools disabled, mirroring
+     *    [retryInvalidToolDraft], so it completes as a normal text answer.
+     *    If no call can be salvaged, the plain text retry keeps the native
+     *    tools policy governed by the turn's existing authorization.
+     * A failure of regeneration itself propagates; a salvaged multi-step
+     * retry has tools disabled, so it cannot repeat that parse failure.
      */
     private suspend fun recoverFromToolCallParseFailure(engine: ConversationBackend, input: ConversationInput,
                                                         prompt: String, onToken: (String) -> Unit,
@@ -794,6 +796,8 @@ internal class ConversationGeneration(
         turnOwnership?.checkCurrent()
         val salvaged = com.battlesbudz.jarvis.v2.ai.MalformedToolCallSalvage.salvage(error)
         val request = salvaged?.let { NativeActionDecoder.decodeStrict(it) }
+        val salvagedMultiStepPlan = salvaged != null && request != null &&
+            AudioToolGuard.allows(request) && routedPlanSteps >= 2
         if (salvaged != null && request != null && AudioToolGuard.allows(request)) {
             if (routedPlanSteps >= 2) {
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
@@ -816,10 +820,12 @@ internal class ConversationGeneration(
         diagnostics.summary("Tool call parse failure discarded call=${salvaged?.name ?: "unparseable"} " +
             "policy=regenerate_without_tools")
         modelSession.reset()
-        // Rebuild the failed turn under an explicitly tool-free generation
-        // policy. The salvaged multi-step call is evidence of malformed
-        // output only; it is never executed or passed back to the model.
-        engine.setToolsEnabled(false)
+        // The salvaged multi-step call is evidence of malformed output only;
+        // it is never executed or passed back to the model. Its presence
+        // constrains the retry to be read-only at the native level too.
+        // An unsalvageable failure has no partial plan to constrain, so its
+        // text retry keeps the per-turn native tools policy unchanged.
+        if (salvagedMultiStepPlan) engine.setToolsEnabled(false)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val retryPrompt = prompt + "\nThe previous output contained a tool call that could not be read. " +
             "Answer the user's current message directly as normal text. Do not call a tool."
