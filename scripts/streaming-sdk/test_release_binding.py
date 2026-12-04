@@ -412,10 +412,18 @@ class QualityEvidenceBinding(unittest.TestCase):
         upload = release.split('- name: Upload unverified APK build artifacts',1)[1].split('\n      - ',1)[0]
         self.assertIn('artifact/packaged-encoder-assets.json',upload)
         self.assertIn('--apk artifact/app-release.apk --apk artifact/app-compact.apk',release)
+        # Fast lane (Battles 2026-12-03): publish jobs gate on build-release
+        # only. The verification jobs must still exist in the workflow and
+        # run, but they must not appear in any publish job's header again.
         for section in ('publish:', 'publish-memory-test:', 'publish-pr-test:'):
             publishing=workflow.split('  '+section,1)[1].split('    steps:',1)[0]
-            self.assertIn('verify-streaming-quality',publishing)
-            self.assertIn('verification-receipt',publishing)
+            self.assertIn('needs: [build-release]',publishing)
+            self.assertNotIn('verify-streaming-quality',publishing)
+            self.assertNotIn('verify-release',publishing)
+            self.assertNotIn('verification-receipt',publishing)
+        self.assertIn('  verify-release:',workflow)
+        self.assertIn('  verification-receipt:',workflow)
+        self.assertIn('journey_gate',workflow)
         self.assertEqual(3,workflow.count('files: dist/*.apk'))
 
 
