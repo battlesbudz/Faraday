@@ -337,7 +337,14 @@ class VisionPerceptionClaimTest {
             backend, reply, "original submitted prompt", imageBytes, directAudio,
             AssistantStreamFilter { }, null,
             ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics),
-            visualContextInjected = visualContextInjected)
+            visualContextInjected = visualContextInjected).also {
+                // Recovery must rebuild the mode that was certified for this
+                // turn. These backstop cases model a tool-capable voice/chat
+                // session; direct-audio cases use the unified audio mode.
+                it.certifiedNativeMode = if (directAudio)
+                    com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+                else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE
+            }
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String): String? = null
             override fun isInsufficientAnswer(answer: String) = answer.isBlank()

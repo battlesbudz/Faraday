@@ -43,8 +43,6 @@ internal class ConversationRecovery(
         val prompt = if (answer.directAudio) "" else answer.invocation.prompt
         val engine = answer.engine
         val reply = answer.reply
-        val turnPrompt = answer.turnPrompt
-        val promptHistory = answer.promptHistory
         val streamFilter = answer.streamFilter
         val imageBytes = answer.imageBytes
         val directAudio = answer.directAudio
@@ -91,12 +89,7 @@ internal class ConversationRecovery(
             reply.lookupMs += (System.nanoTime() - fallbackStarted) / 1_000_000
             if (!fallbackContext.isNullOrBlank()) {
                 resetNative("recovery_reference_fallback")
-                val fallbackPrompt = turnPrompt.build(
-                    prompt,
-                    null,
-                    promptHistory,
-                    seedContext = true
-                ) + "\n\n" + fallbackContext
+                val fallbackPrompt = buildSeedPrompt(answer, prompt) + "\n\n" + fallbackContext
                 engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
                 draft.generated = if (directAudio) {
                     // The question can be about the retained audio itself.
@@ -143,8 +136,6 @@ internal class ConversationRecovery(
         val prompt = if (answer.directAudio) "" else answer.invocation.prompt
         val engine = answer.engine
         val reply = answer.reply
-        val turnPrompt = answer.turnPrompt
-        val promptHistory = answer.promptHistory
         val streamFilter = answer.streamFilter
         val imageBytes = answer.imageBytes
         fun recordInference(label: String, result: GenerationResult) =
@@ -175,12 +166,7 @@ internal class ConversationRecovery(
                 )
                 resetNative("recovery_reference_retry")
                 voiceRepetitionGuard?.discardPending()
-                val retryPrompt = turnPrompt.build(
-                    prompt,
-                    null,
-                    promptHistory,
-                    seedContext = true
-                ) + "\n\n" + retryContext + "\n\n" +
+                val retryPrompt = buildSeedPrompt(answer, prompt) + "\n\n" + retryContext + "\n\n" +
                     "The previous draft was not acceptable. Answer from the reference evidence above. Do not mention your knowledge base or ask whether to search."
                 engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
                 draft.generated = if (directAudio) {
@@ -221,12 +207,7 @@ internal class ConversationRecovery(
             )
             resetNative("recovery_knowledge_fallback")
             voiceRepetitionGuard?.discardPending()
-            val knowledgePrompt = turnPrompt.build(
-                prompt,
-                null,
-                promptHistory,
-                seedContext = true
-            ) + "\n\n" +
+            val knowledgePrompt = buildSeedPrompt(answer, prompt) + "\n\n" +
                 "The previous draft was not acceptable because it declined to answer. " +
                 "Answer the current question directly from your own knowledge now. " +
                 "Do not mention reference material, sources, lookup, searching, or being unable to verify an answer. " +
@@ -273,8 +254,6 @@ internal class ConversationRecovery(
         val prompt = if (answer.directAudio) "" else answer.invocation.prompt
         val engine = answer.engine
         val reply = answer.reply
-        val turnPrompt = answer.turnPrompt
-        val promptHistory = answer.promptHistory
         val streamFilter = answer.streamFilter
         val imageBytes = answer.imageBytes
         fun recordInference(label: String, result: GenerationResult) =
@@ -299,7 +278,7 @@ internal class ConversationRecovery(
                 resetNative("recovery_repetition_guard")
                 draft.containsCurrentTurn = false
                 try {
-                    val repairPrompt = turnPrompt.build(prompt, null, promptHistory, seedContext = true) +
+                    val repairPrompt = buildSeedPrompt(answer, prompt) +
                         "\n" + referenceContext.orEmpty() + "\n" +
                         "\nYour previous draft repeated the user or an earlier reply and was suppressed. " +
                         "Give a NEW direct answer to the CURRENT question in one or two sentences. " +
@@ -360,15 +339,19 @@ internal class ConversationRecovery(
         val engine = answer.engine
         resetNative("recovery_audio_access_refusal")
         answer.repetitionGuard?.discardPending()
-        val prompt = answer.turnPrompt.build(if (answer.directAudio) "" else answer.invocation.prompt, null, answer.promptHistory,
-            seedContext = true) + AudioAccessRefusal.CORRECTION
-        engine.ensureMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+        val prompt = buildSeedPrompt(answer, if (answer.directAudio) "" else answer.invocation.prompt) +
+            AudioAccessRefusal.CORRECTION
+        // Recovery runs after the generation owner has certified this turn's
+        // native mode. Preserve that exact mode across the reset rather than
+        // reconstructing it from the audio flag and silently dropping an
+        // enabled tool configuration on a non-direct-audio turn.
+        engine.ensureMode(answer.certifiedNativeMode)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         // Resubmit the retained audio itself, as the original generation's
         // retry does, instead of asking for an answer about audio the model
         // supposedly cannot hear.
         answer.audioRefusalStreamGate?.beginReplacement()
-        val regenerated = engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+        val regenerated = engine.generateAudio(answer.certifiedNativeMode,
             prompt, voiceAudio, answer.streamFilter::accept)
         answer.telemetry.record("audio refusal guard", regenerated, answer.submittedPrompt.length)
         draft.generated = regenerated
@@ -382,6 +365,12 @@ internal class ConversationRecovery(
             diagnostics.record("Audio access refusal guard outcome=regenerated stage=recovery")
             cleaned
         }
+    }
+
+    /** A recovery has reset native history, so it must assemble a complete seed again. */
+    private fun buildSeedPrompt(answer: ConversationAnswer, prompt: String): String {
+        answer.turnPrompt.nativeContextResident = false
+        return answer.turnPrompt.build(prompt, null, answer.promptHistory, seedContext = true)
     }
 
     /**
@@ -436,13 +425,16 @@ internal class ConversationRecovery(
         val engine = answer.engine
         resetNative("recovery_vision_perception_claim")
         answer.repetitionGuard?.discardPending()
-        val prompt = answer.turnPrompt.build(if (answer.directAudio) "" else answer.invocation.prompt, null, answer.promptHistory,
-            seedContext = true) + VisionPerceptionClaim.CORRECTION
-        engine.ensureMode(if (answer.directAudio) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+        val prompt = buildSeedPrompt(answer, if (answer.directAudio) "" else answer.invocation.prompt) +
+            VisionPerceptionClaim.CORRECTION
+        // Keep the exact turn mode across the recovery reset. This backstop
+        // changes answer text only; it must not silently reshape a session
+        // certified by the generation owner.
+        engine.ensureMode(answer.certifiedNativeMode)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val voiceAudio = answer.invocation.voiceAudio
         val regenerated = if (answer.directAudio && voiceAudio != null) {
-            engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+            engine.generateAudio(answer.certifiedNativeMode,
                 prompt, voiceAudio, answer.streamFilter::accept)
         } else {
             engine.generate(answer.certifiedNativeMode, prompt = prompt, onToken = answer.streamFilter::accept)

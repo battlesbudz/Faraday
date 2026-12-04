@@ -76,7 +76,11 @@ internal class OrdinaryVoiceReplyStage(
                 // resources release. A bound answer must fail closed, never become unguarded.
                 val publicationGuard = com.battlesbudz.jarvis.v2.memory.MemoryPublicationGuard(memory.fence)
                 fun publishBound(block: () -> Unit): Boolean = publicationGuard.publish(block)
-                val response = coordinator.processTurn(if (prepared.directAudioTurn) com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.PENDING_TRANSCRIPT else finalized.transcript, replyId = request.asrTurnId, publish = ::publishBound) { onToken ->
+                val response = coordinator.processTurn(
+                    if (prepared.directAudioTurn) com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.PENDING_TRANSCRIPT else finalized.transcript,
+                    replyId = request.asrTurnId,
+                    captureId = prepared.correction?.utteranceId ?: request.asrTurnId,
+                    publish = ::publishBound) { onToken ->
                     finalized.nativeSpeculation?.bindConfirmedTiming { timing ->
                         observation.telemetry.acceptNativeAudioTiming(timing)
                         timing.metrics()?.let { measured ->
@@ -271,7 +275,8 @@ internal class OrdinaryVoiceReplyStage(
                         lifetime.speechChunks.close() // Caption inference must not hold answer EOF/audio drain.
                         observation.benchmark.configuration("gemma_final_caption_scope", "structured_backstop_capture_first")
                         val ticket = call.controller.captionTicket(prepared.expectedCallId, request.asrTurnId,
-                            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.PENDING_TRANSCRIPT)
+                            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.PENDING_TRANSCRIPT,
+                            captureId = prepared.correction?.utteranceId ?: request.asrTurnId)
                         var finalCaptionPublished = false
                         var captionEmittedToolCalls = false
                         var disagreementBlockedFlag = false
@@ -398,7 +403,8 @@ internal class OrdinaryVoiceReplyStage(
                         // committed text through the same pending-input fence without
                         // submitting a redundant Gemma transcription request.
                         val ticket = call.controller.captionTicket(prepared.expectedCallId, request.asrTurnId,
-                            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.PENDING_TRANSCRIPT)
+                            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.PENDING_TRANSCRIPT,
+                            captureId = prepared.correction?.utteranceId ?: request.asrTurnId)
                         var committed: com.battlesbudz.jarvis.v2.voice.VoiceSessionController.CaptionCommit? = null
                         val published = ticket != null && captionPublication.publishWhenResolved(::ownsCaption) { claim ->
                             call.state.inputQueue.publishWithoutNextInput(captionInputBoundary) {

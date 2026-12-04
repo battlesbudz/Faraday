@@ -320,7 +320,12 @@ class AudioAccessRefusalTest {
             backend, reply, "original submitted prompt", null, directAudio,
             AssistantStreamFilter(gate::accept), null,
             ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics))
-            .also { it.audioRefusalStreamGate = gate }
+            .also {
+                it.audioRefusalStreamGate = gate
+                it.certifiedNativeMode = if (directAudio)
+                    com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+                else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
+            }
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String): String? = null
             override fun isInsufficientAnswer(answer: String) = answer.isBlank()

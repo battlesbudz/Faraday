@@ -222,8 +222,12 @@ class CaptionPublicationFenceTest {
             override fun delete(callId: String) {}
         })
         val call = controller.beginCall("conversation")
-        controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT); controller.beginReply(call.id, "reply")
-        val ticket = requireNotNull(controller.captionTicket(call.id, "reply", GemmaAudioInputPolicy.PENDING_TRANSCRIPT))
+        // A3 binds publication by the paired capture identity. Model the
+        // current call path instead of relying on a legacy positional pair.
+        controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "reply")
+        controller.beginReply(call.id, "reply", captureId = "reply")
+        val ticket = requireNotNull(controller.captionTicket(call.id, "reply",
+            GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "reply"))
         val fence = CaptionPublicationFence()
         var commit: VoiceSessionController.CaptionCommit? = null
         assertTrue(fence.publishWhenResolved({ true }) { claim ->

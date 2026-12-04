@@ -33,6 +33,19 @@ class VoiceTurnCoordinatorTest {
         assertEquals(true, call.transcript.last().complete)
     }
 
+    @Test fun pairedEntriesKeepCaptureIdentityWhenAsrTurnIdDiffers() = runBlocking {
+        val session = VoiceSessionController(MemoryStore())
+        val coordinator = VoiceTurnCoordinator(session)
+        coordinator.processTurn("pending words", replyId = "asr-turn", captureId = "capture") { emit ->
+            emit("Answer")
+            "done"
+        }
+        val transcript = session.currentTranscript()
+        assertEquals("capture", transcript[0].captureId)
+        assertEquals("capture", transcript[1].captureId)
+        assertEquals("asr-turn", transcript[1].replyId)
+    }
+
     @Test
     fun failedStreamRemainsIncompleteAndIsInterrupted() = runBlocking {
         val store = MemoryStore()

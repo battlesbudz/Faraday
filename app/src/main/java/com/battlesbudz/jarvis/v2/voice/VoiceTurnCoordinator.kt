@@ -12,6 +12,8 @@ class VoiceTurnCoordinator(
     suspend fun <T> processTurn(
         transcript: String?,
         replyId: String? = null,
+        /** Capture/utterance identity paired with this reply, which may outlive its ASR turn ID. */
+        captureId: String? = replyId,
         /** Serializes every persisted publication with the owning delivery fence. */
         publish: ((() -> Unit) -> Boolean) = { block -> block(); true },
         generate: suspend (onToken: (String) -> Unit) -> T
@@ -20,10 +22,11 @@ class VoiceTurnCoordinator(
             session.beginCall()
         }
         val callId = session.currentCallId()
+        val pairedCaptureId = captureId ?: replyId
         transcript?.takeIf { it.isNotBlank() }?.let {
-            session.appendTranscript("You", it, captureId = replyId)
+            session.appendTranscript("You", it, captureId = pairedCaptureId)
         }
-        if (replyId != null && callId != null) session.beginReply(callId, replyId, replyId)
+        if (replyId != null && callId != null) session.beginReply(callId, replyId, pairedCaptureId ?: replyId)
         session.setState(VoiceSessionState.PROCESSING)
         val response = StringBuilder()
         return try {

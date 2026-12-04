@@ -483,7 +483,9 @@ class ConversationGenerationTest {
         assertTrue(events.none { it.startsWith("execute:") })
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("could not be read"))
-        assertEquals(listOf(true), backend.tools)
+        // The failed multi-step action turn initially offers tools, then the
+        // parse-recovery submission is explicitly read-only.
+        assertEquals(listOf(true, false), backend.tools)
         assertEquals("A fresh answer.", draft.generated.text)
         assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
         assertNull(draft.actionName)

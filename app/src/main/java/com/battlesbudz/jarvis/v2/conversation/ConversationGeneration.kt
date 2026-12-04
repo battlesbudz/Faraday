@@ -92,10 +92,15 @@ internal class ConversationGeneration(
         turnOwnership?.checkCurrent()
         telemetry.attach(engine, prepared.history, prepared.captureReceipt)
         val directAudio = invocation.directVoiceAudio || invocation.comparison?.request?.path == LiveComparison.Path.GEMMA_DIRECT
+        val frontDoorAllowsTools = if (invocation.directVoiceAudio) {
+            // Direct audio keeps the unified native tool declarations for
+            // the life of the call, but app-side authorization still
+            // follows this turn's verdict. Do not let the generic verdict
+            // clause bypass a cold or caption-gate denial.
+            directAudioAllowsTools(routed.frontDoor)
+        } else routed.frontDoor?.toolsOffered == true
         val allowTools = invocation.comparison == null && modelSession.selectedModel().supportsTools &&
-            (routed.actionPlan is ActionTurnPlan.Ready ||
-                (invocation.directVoiceAudio && directAudioAllowsTools(routed.frontDoor)) ||
-                routed.frontDoor?.toolsOffered == true)
+            (routed.actionPlan is ActionTurnPlan.Ready || frontDoorAllowsTools)
         val nativeMode = certifiedModeForTurn(directAudio, allowTools)
         turnOwnership?.checkCurrent()
         invocation.nativeSpeculation?.beforeNativeMutation()
@@ -217,7 +222,10 @@ internal class ConversationGeneration(
         // context is exactly this call's own.
         val reuseNativeContext = invocation.directVoiceAudio && invocation.comparison == null &&
             modelSession.hasContext
-        val promptUserText = if (invocation.directVoiceAudio) "" else invocation.prompt
+        // Every audio-authoritative submission has an empty user-text slot.
+        // The audio instruction belongs to the DIRECT_AUDIO system mode; the
+        // request boilerplate must not be submitted again as user content.
+        val promptUserText = if (directAudio) "" else invocation.prompt
         // Guard and retry paths below reset before regenerating, so they
         // must re-seed from the full prompt; assemble it before switching
         // this turn's assembly to resident mode.
