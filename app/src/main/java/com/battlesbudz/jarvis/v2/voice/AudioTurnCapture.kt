@@ -647,16 +647,21 @@ class AudioTurnCapture(
                                 else -> "worker_busy_or_unsupported"
                             }
                             // At a guarded endpoint post-proposal frames were held outside
-                            // ASR. The transcriber remains live until finish() below, so
-                            // feed that tail into its current segment before the final
-                            // record. Confirmed resumed speech moves the buffer into
-                            // resumedAudio earlier in this frame; that transition is
-                            // mutually exclusive with this rescue.
+                            // ASR. Feed that tail into the transcriber before the final
+                            // record below. The proposal that made this endpoint pending
+                            // may already have sealed the transcriber with its own
+                            // finish(): reopen that sealed owner exactly as the
+                            // resumed-speech path above does, so the rescued tail
+                            // becomes a fresh final segment instead of throwing
+                            // against the seal. Confirmed resumed speech moves the
+                            // buffer into resumedAudio earlier in this frame; that
+                            // transition is mutually exclusive with this rescue.
                             val rescuePendingTail = pendingEndpoint && reason != "trailing_silence"
                             if (rescuePendingTail) {
                                 val segmented = transcriber as? SegmentedTranscriber
                                 if (segmented != null) {
                                     val tail = pendingAudio.snapshot()
+                                    if (segmented.isSealed) segmented.resumeAfterEndpoint()
                                     transcriber?.observeSpeech(true)
                                     if (tail.isNotEmpty()) transcriber?.accept(tail, allowPartial = false)
                                 }

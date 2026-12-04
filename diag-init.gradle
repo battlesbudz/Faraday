@@ -1,0 +1,9 @@
+// Temporary diagnostic init script (fix/callpath-full-suite branch only):
+// log every test start so a stall names the test it stopped in.
+allprojects {
+    tasks.withType(Test).configureEach {
+        testLogging {
+            events "started", "passed", "failed", "skipped"
+        }
+    }
+}

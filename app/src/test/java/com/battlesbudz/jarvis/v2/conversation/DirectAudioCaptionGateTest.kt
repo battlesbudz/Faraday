@@ -36,9 +36,17 @@ class DirectAudioCaptionGateTest {
     }
 
     @Test fun coldDirectAudioVerdictDoesNotOfferTools() = kotlinx.coroutines.runBlocking {
-        val result = directAudioCaptionVerdict("unverified machine words") { verdict(tools = true, cold = true) }
-        assertFalse(result?.toolsOffered ?: true)
+        val cold = verdict(tools = true, cold = true)
+        val result = directAudioCaptionVerdict("unverified machine words") { cold }
+        // The verdict object is the classifier's record (production cold
+        // verdicts deliberately carry toolsOffered=true, fail-open) and routing
+        // never copies or mutates it — ConversationContextPreparationTest pins
+        // assertSame on this exact shape. The cold denial for direct audio
+        // lives in the effective-offering derivation every direct-audio
+        // consumer uses, and that derivation is what must refuse tools here.
+        assertSame(cold, result)
         assertTrue(result?.cold ?: false)
+        assertFalse(directAudioAllowsTools(result))
     }
 
     @Test fun generationKeepsCaptionGateVsAbsentVerdictAsymmetry() {
