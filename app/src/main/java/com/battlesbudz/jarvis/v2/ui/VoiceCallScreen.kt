@@ -197,7 +197,6 @@ internal fun VoiceCallScreen(
     onWorkflowSetEnabled: (String, Boolean) -> Unit = { _, _ -> },
     // M3 guided MCP setup (D07): custom server URL from the settings dialog.
     onConnectMcpServer: (String, String, String, (String) -> Unit) -> Unit = { _, _, _, done -> done("MCP setup is unavailable right now.") },
-    // M7 external agents (D06): grant list with authorize/revoke/enable.
     callEvidenceActions: CallEvidenceActions,
     // Code-and-export Unit 6: the settings door to the Code destination.
     onOpenCodeProjects: () -> Unit = {},

@@ -10,7 +10,7 @@ data class ToolTaskJournal(
     val activeQuestionId: String? = null,
     /** M1e: remembered first-source access per tool family (D09, T08). */
     val sourceAccess: List<ToolSourceAccessRecord> = emptyList(),
-    /** M7: per-caller external-agent authorizations (D06, T24). */
+    /** Legacy carrier: external-agent authorizations written by builds up to 2026-12. The M7 feature was removed 2026-12-04; the field stays so existing journals remain readable (the store's lossless-read check requires it). Nothing creates or consults grants anymore. */
     val externalAgentGrants: List<ExternalAgentGrant> = emptyList(),
     /** M2: versioned workflow definitions (all versions; running occurrences pin theirs). */
     val workflows: List<WorkflowDefinition> = emptyList(),
@@ -18,6 +18,20 @@ data class ToolTaskJournal(
     val occurrences: List<WorkflowOccurrence> = emptyList(),
     /** M2: occurrence/decision receipts. */
     val workflowReceipts: List<WorkflowReceipt> = emptyList()
+)
+/**
+ * Legacy carrier type for [ToolTaskJournal.externalAgentGrants]. Kept so
+ * journals written before the M7 removal still decode; no live code
+ * creates or consults grants.
+ */
+data class ExternalAgentGrant(
+    val id: String,
+    val callerId: String,
+    val displayName: String,
+    val allowedFunctions: Set<String>,
+    val authorizedAtMs: Long,
+    val enabled: Boolean = true,
+    val revoked: Boolean = false
 )
 data class ToolTaskGroup(
     val id: String, val conversationId: String, val summary: String, val attemptIds: List<String>,
