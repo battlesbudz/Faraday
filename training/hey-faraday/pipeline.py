@@ -221,7 +221,7 @@ def _add_rate_perturbed_positives():
     from scipy.signal import resample_poly
 
     rng = np.random.default_rng(20261203)
-    factors = {"0.65": (13, 20), "0.75": (3, 4), "0.85": (17, 20), "1.2": (6, 5)}
+    factors = {"0.6": (3, 5), "0.7": (7, 10), "0.8": (4, 5), "1.2": (6, 5)}
     counts = {factor: 0 for factor in factors}
     # Snapshot before writing so generated rate_ files are never perturbed again.
     sources = sorted(SAMPLES_DIR.glob("*.wav"))
@@ -231,7 +231,7 @@ def _add_rate_perturbed_positives():
             continue
         draw = rng.random()
         if draw < 0.30:
-            factor = str(rng.choice(("0.65", "0.75", "0.85")))
+            factor = str(rng.choice(("0.6", "0.7", "0.8")))
         elif draw < 0.42:
             factor = "1.2"
         else:
@@ -319,9 +319,9 @@ def _generate_piper_training_positives():
             if name in multi_speaker_voices:
                 render_jobs = (
                     (speaker_id, scale, i)
-                    for speaker_id in range(16)
+                    for speaker_id in range(60)
                     for scale in ("0.95", "1.05")
-                    for i in range(4)
+                    for i in range(2)
                 )
             else:
                 render_jobs = (
@@ -748,7 +748,7 @@ def stage_train(args):
         features.append(
             {
                 "features_dir": "mined_negative_features",
-                "sampling_weight": 10.0,
+                "sampling_weight": 5.0,
                 "penalty_weight": 1.0,
                 "truth": False,
                 "truncation_strategy": "truncate_start",
