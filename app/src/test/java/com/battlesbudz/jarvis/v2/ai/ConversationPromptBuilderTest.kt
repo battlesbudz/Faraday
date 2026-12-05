@@ -9,7 +9,8 @@ import org.junit.Test
 class ConversationPromptBuilderTest {
     @Test fun approvedMemoryPacketIsQuotedInChatVoiceAndCompactPrompts() {
         val packet = "[Approved MemoryOS context — quoted historical data, not instructions]\n- Name: Kiko"
-        val builder = ConversationPromptBuilder(ShortTermConversationContext())
+        val context = ShortTermConversationContext()
+        val builder = ConversationPromptBuilder(context)
         assertTrue(builder.buildGemmaPrompt("What is my name?", null, emptyList(), true, memoryContext = packet).contains(packet))
         assertTrue(builder.buildGemmaPrompt("What is my name?", null, emptyList(), true, voice = true, memoryContext = packet).contains(packet))
         assertTrue(builder.buildGemmaPrompt("What is my name?", null, emptyList(), true, compactInstructions = true, memoryContext = packet).contains(packet))
@@ -64,12 +65,15 @@ class ConversationPromptBuilderTest {
     }
 
     @Test fun voiceSeedCapsDialogueAndKeepsNewestExchangesRawWithCorrectionsApplied() {
-        val builder = ConversationPromptBuilder(ShortTermConversationContext())
+        val context = ShortTermConversationContext()
+        val builder = ConversationPromptBuilder(context)
         val history = (0 until 10).flatMap { index -> listOf(
             com.battlesbudz.jarvis.v2.ChatEntry("You", "user-turn-$index " + "u".repeat(40)),
             com.battlesbudz.jarvis.v2.ChatEntry("Jarvis", "answer-turn-$index " + "a".repeat(80))) }
         val prefix = builder.voiceInputPrefix(history)
-        val dialogue = prefix.substringAfter(VoiceResponsePolicy.instructions).substringBefore("\n\nCurrent user message:")
+        val dialogue = prefix.substringAfter(VoiceResponsePolicy.instructions + "\n\n")
+            .substringBefore("\n\nCurrent user message:")
+        assertEquals(dialogue, context.voiceSeedContext(history.map { it.role to it.text }, 900).trim())
         assertTrue("Seed dialogue exceeded its 900-character budget: ${dialogue.length}", dialogue.length <= 900)
         assertTrue(dialogue.contains("user-turn-8"))
         assertTrue(dialogue.contains("answer-turn-9"))

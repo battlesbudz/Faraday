@@ -555,8 +555,8 @@ class ConversationGenerationTest {
         // open_app and then submit its result into the rebuilt conversation,
         // which holds neither the user turn nor the assistant tool-call
         // message the result answers — a bare reset replays neither. The
-        // turn therefore regenerates without tools instead: nothing
-        // executes, no tool results are submitted, and the draft reports
+        // turn therefore regenerates with an explicit no-call correction:
+        // the certified folder stays fixed, nothing executes, no tool results are submitted, and the draft reports
         // that the requested actions did not run. On the pre-fix code the
         // salvaged call executes and its results are submitted, so every
         // assertion below fails there.
@@ -564,9 +564,9 @@ class ConversationGenerationTest {
         assertTrue(events.none { it.startsWith("execute:") })
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("could not be read"))
-        // The failed multi-step action turn initially offers tools, then the
-        // parse-recovery submission is explicitly read-only.
-        assertEquals(listOf(true, false), backend.tools)
+        // The failed multi-step action turn keeps its certified tool policy
+        // across the reset; the malformed call is still never executed.
+        assertTrue(backend.tools.all { it })
         assertEquals("A fresh answer.", draft.generated.text)
         assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
         assertNull(draft.actionName)
@@ -737,27 +737,29 @@ class ConversationGenerationTest {
         override fun timing(): NativeAudioCaptureTiming? = null
     }
 
-    @Test fun directAudioPromotesMatchingNativeSpeculationWhenToolsDisabled() = runBlocking {
-        // Promotion is eligible only when this turn will NOT run the
-        // tools-enabled authoritative pass, so this promotion case uses a
-        // tools-disabled model. The preview must carry the exact assembled
-        // submission prompt for promote to accept it. assemble is a pure
-        // function of the same inputs the production path uses, so
-        // computing it here yields the identical string.
+    @Test fun certifiedDirectAudioPromotesMatchingNativeSpeculationForChatFolder() = runBlocking {
+        // A READ/chat verdict keeps the fixed CHAT folder while the native
+        // session is still certified as DIRECT_AUDIO. A matching preview is
+        // eligible for promotion because this turn has no tool declarations.
         val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
         val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
+        val promotionText = com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(submitted)
         var resets = 0
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
         val wav = WavEncoder.pcm16Mono(full, 16000)
         val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
-            NativeVoicePromptPreview(submitted) { true }, { true }, { true })
+            NativeVoicePromptPreview(promotionText) { true }, { true }, { true })
         val proposal = NativePauseProposal("turn", 1, 1, 2, 300, pcm)
         assertTrue(candidate.onProposal(proposal))
         assertTrue(candidate.confirmCapture(NativePauseCertificate(proposal, full.size / 2, pcmHash(full), 1, 3, 650), wav))
-        val (draft, backend) = generate(wav, candidate, supportsTools = false)
+        val (draft, backend) = generate(wav, candidate, supportsTools = true,
+            frontDoor = frontDoorVerdict(toolsOffered = false, actIntended = false))
         assertEquals("Prepared.", draft.generated.text)
         assertTrue("promoted speculation must not fall through to the backend", backend.requests.isEmpty())
+        assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+            backend.liveConversationModeTag)
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT, backend.liveToolFolder)
         assertFalse(draft.containsCurrentTurn)
         assertTrue(candidate.closeAndDrain())
     }
@@ -770,12 +772,13 @@ class ConversationGenerationTest {
         // The turn must drain the speculation and run that pass instead.
         val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
         val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
+        val promotionText = com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(submitted)
         var resets = 0
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
         val wav = WavEncoder.pcm16Mono(full, 16000)
         val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
-            NativeVoicePromptPreview(submitted) { true }, { true }, { true })
+            NativeVoicePromptPreview(promotionText) { true }, { true }, { true })
         val proposal = NativePauseProposal("turn", 1, 1, 2, 300, pcm)
         assertTrue(candidate.onProposal(proposal))
         assertTrue(candidate.confirmCapture(NativePauseCertificate(proposal, full.size / 2, pcmHash(full), 1, 3, 650), wav))
@@ -1127,7 +1130,7 @@ class ConversationGenerationTest {
         assertFalse(final.contains("call:"))
     }
 
-    @Test fun unparseableLegacyMarkupRegeneratesWithoutToolsAndNeverSurfaces() = runBlocking {
+    @Test fun unparseableLegacyMarkupRegeneratesWithinCertifiedFolderAndNeverSurfaces() = runBlocking {
         // The build-1771 specimen emission itself: a hallucinated
         // namespaced tool in the wrapped legacy form. It parses to no
         // known tool, so no plan forms; the turn regenerates once without
@@ -1138,7 +1141,7 @@ class ConversationGenerationTest {
         val draft = generateWithBackend(backend, null)
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("tool-call markup"))
-        assertEquals(listOf(false), backend.tools) // Claim regeneration reuses the certified mode.
+        assertTrue(backend.tools.none { it }) // CHAT's certified folder remains tool-free across the retry.
         assertEquals("The note says hello.", draft.generated.text)
         assertNull(draft.actionResultMessage)
         val final = ConversationFinalizer.resolve(AssistantText.forDisplay(draft.generated.text),

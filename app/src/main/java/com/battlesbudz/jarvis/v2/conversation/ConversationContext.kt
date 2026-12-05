@@ -130,7 +130,11 @@ internal class ConversationContextPreparation(
         // the ordinary null-receipt instruction without consuming any receipt.
         preview.captureContext = MemoryCaptureAcknowledgment.section(null)
         val exact = preview.assemble(prompt, null, history, true, null, null, null, limit).text
-        return com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview(exact, context::isCurrent)
+        // Promotion hashes the direct-audio user-text portion after the
+        // fixed preface and audio instruction are removed. Key the proposal
+        // with that same exact text so matching previews can be promoted.
+        return com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview(
+            com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(exact), context::isCurrent)
     }
 
     suspend fun prepare(request: ConversationTurnRequest, routed: RoutedConversation,

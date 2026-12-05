@@ -7630,3 +7630,17 @@ resets likewise restore the direct-audio certificate. Added/changed JVM
 coverage is listed in the Workstream 2 handoff; this snapshot was not built or
 tested per the task constraint. Real-model, physical-audio and device-session
 continuity evidence remains unverified.
+
+Guard retries preserve the turn's certified tool folder through reset-and-reseed.
+A salvaged malformed call on a multi-step plan is discarded, receives a no-call
+correction and is never executed or submitted as a tool result; legacy markup is
+regenerated and cannot reach the final reply. Direct-audio speculation may be
+promoted only for a matching preview on a no-tools folder, while a tools-enabled
+authoritative pass still rejects speculative prose. Voice prefill includes the
+stored conversation summary in its bounded older context while keeping the
+newest two exchanges raw. The corresponding JVM checks are
+`ConversationGenerationTest`, `AudioAccessRefusalTest`,
+`ConversationPromptBuilderTest`, `VoicePromptTest` and
+`PlaybackBufferPolicyTest`; memory packet wording and the shipped harness asset
+are pinned by `MemoryRecallIntegrationTest`, `ReleaseJourneyMemoryLogicTest`
+and `BundledHarnessFilesTest`.

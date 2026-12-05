@@ -5,8 +5,9 @@ import org.junit.Test
 
 class PlaybackBufferPolicyTest {
     @Test fun answerTrackUsesHalfSecondPcmBufferWithAndroidMinimumFloor() {
-        assertEquals(24_000, answerAudioTrackBufferBytes(sampleRate = 48_000, minBufferBytes = 4_096))
-        assertEquals(32_000, answerAudioTrackBufferBytes(sampleRate = 48_000, minBufferBytes = 32_000))
+        assertEquals(48_000, answerAudioTrackBufferBytes(sampleRate = 48_000, minBufferBytes = 4_096))
+        assertEquals(64_000, answerAudioTrackBufferBytes(sampleRate = 48_000, minBufferBytes = 64_000))
+        assertEquals(48_000, answerAudioTrackBufferBytes(sampleRate = 48_000, minBufferBytes = 48_000))
     }
 
     @Test fun paceCompensationIsBoundedAndFastAnswersStayNormal() {
