@@ -36,7 +36,7 @@ class ConversationRecoveryTest {
         val certifiedModes = mutableListOf<com.battlesbudz.jarvis.v2.ai.NativeConversationMode>()
         val folders = mutableListOf<ToolFolder>()
         override var liveToolFolder: ToolFolder? = null
-        var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         var failure: Exception? = null
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
