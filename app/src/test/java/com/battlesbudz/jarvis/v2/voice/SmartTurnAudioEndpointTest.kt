@@ -887,21 +887,16 @@ class SmartTurnAudioEndpointTest {
             r.backend.probability = .9f
             // The next admitted refresh can correct CONTINUE; the old veto latch no longer locks it.
             // Admission needs both 8,000 new samples since the first quiet-frame
-            // snapshot and 500 ms since the prior request. Give the observer two
-            // extra frames beyond the exact boundary so scheduling cannot land just
-            // before either gate.
-            repeat(7) { r.emit(.01f) }
-            try {
-                eventually { r.backend.calls.get() == 2 }
-            } catch (failure: Throwable) {
-                System.err.println("fusedContinueCanBeCorrectedByLaterCompleteRefresh timeout: " +
-                    "logs=${r.logs}; observerConfig=${r.telemetry.config}; " +
-                    "observerMetrics=${r.telemetry.metrics}; backendCalls=${r.backend.calls.get()}; " +
-                    "backendCancellations=${r.backend.cancellations.get()}; backendClosed=${r.backend.closed.get()}; " +
-                    "workerBusy=${r.worker.isBusy()}; samples=${r.samples}; wallMs=${r.wall.get()}; " +
-                    "endpointDecisionAtNs=${r.capture.endpointDecisionAtNs}")
-                throw failure
-            }
+            // snapshot and 500 ms since the prior request; both are already met
+            // at the ceiling. The refresh result must then land inside the
+            // shadow's 250 ms request deadline, so release it as soon as the
+            // refresh call is observed: every extra emitted frame first ages
+            // the request 100 ms of fake wall time and the shadow discards an
+            // expired result without a verdict (the round-4 CI dump showed
+            // outcome=deadline for a 300 ms-old request in the sibling rig).
+            var refreshFrames = 0
+            while (r.backend.calls.get() < 2 && refreshFrames < 12) { r.emit(.01f); refreshFrames++ }
+            assertEquals(2, r.backend.calls.get())
             r.result(.9f, r.wall.get())
             r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
@@ -996,24 +991,19 @@ class SmartTurnAudioEndpointTest {
             eventually { r.logs.any { it.contains("final_candidate_rejected policy=existing_playback_echo") } }
             assertNull(r.capture.endpointDecisionAtNs)
             r.routeAllowed = true; r.needsTranscript = false
-            repeat(3) { r.emit(.99f) }; repeat(4) { r.emit(.01f) }
-            eventually { r.backend.calls.get() == 2 }
+            repeat(3) { r.emit(.99f) }
+            // The second pause's result must land inside the shadow's 250 ms
+            // request deadline: the round-4 CI dump showed this request
+            // (boundary 16000) discarded as outcome=deadline after 300 ms of
+            // fake wall time, leaving no verdict for the fused evaluator.
+            // Release it as soon as the call is observed, then cross the
+            // fused floor on fresh quiet frames so the verdict seals the turn.
+            var offeredFrames = 0
+            while (r.backend.calls.get() < 2 && offeredFrames < 6) { r.emit(.01f); offeredFrames++ }
+            assertEquals(2, r.backend.calls.get())
             r.result(.9f, r.wall.get())
-            // Re-evaluate the delivered refresh on a new classified quiet frame;
-            // the result can arrive after the model-wake replay was queued.
-            r.emit(.01f)
-            val completed = try {
-                withTimeout(1000) { r.capture.awaitTurnCompletion() }
-            } catch (failure: Throwable) {
-                System.err.println("deadlineEchoWithoutCaptionIsRejectedAndCaptureRemainsOpen timeout: " +
-                    "logs=${r.logs}; observerConfig=${r.telemetry.config}; " +
-                    "observerMetrics=${r.telemetry.metrics}; backendCalls=${r.backend.calls.get()}; " +
-                    "backendCancellations=${r.backend.cancellations.get()}; backendClosed=${r.backend.closed.get()}; " +
-                    "workerBusy=${r.worker.isBusy()}; samples=${r.samples}; wallMs=${r.wall.get()}; " +
-                    "endpointDecisionAtNs=${r.capture.endpointDecisionAtNs}")
-                throw failure
-            }
-            assertTrue(completed)
+            repeat(3) { r.emit(.01f) }
+            assertTrue(withTimeout(1000) { r.capture.awaitTurnCompletion() })
             assertTrue(r.capture.stop().size > 44)
         } finally { r.close() }
     }
