@@ -726,9 +726,10 @@ class ConversationGenerationTest {
         assertTrue(draft.answer.invocation.userText is ConversationUserText.AudioOnly)
     }
 
-    private fun speculationDriver(resets: () -> Unit) = object : NativeSpeculationDriver {
+    private fun speculationDriver(resets: () -> Unit, submittedPrompt: (String) -> Unit = {}) = object : NativeSpeculationDriver {
         override suspend fun generate(proposal: NativePauseProposal, exactPrompt: String,
             onToken: (String) -> Unit, onProgress: (InferenceProgress) -> Unit): GenerationResult {
+            submittedPrompt(exactPrompt)
             onToken("Prepared."); return GenerationResult("Prepared.", 20, null)
         }
         override suspend fun rollback() { resets() }
@@ -745,10 +746,12 @@ class ConversationGenerationTest {
         val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
         val promotionText = com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(submitted)
         var resets = 0
+        var speculativeSubmission: String? = null
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
         val wav = WavEncoder.pcm16Mono(full, 16000)
-        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
+        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1,
+            speculationDriver({ resets++ }, { speculativeSubmission = it }),
             NativeVoicePromptPreview(promotionText) { true }, { true }, { true })
         val proposal = NativePauseProposal("turn", 1, 1, 2, 300, pcm)
         assertTrue(candidate.onProposal(proposal))
@@ -757,6 +760,7 @@ class ConversationGenerationTest {
             frontDoor = frontDoorVerdict(toolsOffered = false, actIntended = false))
         assertEquals("Prepared.", draft.generated.text)
         assertTrue("promoted speculation must not fall through to the backend", backend.requests.isEmpty())
+        assertEquals("speculative submission must use the exact promotion key", promotionText, speculativeSubmission)
         assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
             backend.liveConversationModeTag)
         assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT, backend.liveToolFolder)
