@@ -55,6 +55,15 @@ from upstream's build:
   (minCompileSdk 35, no AGP floor — the stricter requirements landed in
   1.1.0-rc01; verified from the artifacts' own
   `aar-metadata.properties`). Revisit when Faraday's toolchain moves.
+- **kxml2 is compileOnly** (fork: implementation). Its jar bundles the
+  `org.xmlpull.v1` API classes that Android's framework also ships;
+  packaged as program classes they make R8 fail the app build
+  ("Library class … implements program class org.xmlpull…"). The only
+  vendored user of kxml2 classes is a prompt-text tool-description
+  utility with no callers in the vendored modules, so the spike compiles
+  against kxml2 without packaging it; a production adoption should
+  instead strip `org/xmlpull/**` from the jar via an artifact transform
+  and keep the dependency whole.
 - **compileOnly stays compileOnly** (ktor-http, MCP client, AppFunctions,
   ktor-client-okhttp), mirroring upstream.
 

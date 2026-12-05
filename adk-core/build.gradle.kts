@@ -60,7 +60,21 @@ kotlin {
         val commonJvmAndroidMain by creating {
             dependsOn(commonMain.get())
             dependencies {
-                implementation("net.sf.kxml:kxml2:2.3.0")
+                // compileOnly here, implementation in the fork: kxml2's jar
+                // bundles the org.xmlpull.v1 API classes, which Android's
+                // framework also provides — as program classes they make R8
+                // fail the app build outright ("Library class
+                // android.content.res.XmlResourceParser implements program
+                // class org.xmlpull.v1.XmlPullParser", spike build 7). The
+                // only vendored caller of org.kxml2 classes is
+                // FunctionToolExtensions.toPromptDescription (tool schemas
+                // rendered as XML prompt text), which has no callers in the
+                // vendored core/litertlm code — LiteRT-LM tool calling is
+                // native, not prompt-text. So the spike compiles against
+                // kxml2 without packaging it; a production adoption that
+                // wants that utility should strip org/xmlpull/** from the
+                // jar with an artifact transform instead.
+                compileOnly("net.sf.kxml:kxml2:2.3.0")
                 implementation("org.yaml:snakeyaml:2.2")
                 implementation("io.opentelemetry:opentelemetry-api:1.62.0")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-reactive:1.10.2")
