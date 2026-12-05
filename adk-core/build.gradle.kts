@@ -77,8 +77,15 @@ kotlin {
                 implementation("com.google.auth:google-auth-library-oauth2-http:1.48.0")
                 implementation("androidx.room:room-runtime:2.8.4")
                 implementation("androidx.room:room-ktx:2.8.4")
-                implementation("androidx.appsearch:appsearch:1.1.0")
-                implementation("androidx.appsearch:appsearch-local-storage:1.1.0")
+                // Fork pins appsearch 1.1.0, whose AAR metadata demands
+                // compileSdk 36 + AGP 8.9.1 — it is built with AGP 9.
+                // Faraday (compileSdk 35, AGP 8.7.3) cannot satisfy that;
+                // :app:checkReleaseAarMetadata rejected it in the spike's
+                // fifth build. 1.0.0 is the newest AppSearch whose metadata
+                // this toolchain accepts; the vendored AppSearchMemoryService
+                // sources compile against it unchanged.
+                implementation("androidx.appsearch:appsearch:1.0.0")
+                implementation("androidx.appsearch:appsearch-local-storage:1.0.0")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.10.2")
                 // compileOnly upstream, mirrored.
                 compileOnly("androidx.appfunctions:appfunctions:1.0.0-beta01")

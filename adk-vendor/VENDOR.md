@@ -47,6 +47,11 @@ from upstream's build:
   the generated `AdkSessionsDatabase_Impl`) — see the spike analysis.
   `AppSearchMemoryService` uses programmatic schemas and GenericDocument,
   so it needs no codegen.
+- **AppSearch is pinned down to 1.0.0** (fork: 1.1.0). AppSearch 1.1.0's
+  AAR metadata requires compileSdk 36 and AGP 8.9.1; Faraday builds with
+  compileSdk 35 / AGP 8.7.3, and `:app:checkReleaseAarMetadata` rejects
+  the combination. The vendored sources compile against 1.0.0 unchanged.
+  Revisit when Faraday's toolchain moves.
 - **compileOnly stays compileOnly** (ktor-http, MCP client, AppFunctions,
   ktor-client-okhttp), mirroring upstream.
 
