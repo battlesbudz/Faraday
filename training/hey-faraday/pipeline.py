@@ -320,14 +320,14 @@ def _generate_piper_training_positives():
                 render_jobs = (
                     (speaker_id, scale, i)
                     for speaker_id in range(16)
-                    for scale in ("0.95", "1.05")
+                    for scale in ("0.75", "0.95", "1.05")
                     for i in range(4)
                 )
             else:
                 render_jobs = (
                     (None, scale, i)
-                    for scale in ("0.9", "1.0", "1.1")
-                    for i in range(16)
+                    for scale in ("0.7", "0.8", "0.9", "1.0", "1.1")
+                    for i in range(10)
                 )
 
             for speaker_id, scale, i in render_jobs:
@@ -580,30 +580,6 @@ def _notebook_augmenter():
     )
 
 
-def _dry_augmenter():
-    from microwakeword.audio.augmentation import Augmentation
-
-    return Augmentation(
-        augmentation_duration_s=3.2,
-        augmentation_probabilities={
-            "SevenBandParametricEQ": 0.0,
-            "TanhDistortion": 0.0,
-            "PitchShift": 0.0,
-            "BandStopFilter": 0.0,
-            "AddColorNoise": 0.0,
-            "AddBackgroundNoise": 0.0,
-            "Gain": 1.0,
-            "RIR": 0.0,
-        },
-        impulse_paths=[str(WORK / "mit_rirs")],
-        background_paths=[str(WORK / "fma_16k"), str(WORK / "audioset_16k")],
-        background_min_snr_db=-5,
-        background_max_snr_db=10,
-        min_jitter_s=0.195,
-        max_jitter_s=0.205,
-    )
-
-
 def _make_feature_set(clips_dir, out_dir, augmenter):
     import os
 
@@ -647,7 +623,6 @@ def stage_features(args):
 
     augmenter = _notebook_augmenter()
     _make_feature_set(SAMPLES_DIR, WORK / "generated_augmented_features", augmenter)
-    _make_feature_set(SAMPLES_DIR, WORK / "generated_dry_features", _dry_augmenter())
 
     # Hard negatives: one Clips over all confusable-phrase clips.
     flat_neg = WORK / "generated_negatives_flat"
@@ -715,14 +690,6 @@ def stage_train(args):
         {
             "features_dir": "generated_augmented_features",
             "sampling_weight": positive_sampling_weight,
-            "penalty_weight": 1.0,
-            "truth": True,
-            "truncation_strategy": "truncate_start",
-            "type": "mmap",
-        },
-        {
-            "features_dir": "generated_dry_features",
-            "sampling_weight": 3.0,
             "penalty_weight": 1.0,
             "truth": True,
             "truncation_strategy": "truncate_start",

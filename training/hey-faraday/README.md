@@ -68,9 +68,10 @@ Adds 33 false-accept windows mined by the attempt-6 model from eval-disjoint
 held-out speech under `mined-negatives/`; they are trained as a sampling-weight-10
 negative set in the main mix.
 
-## Round 2 attempt 9
+## Round 2 attempt 10
 
-Adds a dry-positive feature set using Gain-only augmentation alongside the
-augmented set. Augmented recall persistently beat clean recall, suggesting the
-model learned “phrase + noise” while the gate measures dry positives. The
-pipeline is otherwise the attempt-7 configuration.
+Piper training positives now include natural fast renditions (length-scales
+0.7/0.8 for single-speaker voices and 0.75 for multi-speaker voices), because
+the fast eval voice's natural pace was missing from training and resample-based
+speed copies do not substitute for it. The pipeline is otherwise identical to
+attempt 7.
