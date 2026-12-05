@@ -15,16 +15,16 @@ class NativeConversationModeTest {
     }
 
     @Test fun everyTurnShapeHasOneTypedMode() {
-        assertEquals(NativeConversationMode.DIRECT_AUDIO, certifiedModeForFixture(true, false))
-        assertEquals(NativeConversationMode.DIRECT_AUDIO, certifiedModeForFixture(true, true))
-        assertEquals(NativeConversationMode.ORDINARY_TEXT, certifiedModeForFixture(false, false))
-        assertEquals(NativeConversationMode.TOOL_VOICE, certifiedModeForFixture(false, true))
+        assertEquals(NativeConversationMode.DIRECT_AUDIO, certifiedModeForFixture(true, false).mode)
+        assertEquals(NativeConversationMode.DIRECT_AUDIO, certifiedModeForFixture(true, true).mode)
+        assertEquals(NativeConversationMode.ORDINARY_TEXT, certifiedModeForFixture(false, false).mode)
+        assertEquals(NativeConversationMode.TOOL_VOICE, certifiedModeForFixture(false, true).mode)
     }
 
     @Test fun directAudioVerdictChangesNeverChangeNativeConversationMode() {
-        val mode = certifiedModeForFixture(true, false)
-        assertFalse(nativeModeTransitionRequired(mode, certifiedModeForFixture(true, true)))
-        assertFalse(nativeModeTransitionRequired(mode, certifiedModeForFixture(true, false)))
+        val mode = certifiedModeForFixture(true, false).mode
+        assertFalse(nativeModeTransitionRequired(mode, certifiedModeForFixture(true, true).mode))
+        assertFalse(nativeModeTransitionRequired(mode, certifiedModeForFixture(true, false).mode))
     }
 
     @Test fun fiveTurnDirectAudioVerdictSequenceKeepsModeAndPromptAssemblyShapeStable() {
@@ -32,15 +32,26 @@ class NativeConversationModeTest {
         var live: NativeConversationMode? = null
         verdicts.forEachIndexed { index, toolsAllowed ->
             val certified = certifiedModeForFixture(audio = true, tools = toolsAllowed)
-            val transitioned = nativeModeTransitionRequired(live, certified)
+            val transitioned = nativeModeTransitionRequired(live, certified.mode)
             assertEquals(index == 0, transitioned)
-            live = certified
+            live = certified.mode
             val request = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST
             assertEquals("", GemmaVoicePreface.directAudioUserText(request))
             assertEquals(NativeConversationMode.DIRECT_AUDIO, live)
         }
     }
 
-    private fun certifiedModeForFixture(audio: Boolean, tools: Boolean) =
-        com.battlesbudz.jarvis.v2.conversation.certifiedModeForTurn(audio, tools)
+    @Test fun certifiedModeCarriesTurnFolderAndFolderChangesAreDistinctCertificates() {
+        val chat = certifiedModeForFixture(true, false,
+            com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT)
+        val phone = certifiedModeForFixture(true, true,
+            com.battlesbudz.jarvis.v2.actions.ToolFolder.PHONE)
+        assertEquals(NativeConversationMode.DIRECT_AUDIO, chat.mode)
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT, chat.toolFolder)
+        assertNotEquals(chat, phone)
+    }
+
+    private fun certifiedModeForFixture(audio: Boolean, tools: Boolean,
+        folder: com.battlesbudz.jarvis.v2.actions.ToolFolder = com.battlesbudz.jarvis.v2.actions.ToolFolder.FAILOPEN_ALL) =
+        com.battlesbudz.jarvis.v2.conversation.certifiedModeForTurn(audio, tools, folder)
 }

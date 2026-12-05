@@ -16,8 +16,13 @@ internal class NativeSpeculativeResponseBackend(private val engine: LiteRtLmEngi
 
     suspend fun generate(input: Input, onToken: (String) -> Unit): GenerationResult {
         check(!engine.isNativeQuarantined && engine.nativeResourcesSafeToRelease)
-        engine.resetForVoiceSpeculation()
-        engine.setToolsEnabled(false)
+        val reset = engine.resetForVoiceSpeculation()
+        // The speculative answer is still a DIRECT_AUDIO submission. Keep the
+        // certified call configuration (voice system instruction + native
+        // tool declarations) identical to the authoritative answer pass;
+        // speculative admission rejects tool-call drafts before promotion.
+        if (reset) engine.certifyConversationModeAfterReset(NativeConversationMode.DIRECT_AUDIO)
+        else engine.ensureConversationMode(NativeConversationMode.DIRECT_AUDIO)
         val previousProgress = engine.onInferenceProgress
         engine.onInferenceProgress = progress
         val previousPurpose = engine.benchmarkPurpose
@@ -38,7 +43,7 @@ internal class NativeSpeculativeResponseBackend(private val engine: LiteRtLmEngi
         // Called only after generate has joined its native terminal/callbacks.
         // A checked-drain failure is quarantined by the ordinary engine lifecycle.
         check(!engine.isNativeQuarantined && engine.nativeResourcesSafeToRelease)
-        engine.resetConversation()
+        engine.resetConversation("voice_speculation_rollback")
     }
 
     fun nativeSafeToRelease(): Boolean = !engine.isNativeQuarantined && engine.nativeResourcesSafeToRelease

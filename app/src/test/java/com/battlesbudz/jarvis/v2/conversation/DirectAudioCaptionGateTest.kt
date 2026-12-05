@@ -57,8 +57,8 @@ class DirectAudioCaptionGateTest {
         assertTrue(directAudioAllowsTools(null))
         assertFalse(directAudioAllowsTools(verdict(tools = true, cold = true)))
         assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
-            certifiedModeForTurn(directAudio = true, toolsAllowed = directAudioAllowsTools(gated)))
+            certifiedModeForTurn(directAudio = true, toolsAllowed = directAudioAllowsTools(gated)).mode)
         assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
-            certifiedModeForTurn(directAudio = true, toolsAllowed = directAudioAllowsTools(null)))
+            certifiedModeForTurn(directAudio = true, toolsAllowed = directAudioAllowsTools(null)).mode)
     }
 }

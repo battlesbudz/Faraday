@@ -99,7 +99,7 @@ class ConversationSpeculativeInputTest {
             1, 3, 650), wav))
         val backend = Backend()
         val input = ConversationInput(wav, true, null, image, null, nativeSpeculation = candidate)
-        input.certifiedMode = NativeConversationMode.DIRECT_AUDIO
+        input.certificate = com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(NativeConversationMode.DIRECT_AUDIO)
         val result = input.generate(backend, "prompt", {}, onIncrementalFallback = { fail("no text fallback") })
 
         assertEquals("Fallback with image.", result.text)

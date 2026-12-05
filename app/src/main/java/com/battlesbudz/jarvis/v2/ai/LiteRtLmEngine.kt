@@ -6,6 +6,7 @@ import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkSubmission
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkWarmState
 import com.battlesbudz.jarvis.v2.diagnostics.EngineBackendLog
 import com.google.ai.edge.litertlm.*
+import com.battlesbudz.jarvis.v2.actions.ToolFolder
 import com.battlesbudz.jarvis.v2.work.ProcessConversationAdmission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -20,6 +21,10 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class NativeConversationMode { FIXED_PREFACE_VOICE, TOOL_VOICE, DIRECT_AUDIO, ORDINARY_TEXT, CODE }
+internal data class NativeConversationCertificate(
+    val mode: NativeConversationMode,
+    val toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL,
+)
 internal fun nativeModeTransitionRequired(current: NativeConversationMode?, requested: NativeConversationMode): Boolean =
     current != requested
 
@@ -143,16 +148,33 @@ class LiteRtLmEngine(
 
     private var nativeSession = 0L
     private var nativeSubmissions = 0
+    private var lastConversationResetReason: String? = null
     private var liveConversationMode: NativeConversationMode? = null
     private var certifiedConversationMode: NativeConversationMode? = null
     internal val liveConversationModeTag: NativeConversationMode? get() = liveConversationMode
     internal val certifiedConversationModeTag: NativeConversationMode? get() = certifiedConversationMode
+    /** Continuations require a real, healthy conversation with submitted turn history. */
+    internal val canContinueCurrentConversation: Boolean
+        get() = lifecycle.hasConversationHistory && !lifecycle.isQuarantined && !lifecycle.isClosed &&
+            !lifecycle.requiresConfirmedHistoryRebuild && liveConversationMode != null
+    internal val continuationBlockReason: String
+        get() = when {
+            lifecycle.isQuarantined -> "quarantined"
+            lifecycle.isClosed -> "closed"
+            lifecycle.requiresConfirmedHistoryRebuild -> "confirmed_history_rebuild_required"
+            !lifecycle.hasConversationHistory -> "no_live_conversation_history"
+            liveConversationMode == null -> "live_mode_unavailable"
+            else -> "continuation_not_eligible"
+        }
     fun inputContextDescription(): String =
         "nativeSession=$nativeSession nativePriorSubmissions=$nativeSubmissions toolsEnabled=$toolsEnabled " +
-            "certifiedMode=${certifiedConversationMode ?: "unset"} liveMode=${liveConversationMode ?: "uncreated"} " +
+            "certifiedMode=${certifiedConversationMode ?: "unset"} toolFolder=${certifiedToolFolder.name.lowercase()} " +
+            "liveMode=${liveConversationMode ?: "uncreated"} " +
                 "promptShape=${if (nativeSubmissions == 0) "seed" else "delta"} " +
             "fixedVoicePreface=${if (fixedVoicePreface) GemmaVoicePreface.POLICY else "none"} " +
-            "systemInstructionChars=${if (fixedVoicePreface) GemmaVoicePreface.instructions.length else 0}"
+            "systemInstructionChars=${if (fixedVoicePreface) GemmaVoicePreface.systemInstruction(
+                certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO).length else 0} " +
+            "resetReason=${lastConversationResetReason ?: "none"}"
 
     internal fun createVoicePrefillSession(): com.battlesbudz.jarvis.v2.voice.VoicePrefillSession {
         checkNativeWorkerThread()
@@ -196,6 +218,9 @@ class LiteRtLmEngine(
     }
 
     private var fixedVoicePreface = false
+    private var certifiedToolFolder = ToolFolder.FAILOPEN_ALL
+    internal val liveToolFolder: ToolFolder? get() =
+        certifiedToolFolder.takeIf { certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO }
     internal val hasFixedVoicePreface: Boolean get() = fixedVoicePreface
     private var toolsEnabled = false
     /** Read-only view of the native tool policy; never resets the conversation. */
@@ -222,8 +247,10 @@ class LiteRtLmEngine(
     }
 
     /** Never preserve a used history merely to save preparation time. */
-    internal suspend fun resetForVoiceSpeculation() {
-        if (!lifecycle.hasUnusedPreparedConversation) resetConversation()
+    internal suspend fun resetForVoiceSpeculation(): Boolean {
+        val retainedPreparedConversation = lifecycle.hasUnusedPreparedConversation
+        if (!retainedPreparedConversation) resetConversation("voice_speculation_seed_required")
+        return !retainedPreparedConversation
     }
 
     /** Called by the session owner before deciding whether to seed confirmed history. */
@@ -247,33 +274,54 @@ class LiteRtLmEngine(
         else -> prompt
     }
 
-    internal suspend fun ensureConversationMode(mode: NativeConversationMode): Boolean {
+    internal suspend fun ensureConversationMode(mode: NativeConversationMode,
+                                                toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean {
         val wantsFixedPreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
-        val wantsTools = mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
-        if (!nativeModeTransitionRequired(certifiedConversationMode, mode) &&
+        val wantsTools = mode == NativeConversationMode.TOOL_VOICE ||
+            mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT
+        val folderChanged = mode == NativeConversationMode.DIRECT_AUDIO &&
+            certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO && certifiedToolFolder != toolFolder
+        if (!nativeModeTransitionRequired(certifiedConversationMode, mode) && !folderChanged &&
             fixedVoicePreface == wantsFixedPreface && toolsEnabled == wantsTools) return false
-        resetConversation()
+        val previousFolder = certifiedToolFolder
+        resetConversation(if (folderChanged) "tool_folder:${previousFolder.name.lowercase()}_to_${toolFolder.name.lowercase()}"
+            else "mode_transition:${mode.name.lowercase()}")
         fixedVoicePreface = wantsFixedPreface
         toolsEnabled = wantsTools
         codeMode = mode == NativeConversationMode.CODE
         certifiedConversationMode = mode
+        certifiedToolFolder = toolFolder
         return true
     }
 
     /** Owner recovery when the live tag disagrees with its certified mode. */
-    internal suspend fun resetAndEnsureConversationMode(mode: NativeConversationMode): Boolean {
+    internal suspend fun resetAndEnsureConversationMode(mode: NativeConversationMode,
+                                                        toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean {
         resetConversation()
         fixedVoicePreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
-        toolsEnabled = mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        toolsEnabled = mode == NativeConversationMode.TOOL_VOICE ||
+            mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT
         codeMode = mode == NativeConversationMode.CODE
         certifiedConversationMode = mode
+        certifiedToolFolder = toolFolder
         return true
     }
 
+    /** Owner reset already disposed the old child; certify the next lazy child without resetting twice. */
+    internal fun certifyConversationModeAfterReset(mode: NativeConversationMode,
+                                                   toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL) {
+        checkNativeWorkerThread()
+        fixedVoicePreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        toolsEnabled = mode == NativeConversationMode.TOOL_VOICE ||
+            mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT
+        codeMode = mode == NativeConversationMode.CODE
+        certifiedConversationMode = mode
+        certifiedToolFolder = toolFolder
+    }
+
     override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
-        // Direct audio owns one system-plus-tools ConversationConfig for the
-        // entire call. The per-turn verdict is enforced after decoding, so a
-        // tool-policy request cannot reshape or remint this native session.
+        // Direct-audio declarations are certified as a folder for this turn;
+        // generic boolean toggles cannot reshape that native session.
         if (certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO) return false
         if (toolsEnabled == enabled && !(enabled && fixedVoicePreface)) return false
         resetConversation()
@@ -313,7 +361,8 @@ class LiteRtLmEngine(
     private fun createConversation() = engine.createConversation(
         if (codeMode) codeConversationConfig(modelSpec)
         else modelConversationConfig(modelSpec, tools, toolsEnabled, fixedVoicePreface,
-            audioRequestInstruction = certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO)
+            audioRequestInstruction = certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO,
+            toolFolder = certifiedToolFolder)
     ).also { liveConversationMode = when {
         codeMode -> NativeConversationMode.CODE
         certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO -> NativeConversationMode.DIRECT_AUDIO
@@ -352,18 +401,22 @@ class LiteRtLmEngine(
     }
 
     /** The next prompt must be rebuilt from confirmed history and actual tool receipts. */
-    override suspend fun resetConversation() = withContext(NonCancellable) {
+    override suspend fun resetConversation() = resetConversation(null)
+
+    internal suspend fun resetConversation(reason: String?) = withContext(NonCancellable) {
         lifecycle.resetForConfirmedHistory()
         fixedVoicePreface = false
         toolsEnabled = false
         liveConversationMode = null
         certifiedConversationMode = null
+        certifiedToolFolder = ToolFolder.FAILOPEN_ALL
         // A reset is how every mode change already happens; it always
         // leaves code mode too, so a stale code conversation can never be
         // mistaken for a chat or voice one (scope section 3.5).
         codeMode = false
         nativeSession++
         nativeSubmissions = 0
+        lastConversationResetReason = reason
     }
 
     override suspend fun generate(

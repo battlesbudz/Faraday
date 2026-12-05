@@ -46,5 +46,7 @@ class VoicePromptTest {
         assertFalse(voice.contains("4–8 words"))
         assertTrue("Fixed voice overhead grew: ${voice.length}", voice.length < 1100)
         assertFalse(voice.contains("Answer what changed in the latest follow-up"))
+        val brevity = "Spoken answers are heard, not read: use the fewest sentences that fully answer — one or two for a simple question — and expand only when the user asks for detail or a story."
+        assertEquals(1, Regex(Regex.escape(brevity)).findAll(com.battlesbudz.jarvis.v2.harness.HarnessConfig.DEFAULT.voiceInstructions).count())
     }
 }

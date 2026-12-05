@@ -71,7 +71,7 @@ class ConversationDirectAudioImageInputTest {
         val backend = Backend()
         val input = ConversationInput(retained, directAudio = true, textInput = null,
             imageBytes = image, attachedAudio = null)
-        input.certifiedMode = NativeConversationMode.DIRECT_AUDIO
+        input.certificate = com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(NativeConversationMode.DIRECT_AUDIO)
 
         input.generate(backend, "first prompt", {}, onIncrementalFallback = { fail("no text fallback") })
         input.retry(backend, "retry prompt", {})
@@ -94,7 +94,7 @@ class ConversationDirectAudioImageInputTest {
         val backend = Backend()
         val input = ConversationInput(retained, directAudio = true, textInput = null,
             imageBytes = image, attachedAudio = null, sealedVoiceAudio = artifact)
-        input.certifiedMode = NativeConversationMode.DIRECT_AUDIO
+        input.certificate = com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(NativeConversationMode.DIRECT_AUDIO)
 
         input.generate(backend, "first prompt", {}, onIncrementalFallback = { fail("no text fallback") })
         input.retry(backend, "retry prompt", {})
@@ -119,7 +119,7 @@ class ConversationDirectAudioImageInputTest {
         }
         val input = ConversationInput(byteArrayOf(1, 0, 2, 0), directAudio = true, textInput = null,
             imageBytes = image, attachedAudio = null)
-        input.certifiedMode = NativeConversationMode.DIRECT_AUDIO
+        input.certificate = com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(NativeConversationMode.DIRECT_AUDIO)
 
         val error = try {
             input.generate(backend, "first prompt", {}, onIncrementalFallback = { fail("no text fallback") })

@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.conversation
 
 import android.net.Uri
 import com.battlesbudz.jarvis.v2.ai.GenerationResult
+import com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface
 import com.battlesbudz.jarvis.v2.chat.AttachmentPolicy
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkCapture
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
@@ -28,8 +29,11 @@ internal class ConversationInput(
     private val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
 ) {
     /** Certified by ConversationGeneration after the session owner has ensured the native mode. */
-    var certifiedMode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode =
-        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
+    var certificate = com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(
+        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+    val certifiedMode get() = certificate.mode
+    /** Folder is part of the turn certificate and remains fixed through every retry. */
+    val certifiedToolFolder get() = certificate.toolFolder
     init {
         require(sealedVoiceAudio == null || directAudio && voiceAudio != null && textInput == null) {
             "Sealed native audio requires one complete direct-audio request"
@@ -79,11 +83,13 @@ internal class ConversationInput(
     suspend fun tryPromote(prompt: String, onToken: (String) -> Unit,
                            ordinaryReplyAccepted: Boolean = true): GenerationResult? {
         if (!directAudio) return null
+        val directAudioText = GemmaVoicePreface.directAudioUserText(prompt)
         if (imageBytes != null) {
-            nativeSpeculation?.promote(prompt, ordinaryReplyAccepted = false, onToken = onToken)
+            nativeSpeculation?.promote(directAudioText, ordinaryReplyAccepted = false, onToken = onToken)
             return null
         }
-        val prepared = nativeSpeculation?.promote(prompt, ordinaryReplyAccepted = ordinaryReplyAccepted, onToken = onToken)
+        val prepared = nativeSpeculation?.promote(directAudioText,
+            ordinaryReplyAccepted = ordinaryReplyAccepted, onToken = onToken)
         if (prepared != null) speculativeResultUsed = true
         return prepared
     }
@@ -102,9 +108,10 @@ internal class ConversationInput(
     suspend fun generateFallback(engine: ConversationBackend, prompt: String, onToken: (String) -> Unit,
                          onIncrementalFallback: (Throwable) -> Unit): GenerationResult = when {
         directAudio -> {
-            if (imageBytes != null) generateDirectAudioWithImage(engine, prompt, imageBytes, onToken)
-            else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
-            else engine.generateAudio(certifiedMode, prompt, requireNotNull(voiceAudio), onToken)
+            val directAudioText = GemmaVoicePreface.directAudioUserText(prompt)
+            if (imageBytes != null) generateDirectAudioWithImage(engine, directAudioText, imageBytes, onToken)
+            else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, directAudioText, sealedVoiceAudio, onToken)
+            else engine.generateAudio(certifiedMode, directAudioText, requireNotNull(voiceAudio), onToken)
         }
         textInput != null -> {
             engine.onPromptSubmitted(prompt, 0)
@@ -197,11 +204,14 @@ internal class ConversationInput(
     suspend fun retry(engine: ConversationBackend, prompt: String, onToken: (String) -> Unit): GenerationResult {
         speculativeResultUsed = false
         return when {
-        directAudio -> if (imageBytes != null) {
-            if (sealedVoiceAudio != null) engine.generateSealedAudioWithImage(certifiedMode, prompt, sealedVoiceAudio, imageBytes, onToken)
-            else engine.generateAudioWithImage(certifiedMode, prompt, requireNotNull(voiceAudio), imageBytes, onToken)
-        } else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
-            else engine.generateAudio(certifiedMode, prompt, requireNotNull(voiceAudio), onToken)
+        directAudio -> {
+            val directAudioText = GemmaVoicePreface.directAudioUserText(prompt)
+            if (imageBytes != null) {
+                if (sealedVoiceAudio != null) engine.generateSealedAudioWithImage(certifiedMode, directAudioText, sealedVoiceAudio, imageBytes, onToken)
+                else engine.generateAudioWithImage(certifiedMode, directAudioText, requireNotNull(voiceAudio), imageBytes, onToken)
+            } else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, directAudioText, sealedVoiceAudio, onToken)
+            else engine.generateAudio(certifiedMode, directAudioText, requireNotNull(voiceAudio), onToken)
+        }
         attachedAudio != null -> engine.generateAudio(certifiedMode, prompt, attachedAudio, onToken)
         imageBytes != null -> engine.generate(certifiedMode, prompt, imageBytes, onToken)
         else -> engine.generate(certifiedMode, prompt, onToken)

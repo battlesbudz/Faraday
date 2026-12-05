@@ -39,6 +39,29 @@ class PiperVoiceOutput internal constructor(
     @Volatile private var audioTrack: SpeechAudioTrack? = null
     private val speaking = AtomicBoolean(false)
     private val playbackBoundaryReported = AtomicBoolean(false)
+
+    /** Loads and immediately returns the call-owned lease; the slot retains warm weights for speak(). */
+    internal suspend fun preloadForCall() {
+        val session = modelSession ?: return
+        withContext(session.ttsDispatcher) {
+            val modelKey = ttsModelKey()
+            val started = System.nanoTime()
+            val lease = session.tts.acquire(modelKey) { createTts() }
+            var healthy = false
+            try {
+                // Acquiring the OfflineTts instance loads its native weights; no phrase is synthesized.
+                healthy = true
+                log("tts_call_warmup complete reused=${lease.reused} loadMs=${(System.nanoTime() - started) / 1_000_000}")
+            } finally {
+                lease.finish(healthy)
+            }
+        }
+    }
+
+    private fun ttsModelKey() = "${engine.id}:$modelDirectory:$numThreads:natural-v1"
+    private fun createTts() = OfflineTts(config = sherpaTtsConfig(engine, modelDirectory, numThreads,
+        piperWholePassage = true))
+
     private fun reportPlaybackEnded() {
         if (recentSpokenText().isNotBlank() && playbackBoundaryReported.compareAndSet(false, true)) onPlaybackEnded()
     }
@@ -204,9 +227,9 @@ class PiperVoiceOutput internal constructor(
             try {
                 val loadStart = System.nanoTime()
                 log("tts_engine_preload_started")
-                val modelKey = "${this@PiperVoiceOutput.engine.id}:$modelDirectory:$numThreads:natural-v1"
+                val modelKey = ttsModelKey()
                 engineLease = modelSession?.tts?.acquire(modelKey) {
-                    OfflineTts(config = sherpaTtsConfig(this@PiperVoiceOutput.engine, modelDirectory, numThreads, piperWholePassage = true))
+                    createTts()
                 }
                 val tts = engineLease?.value ?: OfflineTts(config =
                     sherpaTtsConfig(this@PiperVoiceOutput.engine, modelDirectory, numThreads, piperWholePassage = true))

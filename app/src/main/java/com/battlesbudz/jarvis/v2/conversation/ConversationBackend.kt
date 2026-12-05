@@ -4,6 +4,7 @@ import com.battlesbudz.jarvis.v2.ai.GenerationResult
 import com.battlesbudz.jarvis.v2.ai.InferenceProgress
 import com.battlesbudz.jarvis.v2.ai.LiteRtLmEngine
 import com.battlesbudz.jarvis.v2.ai.NativeConversationMode
+import com.battlesbudz.jarvis.v2.actions.ToolFolder
 import com.battlesbudz.jarvis.v2.ai.LocalModelEngine
 import com.battlesbudz.jarvis.v2.ai.ToolCall
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
@@ -23,6 +24,11 @@ internal interface ConversationBackend : LocalModelEngine {
      */
     val toolsEnabled: Boolean
     val liveConversationModeTag: NativeConversationMode? get() = null
+    val certifiedConversationModeTag: NativeConversationMode? get() = liveConversationModeTag
+    val liveToolFolder: ToolFolder? get() = null
+    /** True only when the current native conversation can accept a correction message. */
+    val canContinueCurrentConversation: Boolean get() = false
+    val continuationBlockReason: String get() = "backend_does_not_support_continuation"
 
     /**
      * Snapshot synthesis: whether [generate] with image bytes can succeed
@@ -34,11 +40,19 @@ internal interface ConversationBackend : LocalModelEngine {
     val imageInputCapable: Boolean get() = false
     fun inputContextDescription(): String
     suspend fun setToolsEnabled(enabled: Boolean): Boolean
-    suspend fun ensureMode(mode: NativeConversationMode): Boolean = setToolsEnabled(
-        mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO)
-    suspend fun resetForConfirmedHistoryAndEnsureMode(mode: NativeConversationMode, reason: String): Boolean = ensureMode(mode)
+    suspend fun ensureMode(mode: NativeConversationMode, toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean = setToolsEnabled(
+        mode == NativeConversationMode.TOOL_VOICE ||
+            mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT)
+    /** Restore the certificate after the owner has already reset the native conversation. */
+    suspend fun certifyAfterOwnerReset(mode: NativeConversationMode, toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL) { ensureMode(mode, toolFolder) }
+    suspend fun resetForConfirmedHistoryAndEnsureMode(mode: NativeConversationMode, reason: String,
+                                                      toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean = ensureMode(mode, toolFolder)
     suspend fun generate(mode: NativeConversationMode, prompt: String, onToken: (String) -> Unit): GenerationResult =
         generate(prompt, onToken)
+    /** Submit a correction as the next user message on the existing conversation. */
+    suspend fun continueWithUserMessage(mode: NativeConversationMode, prompt: String,
+                                        onToken: (String) -> Unit): GenerationResult =
+        generate(mode, prompt, onToken)
     suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult
     suspend fun generate(mode: NativeConversationMode, prompt: String, imageBytes: ByteArray,
                          onToken: (String) -> Unit): GenerationResult = generate(prompt, imageBytes, onToken)
@@ -79,16 +93,26 @@ internal class LiteRtConversationBackend(private val engine: LiteRtLmEngine) : C
     override fun inputContextDescription() = engine.inputContextDescription()
     override val toolsEnabled: Boolean get() = engine.toolsEnabledState
     override val liveConversationModeTag: NativeConversationMode? get() = engine.liveConversationModeTag
+    override val certifiedConversationModeTag: NativeConversationMode? get() = engine.certifiedConversationModeTag
+    override val liveToolFolder get() = engine.liveToolFolder
+    override val canContinueCurrentConversation: Boolean get() = engine.canContinueCurrentConversation
+    override val continuationBlockReason: String get() = engine.continuationBlockReason
     override val imageInputCapable: Boolean
         get() = engine.visionEnabled &&
             com.battlesbudz.jarvis.v2.ai.ModelCatalog.resolve(engine.modelId).supportsVision
     override suspend fun setToolsEnabled(enabled: Boolean) = engine.setToolsEnabled(enabled)
-    override suspend fun ensureMode(mode: NativeConversationMode) = engine.ensureConversationMode(mode)
-    override suspend fun resetForConfirmedHistoryAndEnsureMode(mode: NativeConversationMode, reason: String) =
-        engine.resetAndEnsureConversationMode(mode)
+    override suspend fun ensureMode(mode: NativeConversationMode, toolFolder: ToolFolder) = engine.ensureConversationMode(mode, toolFolder)
+    override suspend fun certifyAfterOwnerReset(mode: NativeConversationMode, toolFolder: ToolFolder) =
+        engine.certifyConversationModeAfterReset(mode, toolFolder)
+    override suspend fun resetForConfirmedHistoryAndEnsureMode(mode: NativeConversationMode, reason: String,
+                                                               toolFolder: ToolFolder) =
+        engine.resetAndEnsureConversationMode(mode, toolFolder)
     override suspend fun generate(prompt: String, onToken: (String) -> Unit): GenerationResult =
         error("Conversation generation requires an explicit session-owner mode")
     override suspend fun generate(mode: NativeConversationMode, prompt: String, onToken: (String) -> Unit) =
+        engine.generate(prompt, mode, onToken)
+    override suspend fun continueWithUserMessage(mode: NativeConversationMode, prompt: String,
+                                                 onToken: (String) -> Unit) =
         engine.generate(prompt, mode, onToken)
     override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
         error("Image conversation generation requires an explicit session-owner mode")
