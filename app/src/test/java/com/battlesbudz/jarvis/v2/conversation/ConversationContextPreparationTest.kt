@@ -181,7 +181,7 @@ class ConversationContextPreparationTest {
             { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
         suspend fun route(unverifiedMachineOutput: String): RoutedConversation = requireNotNull(router.route(
             ConversationTurnRequest("audio-only", unverifiedMachineOutput, emptyList(), "conversation",
-                false, false, true, true, false, null, null, false), f.reply, actions) {})
+                false, false, true, true, null, null, false), f.reply, actions) {})
 
         for (unverifiedMachineOutput in listOf("[ [ [ [ [", "[SOUND]", "")) {
             val routed = route(unverifiedMachineOutput)
