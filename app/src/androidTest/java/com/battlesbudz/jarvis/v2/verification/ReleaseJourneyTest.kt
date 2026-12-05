@@ -2140,7 +2140,13 @@ class ReleaseJourneyTest {
                 android.util.Log.i("JarvisVerification", "benchmark_navigation selector=$selector direction=$direction moved=$moved unchangedGestures=$unchangedGestures gestures=${swipes.get()} gestureMs=${SystemClock.uptimeMillis() - scrollStarted} remainingMs=${deadline - SystemClock.uptimeMillis()}")
                 // Search the hint first, then spend one bounded allowance in the
                 // opposite direction if the first direction has not found a usable target.
-                val edgeExhausted = unchangedGestures >= 2
+                // Four unchanged observations, not two: on a slow API-30 emulator the
+                // heavy benchmark list can take >1 gesture to settle, so two identical
+                // viewports only prove slowness, not an edge. (Fix head a10759d7:
+                // test45 reversed DOWN->UP after 2 unchanged observations while the
+                // quality_save target sat just below the viewport, then burned the
+                // 30 s budget swiping UP into the top edge with the reversal spent.)
+                val edgeExhausted = unchangedGestures >= 4
                 val allowanceExhausted = directionGestures >= 10
                 if (!reversed && (edgeExhausted || allowanceExhausted)) {
                     val reason = if (edgeExhausted) "edge" else "gesture_allowance"
