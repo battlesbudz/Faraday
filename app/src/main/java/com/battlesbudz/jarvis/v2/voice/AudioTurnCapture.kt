@@ -926,7 +926,7 @@ class AudioTurnCapture(
                         if (nativePause != null) log("native_pause_capture_summary eligibleFrames=$nativeEligibleFrames " +
                             "uncoveredEndpointFrames=$nativeUncoveredEndpointFrames proposals=$nativeProposalCount " +
                             "finalCue=${endpoint.cue} targetSilenceMs=${endpoint.silenceMs}")
-                        if (turnStopPolicy == TurnStopPolicy.DEADLINE) log("smart_turn_endpoint state=$smartState cue=${endpoint.cue} " +
+                        if (endpointObserver != null || turnStopPolicy == TurnStopPolicy.DEADLINE) log("smart_turn_endpoint state=$smartState cue=${endpoint.cue} " +
                             "modelThroughSample=${smartDecision.modelThroughSample} retainedThroughSample=${audioBytes / 2} " +
                             "modelWake=$isModelWake decisionAtNs=$proposedEndpointAtNs speechEndMs=$lastSpeechAt " +
                             "silenceEvidenceMs=$endpointSilenceMs captureSilenceMs=${audioAt - lastSpeechAt} " +

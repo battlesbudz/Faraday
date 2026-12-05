@@ -846,6 +846,9 @@ class SmartTurnAudioEndpointTest {
             r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(8) { r.emit(.01f) }
             assertNull(r.capture.endpointDecisionAtNs) // Fused rule: unfinished text cannot submit at the 300 ms floor.
             while (r.samples / 16 < 3_800) r.emit(.01f)
+            // The seal waits for the classified quiet frontier to pass 3,500 ms.
+            // One more frame lets any pending ASR-lane drain observe that frontier.
+            r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals("smart_turn_continue", r.metrics.single().endpointCue)
             assertEquals("continue_transcript", r.metrics.single().fusedDecidingFactor)
@@ -883,7 +886,11 @@ class SmartTurnAudioEndpointTest {
             r.caption = "What is the weather today?"
             r.backend.probability = .9f
             // The next admitted refresh can correct CONTINUE; the old veto latch no longer locks it.
-            repeat(5) { r.emit(.01f) }
+            // Admission needs both 8,000 new samples since the first quiet-frame
+            // snapshot and 500 ms since the prior request. Give the observer two
+            // extra frames beyond the exact boundary so scheduling cannot land just
+            // before either gate.
+            repeat(7) { r.emit(.01f) }
             eventually { r.backend.calls.get() == 2 }
             r.result(.9f, r.wall.get())
             r.emit(.01f)
@@ -926,6 +933,7 @@ class SmartTurnAudioEndpointTest {
     @Test fun deadlineRouteGateStillDoesNotVetoSaneSmartTurnCompletion() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = false, deadline = true)
         try {
+            r.caption = "What is the weather today?"
             r.routeAllowed = false
             r.startShortPause(); r.result(.9f, 465)
             r.emit(.01f); r.emit(.01f)
@@ -954,6 +962,7 @@ class SmartTurnAudioEndpointTest {
     @Test fun deadlineEchoWindowCompletionStillFinalizesNativeRouteCaption() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = true, deadline = true)
         try {
+            r.caption = "What is the weather today?"
             r.routeAllowed = false
             r.startShortPause(); r.result(.9f, 465)
             r.emit(.01f); r.emit(.01f)
@@ -963,6 +972,7 @@ class SmartTurnAudioEndpointTest {
             r.completeWav()
             assertEquals(1, r.finalCalls)
             assertEquals("finalized", r.capture.finalAsrStatus)
+            assertEquals("What is the weather today?", r.capture.finalTranscript)
             assertEquals("smart_turn_complete_native_audio_finalized", r.capture.captionFinalizationReason)
         } finally { r.close() }
     }
@@ -979,6 +989,9 @@ class SmartTurnAudioEndpointTest {
             repeat(3) { r.emit(.99f) }; repeat(4) { r.emit(.01f) }
             eventually { r.backend.calls.get() == 2 }
             r.result(.9f, r.wall.get())
+            // Re-evaluate the delivered refresh on a new classified quiet frame;
+            // the result can arrive after the model-wake replay was queued.
+            r.emit(.01f)
             assertTrue(withTimeout(1000) { r.capture.awaitTurnCompletion() })
             assertTrue(r.capture.stop().size > 44)
         } finally { r.close() }
@@ -1036,7 +1049,8 @@ class SmartTurnAudioEndpointTest {
             assertNull(r.capture.endpointDecisionAtNs)
             r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(1_000_000_000L, r.capture.endpointDecisionAtNs)
+            // Speech ends at 300 ms; the fused 600 ms ceiling is therefore 900 ms wall time.
+            assertEquals(900_000_000L, r.capture.endpointDecisionAtNs)
             assertTrue(r.logs.any { it.contains("endpointCue=fused_ceiling") })
             r.completeWav()
         } finally { r.close() }
