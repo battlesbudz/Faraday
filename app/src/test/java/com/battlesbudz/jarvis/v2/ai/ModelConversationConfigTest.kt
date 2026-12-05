@@ -2,7 +2,9 @@ package com.battlesbudz.jarvis.v2.ai
 
 import com.battlesbudz.jarvis.v2.actions.MobileActionToolDefinitions
 import com.battlesbudz.jarvis.v2.actions.ToolFolder
+import com.battlesbudz.jarvis.v2.actions.ToolFolders
 import com.battlesbudz.jarvis.v2.code.CodeSampling
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -11,9 +13,9 @@ class ModelConversationConfigTest {
         val tools = MobileActionToolDefinitions.all()
         val vision = modelConversationConfig(ModelCatalog.gemma4E2b, tools, true,
             fixedVoicePreface = true, audioRequestInstruction = true, toolFolder = ToolFolder.VISION)
-        val visionNames = vision.tools.flatMap { tool ->
-            tool.functionDeclarations.map { declaration -> declaration.name }
-        }
+        assertEquals(1, vision.tools.size)
+        val visionNames = MobileActionToolDefinitions.filter(tools,
+            ToolFolders.names(ToolFolder.VISION)).map { JSONObject(it.getToolDescriptionJsonString()).getString("name") }
         assertEquals(listOf("screen_observe"), visionNames)
         val chat = modelConversationConfig(ModelCatalog.gemma4E2b, tools, false,
             fixedVoicePreface = true, audioRequestInstruction = true, toolFolder = ToolFolder.CHAT)
