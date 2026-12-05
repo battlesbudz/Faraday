@@ -27,8 +27,9 @@ internal object OmniRuntime {
      * would trap the mutex and every later shutdown behind one wedged native
      * create forever. A timeout fails the stack open and is surfaced to the
      * caller. The finite whole-sequence bound is derived from each per-variant
-     * bound: six attempts at 120 s plus 60 s for environment creation and the
-     * non-decoder tail of the submit block (13 minutes total).
+     * bound: six probe bounds, one full bound for the winning variant's real
+     * in-process build, plus 60 s for environment creation, probe binding and
+     * handshakes, exit-info capture, and the non-decoder tail (14 minutes total).
      */
     private const val SEQUENCE_SLACK_MS = 60_000L
 
@@ -204,6 +205,58 @@ internal object OmniRuntime {
         return map
     }
 
+    private class LmConstructionPlan(
+        val knownPrefill: IntArray,
+        val knownState: List<String>,
+        val statePlan: OmniStatePlan,
+    )
+
+    private fun lmConstructionPlan(context: Context): LmConstructionPlan {
+        val signatures = readMap(context).getJSONObject("decoder_signatures")
+        val knownPrefill = signatures.getJSONArray("prefill").let { a -> IntArray(a.length()) { a.getInt(it) } }
+        val knownState = signatures.getJSONArray("state").let { a -> List(a.length()) { a.getString(it) } }
+        // Parse every key so the plan's exact-coverage check sees extras as well as gaps.
+        val statePlan = OmniStatePlan.build(
+            stateNames = knownState,
+            stateElements = signatures.getJSONObject("state_elements").let { o ->
+                val keys = o.keys()
+                val elements = LinkedHashMap<String, Int>()
+                while (keys.hasNext()) {
+                    val name = keys.next()
+                    elements[name] = o.getInt(name)
+                }
+                elements
+            },
+            hiddenSize = signatures.getInt("hidden_size"),
+            cacheLength = signatures.getInt("cache_length"),
+        )
+        return LmConstructionPlan(knownPrefill, knownState, statePlan)
+    }
+
+    /**
+     * Probe-process entry: constructs one full LM runner for [variant]
+     * from already-extracted sections and closes it. The construction IS
+     * the trial — its stage lines stream to [onStage] exactly as the real
+     * build's do. Never call [noteStackLoadStarted] here: the main
+     * process owns the load flag and cache epoch for the whole sequence.
+     */
+    internal fun probeVariantConstruction(
+        context: Context,
+        decoderFile: File,
+        embedderFile: File,
+        variant: OmniGpuVariant,
+        onStage: (String) -> Unit,
+    ) {
+        val plan = lmConstructionPlan(context)
+        val environment = createEnvironment()
+        OmniLmRunner(
+            decoderFile, embedderFile,
+            OmniGpuDecoderVariants.optionsFor(variant),
+            cpuOptions(embedderFile, "embedder", weightCacheDir(context)),
+            environment, plan.knownPrefill, plan.knownState, plan.statePlan, onStage,
+        ).close()
+    }
+
     /** Verifies the pinned bundle, extracts decoder/embedder and inflates its tokenizer exactly once per file revision. */
     fun open(context: Context, bundle: File, cacheRoot: File = File(context.filesDir, "lfm3_sections")): OmniEngine {
         val components = openBundleComponents(context, bundle, cacheRoot)
@@ -294,33 +347,15 @@ internal object OmniRuntime {
         val tokenizer = InflaterInputStream(tokenizerBytes.inputStream(8, tokenizerBytes.size - 8), Inflater())
             .bufferedReader(Charsets.UTF_8).use(OmniTokenizer::load)
         onStage("stage1=tokenizerReady")
-        val signatures = map.getJSONObject("decoder_signatures")
-        val knownPrefill = signatures.getJSONArray("prefill").let { a -> IntArray(a.length()) { a.getInt(it) } }
-        val knownState = signatures.getJSONArray("state").let { a -> List(a.length()) { a.getString(it) } }
-        // State geometry from the same verified map (see OmniStatePlan):
-        // parsed with every key present so the plan's exact-coverage check
-        // sees extras as well as gaps, and built here so a bad map fails
-        // this open in managed code instead of reaching the runner.
-        val statePlan = OmniStatePlan.build(
-            stateNames = knownState,
-            stateElements = signatures.getJSONObject("state_elements").let { o ->
-                val keys = o.keys()
-                val elements = LinkedHashMap<String, Int>()
-                while (keys.hasNext()) {
-                    val name = keys.next()
-                    elements[name] = o.getInt(name)
-                }
-                elements
-            },
-            hiddenSize = signatures.getInt("hidden_size"),
-            cacheLength = signatures.getInt("cache_length"),
-        )
+        val plan = lmConstructionPlan(context)
         val weightCacheDir = weightCacheDir(context)
         val gpuProgramCacheDir = gpuCacheDir(context)
+        val modelCacheKey = "lfm3_decoder_${decoder.length()}"
         val decoderVariants = OmniGpuDecoderVariants.list(
             serializationDir = gpuProgramCacheDir,
-            modelCacheKey = "lfm3_decoder_${decoder.length()}",
+            modelCacheKey = modelCacheKey,
         )
+        val probe = AndroidOmniGpuAttemptProbe(context, decoder, embedder, modelCacheKey)
         // Before any graph create consumes a weight cache: if the previous
         // load died mid-build, its caches are wiped and the epoch advances
         // (see noteStackLoadStarted). The flag this sets is cleared by the
@@ -335,17 +370,18 @@ internal object OmniRuntime {
                     variants = decoderVariants,
                     attemptTimeoutMs = OmniGpuDecoderCreation.ATTEMPT_TIMEOUT_MS,
                     onStage = onStage,
+                    probe = probe,
                 ) { variant ->
                     OmniLmRunner(
                         decoder, embedder,
                         OmniGpuDecoderVariants.optionsFor(variant),
                         cpuOptions(embedder, "embedder", weightCacheDir),
-                        env, knownPrefill, knownState, statePlan, onStage,
+                        env, plan.knownPrefill, plan.knownState, plan.statePlan, onStage,
                     )
                 }
                 OmniBundleComponents(tokenizer, runner, env, worker, "GPU-${selectedVariant.id}")
             }.get(
-                decoderVariants.size * OmniGpuDecoderCreation.ATTEMPT_TIMEOUT_MS + SEQUENCE_SLACK_MS,
+                (decoderVariants.size + 1) * OmniGpuDecoderCreation.ATTEMPT_TIMEOUT_MS + SEQUENCE_SLACK_MS,
                 TimeUnit.MILLISECONDS,
             )
         } catch (failure: Throwable) {

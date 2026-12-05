@@ -74,6 +74,14 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the on-device Linux sandbox session alive while a command or terminal session runs in the background." />
         </service>
+        <!-- LFM3-Omni GPU creation probe: each decoder creation attempt runs
+             once per bind in this separate process, so a process-fatal create
+             (build 2128 died inside attempt 1) cannot take the app down with
+             it. Never exported; bound only by the Omni stack build. -->
+        <service
+            android:name=".ai.OmniGpuProbeService"
+            android:process=":omniGpuProbe"
+            android:exported="false" />
         <service android:name=".voice.KeyboardMicrophoneService" android:exported="true"
             android:label="@string/keyboard_microphone_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

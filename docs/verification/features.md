@@ -1,5 +1,23 @@
 # Feature and acceptance map
 
+## LFM3-Omni GPU LM round 3 — process-isolated creation bisect — implementation status
+
+Build 2128's device run died inside attempt 1's native create: the prep log
+ends after `decoderCreateStarted`, and the thread bound could not survive the
+process dying. Each creation attempt now runs in its own `:omniGpuProbe`
+process, constructs the full LM runner once, and reports its construction
+stages and outcome to the main process over IPC. The main process records
+created, failed, timed out, or process-died for every attempt; process deaths
+include `ApplicationExitInfo` evidence (reason and pss/rss). A wedged attempt
+wedges only the helper, which is killed at the 120 s bound. The winning variant
+is then built in-process and named in `runtimePath`. If every attempt fails,
+the stack build throws the honest error and no call starts. There is NO CPU
+fallback. This supersedes the round-2 section's abandoned-thread description.
+
+Device validation pending — which variant creates on the Fold 6, GPU RTF if
+one does, the heard-only transcript, and the metrics footer are NOT yet
+validated; CI/emulator coverage does not measure GPU performance.
+
 ## LFM3-Omni GPU LM round 2 — creation bisect, no CPU fallback — implementation status
 
 Build 2092 hung inside GPU decoder creation. At the owner's direction, the CPU

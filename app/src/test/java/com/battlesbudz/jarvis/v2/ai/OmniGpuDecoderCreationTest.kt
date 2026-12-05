@@ -3,9 +3,8 @@ package com.battlesbudz.jarvis.v2.ai
 import com.google.ai.edge.litert.CompiledModel
 import java.io.File
 import java.nio.file.Files
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,66 +17,117 @@ class OmniGpuDecoderCreationTest {
 
     private fun variants() = OmniGpuDecoderVariants.list(File("test-gpu-cache"), "test-key")
 
-    @Test fun firstSuccessWinsInDeclaredOrder() {
+    @Test fun processDiedAttemptIsRecordedAndSequenceAdvances() {
         val variants = variants().take(3)
-        val invoked = mutableListOf<OmniGpuVariant>()
-        val stages = mutableListOf<String>()
+        val events = mutableListOf<String>()
         val runner = FakeRunner()
+        val created = mutableListOf<OmniGpuVariant>()
+        val probe = object : OmniGpuAttemptProbe {
+            override fun probe(variant: OmniGpuVariant, timeoutMs: Long, onStage: (String) -> Unit) =
+                when (variant) {
+                    variants[0] -> { events += "probe:${variant.id}"; OmniGpuAttemptOutcome.ProcessDied("exitReason=low_memory status=0 pssKb=1 rssKb=2") }
+                    variants[1] -> { events += "probe:${variant.id}"; OmniGpuAttemptOutcome.Created(50) }
+                    else -> error("unexpected probe ${variant.id}")
+                }
+        }
 
-        val selected = OmniGpuDecoderCreation.createFirst(variants, 1_000, stages::add) { variant ->
-            invoked += variant
-            if (variant == variants[0]) error("delegate rejected")
+        val selected = OmniGpuDecoderCreation.createFirst(variants, 120_000, events::add, probe) { variant ->
+            created += variant
             runner
         }
 
         assertSame(runner, selected.first)
         assertSame(variants[1], selected.second)
-        assertEquals(listOf(variants[0], variants[1]), invoked)
-        assertTrue(stages.any { it.contains("decoderGpuAttemptFailed id=${variants[0].id}") })
-        assertTrue(stages.any { it.contains("decoderGpuVariantSelected id=${variants[1].id}") })
+        assertEquals(listOf(variants[1]), created)
+        assertTrue(events.indexOfFirst { it.contains("decoderGpuAttemptStarted id=${variants[0].id}") } < events.indexOf("probe:${variants[0].id}"))
+        assertTrue(events.any { it.contains("decoderGpuAttemptProcessDied id=${variants[0].id} exitReason=low_memory status=0 pssKb=1 rssKb=2") })
+        assertTrue(events.any { it.contains("decoderGpuProbeCreated id=${variants[1].id} elapsedMs=50") })
+        assertTrue(events.any { it.contains("decoderGpuVariantSelected id=${variants[1].id}") })
     }
 
-    @Test fun timeoutAbandonsAttemptAndProceeds() {
-        val variants = variants().take(2)
-        val release = CountDownLatch(1)
-        val lateRunner = FakeRunner()
-        val stages = mutableListOf<String>()
-
-        val selected = OmniGpuDecoderCreation.createFirst(variants, 150, stages::add) { variant ->
-            if (variant == variants[0]) {
-                try {
-                    check(release.await(10, TimeUnit.SECONDS)) { "late create safeguard expired" }
-                } catch (interrupted: InterruptedException) {
-                    check(release.await(10, TimeUnit.SECONDS)) { "late create safeguard expired" }
-                }
-                lateRunner
-            } else {
-                FakeRunner()
+    @Test fun firstSuccessWinsInDeclaredOrder() {
+        val variants = variants().take(3)
+        val events = mutableListOf<String>()
+        val probed = mutableListOf<OmniGpuVariant>()
+        val runner = FakeRunner()
+        val probe = object : OmniGpuAttemptProbe {
+            override fun probe(variant: OmniGpuVariant, timeoutMs: Long, onStage: (String) -> Unit): OmniGpuAttemptOutcome {
+                events += "probe:${variant.id}"
+                probed += variant
+                return if (variant == variants[0]) OmniGpuAttemptOutcome.Failed("IllegalStateException:rejected", 12)
+                else OmniGpuAttemptOutcome.Created(50)
             }
         }
 
+        val selected = OmniGpuDecoderCreation.createFirst(variants, 120_000, events::add, probe) { runner }
+
         assertSame(variants[1], selected.second)
-        assertTrue(stages.any { it.contains("decoderGpuAttemptTimedOut id=${variants[0].id}") })
-        release.countDown()
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-        while (!lateRunner.closed && System.nanoTime() < deadline) Thread.sleep(10)
-        assertTrue("late result was not closed", lateRunner.closed)
+        assertEquals(listOf(variants[0], variants[1]), probed)
+        assertFalse(events.any { it == "probe:${variants[2].id}" })
+        assertTrue(events.any { it == "stage1=decoderGpuAttemptFailed id=${variants[0].id} elapsedMs=12 reason=IllegalStateException:rejected" })
     }
 
-    @Test fun allVariantsFailThrowsTheHonestError() {
-        val variants = variants().take(3)
-        val invoked = mutableListOf<OmniGpuVariant>()
+    @Test fun timeoutIsRecordedAndSequenceAdvances() {
+        val variants = variants().take(2)
+        val events = mutableListOf<String>()
+        val runner = FakeRunner()
+        val probe = object : OmniGpuAttemptProbe {
+            override fun probe(variant: OmniGpuVariant, timeoutMs: Long, onStage: (String) -> Unit) =
+                if (variant == variants[0]) OmniGpuAttemptOutcome.TimedOut(120_000)
+                else OmniGpuAttemptOutcome.Created(50)
+        }
+
+        val selected = OmniGpuDecoderCreation.createFirst(variants, 120_000, events::add, probe) { runner }
+
+        assertSame(variants[1], selected.second)
+        assertTrue(events.any { it == "stage1=decoderGpuAttemptTimedOut id=${variants[0].id} boundMs=120000" })
+    }
+
+    @Test fun allAttemptsDeadThrowsTheHonestErrorWithEveryOutcomeRecorded() {
+        val variants = variants()
+        val events = mutableListOf<String>()
+        var createInvoked = false
+        val probe = object : OmniGpuAttemptProbe {
+            override fun probe(variant: OmniGpuVariant, timeoutMs: Long, onStage: (String) -> Unit): OmniGpuAttemptOutcome {
+                events += "probe:${variant.id}"
+                return OmniGpuAttemptOutcome.ProcessDied("exitInfo=unavailable")
+            }
+        }
 
         val failure = runCatching {
-            OmniGpuDecoderCreation.createFirst(variants, 1_000, {}) { variant ->
-                invoked += variant
-                error("rejected ${variant.id}")
+            OmniGpuDecoderCreation.createFirst(variants, 120_000, events::add, probe) {
+                createInvoked = true
+                FakeRunner()
             }
         }.exceptionOrNull()
 
         assertTrue(failure is IllegalStateException)
         assertTrue(failure?.message?.startsWith("GPU language model could not be created") == true)
-        assertEquals(variants, invoked)
+        assertTrue(failure?.message?.contains("probe process") == true)
+        assertFalse(createInvoked)
+        variants.forEach { variant ->
+            assertEquals(1, events.count { it.contains("decoderGpuAttemptStarted id=${variant.id}") })
+            assertEquals(1, events.count { it.contains("decoderGpuAttemptProcessDied id=${variant.id}") })
+        }
+    }
+
+    @Test fun realBuildFailureAfterProbeSuccessPropagates() {
+        val variants = variants().take(2)
+        val failure = IllegalStateException("main build exploded")
+        val probed = mutableListOf<OmniGpuVariant>()
+        val probe = object : OmniGpuAttemptProbe {
+            override fun probe(variant: OmniGpuVariant, timeoutMs: Long, onStage: (String) -> Unit): OmniGpuAttemptOutcome {
+                probed += variant
+                return OmniGpuAttemptOutcome.Created(50)
+            }
+        }
+
+        val actual = runCatching {
+            OmniGpuDecoderCreation.createFirst(variants, 120_000, {}, probe) { throw failure }
+        }.exceptionOrNull()
+
+        assertSame(failure, actual)
+        assertEquals(listOf(variants[0]), probed)
     }
 
     @Test fun variantListIntegrity() {

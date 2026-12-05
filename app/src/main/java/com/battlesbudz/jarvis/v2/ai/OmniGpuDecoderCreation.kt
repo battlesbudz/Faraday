@@ -3,12 +3,6 @@ package com.battlesbudz.jarvis.v2.ai
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import java.io.File
-import java.util.concurrent.Callable
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** One named GPU creation configuration for the Omni LM decoder. */
 internal class OmniGpuVariant(
@@ -73,16 +67,33 @@ internal object OmniGpuDecoderVariants {
 }
 
 /**
- * Diagnostic build wart accepted openly: a timed-out attempt's thread may
- * stay wedged inside native create for the life of the process. It is a
- * daemon, so it cannot keep the process alive; its late result is closed by
- * its own thread and never used. The next variant creates a second decoder
- * while the wedged one may still hold GPU resources. The prep log makes each
- * attempt's fate visible, and a timeout is never presented as success.
+ * Each trial constructs the full runner in a disposable probe process; the
+ * winning variant is then constructed again in the app process for use by
+ * the call. If that second construction dies natively, the prep log still has
+ * the probe outcome and the app build's breadcrumbs up to its death. Attempts
+ * are strictly sequential and each probe is killed before the next step, so
+ * at most one probe-held decoder exists at a time.
  */
+internal sealed class OmniGpuAttemptOutcome {
+    data class Created(val elapsedMs: Long) : OmniGpuAttemptOutcome()
+    data class Failed(val reason: String, val elapsedMs: Long) : OmniGpuAttemptOutcome()
+    data class TimedOut(val boundMs: Long) : OmniGpuAttemptOutcome()
+    data class ProcessDied(val evidence: String) : OmniGpuAttemptOutcome()
+}
+
+internal interface OmniGpuAttemptProbe {
+    /**
+     * Runs one variant's full LM runner construction in the probe process,
+     * streaming its construction stage lines to [onStage]. Returns the
+     * classified outcome and never throws for an attempt-level outcome; it
+     * may throw [InterruptedException].
+     */
+    fun probe(variant: OmniGpuVariant, timeoutMs: Long, onStage: (String) -> Unit): OmniGpuAttemptOutcome
+}
+
 internal object OmniGpuDecoderCreation {
     /**
-     * Each native create keeps the former 120-second CREATE_TIMEOUT_MS budget.
+     * Each probe keeps the former 120-second CREATE_TIMEOUT_MS budget.
      * Kernel compilation for a graph this size may legitimately take tens of
      * seconds, and build 2092 was still silent at 103 seconds; a full bound per
      * variant separates a slow compile from a create that never returns.
@@ -93,58 +104,29 @@ internal object OmniGpuDecoderCreation {
         variants: List<OmniGpuVariant>,
         attemptTimeoutMs: Long,
         onStage: (String) -> Unit,
+        probe: OmniGpuAttemptProbe,
         create: (OmniGpuVariant) -> T,
     ): Pair<T, OmniGpuVariant> {
         variants.forEachIndexed { index, variant ->
             val attempt = index + 1
-            val abandoned = AtomicBoolean(false)
-            val executor = Executors.newSingleThreadExecutor { task ->
-                Thread(task, "Jarvis-Omni-GpuAttempt-${variant.id}").apply { isDaemon = true }
-            }
             onStage("stage1=decoderGpuAttemptStarted id=${variant.id} attempt=$attempt/${variants.size} options=${variant.summary}")
-            val startedAt = System.nanoTime()
-            val future = executor.submit(Callable<T?> {
-                val value = create(variant)
-                if (abandoned.get()) {
-                    runCatching { value.close() }
-                    onStage("stage1=decoderGpuAttemptLateReturnClosed id=${variant.id}")
-                    null
-                } else {
-                    value
+            when (val outcome = probe.probe(variant, attemptTimeoutMs, onStage)) {
+                is OmniGpuAttemptOutcome.Created -> {
+                    onStage("stage1=decoderGpuProbeCreated id=${variant.id} elapsedMs=${outcome.elapsedMs}")
+                    val runner = create(variant)
+                    onStage("stage1=decoderGpuVariantSelected id=${variant.id}")
+                    return runner to variant
                 }
-            })
-            try {
-                // A null is impossible here: the only callable path that returns
-                // null is marked abandoned after this caller has timed out.
-                val value = checkNotNull(future.get(attemptTimeoutMs, TimeUnit.MILLISECONDS)) {
-                    "GPU attempt returned null before timeout"
-                }
-                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-                onStage("stage1=decoderGpuAttemptCreated id=${variant.id} elapsedMs=$elapsedMs")
-                onStage("stage1=decoderGpuVariantSelected id=${variant.id}")
-                executor.shutdown()
-                return value to variant
-            } catch (failure: ExecutionException) {
-                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-                val cause = failure.cause ?: failure
-                onStage("stage1=decoderGpuAttemptFailed id=${variant.id} elapsedMs=$elapsedMs reason=${cause.javaClass.simpleName}:${cause.message ?: "unknown"}")
-                executor.shutdown()
-            } catch (failure: TimeoutException) {
-                abandoned.set(true)
-                executor.shutdownNow()
-                onStage("stage1=decoderGpuAttemptTimedOut id=${variant.id} boundMs=$attemptTimeoutMs")
-            } catch (failure: InterruptedException) {
-                abandoned.set(true)
-                executor.shutdownNow()
-                Thread.currentThread().interrupt()
-                throw failure
-            } catch (failure: Throwable) {
-                executor.shutdownNow()
-                throw failure
+                is OmniGpuAttemptOutcome.Failed ->
+                    onStage("stage1=decoderGpuAttemptFailed id=${variant.id} elapsedMs=${outcome.elapsedMs} reason=${outcome.reason}")
+                is OmniGpuAttemptOutcome.TimedOut ->
+                    onStage("stage1=decoderGpuAttemptTimedOut id=${variant.id} boundMs=${outcome.boundMs}")
+                is OmniGpuAttemptOutcome.ProcessDied ->
+                    onStage("stage1=decoderGpuAttemptProcessDied id=${variant.id} ${outcome.evidence}")
             }
         }
         throw IllegalStateException(
-            "GPU language model could not be created: all ${variants.size} GPU creation variants failed or timed out. The per-attempt outcomes are in the Omni prep log in diagnostics.",
+            "GPU language model could not be created: all ${variants.size} GPU creation variants failed, timed out, or died with their probe process. The per-attempt outcomes are in the Omni prep log in diagnostics.",
         )
     }
 }
