@@ -183,8 +183,13 @@ class DiagnosticRecorder(
             "Running build: $buildLabel\n$sessionLabel\n\nExact Gemma prompt submissions (latest 24; includes drafts and retries):\n${inferencePrompts.joinToString("\n\n")}\n\nRetained turn evidence (up to 12 turns):\n${turnEvidence.values.joinToString("\n\n")}\n\nTiming and recognition summaries:\n${summaries.joinToString("\n\n")}\n\nCall actions and turns:\n${important.joinToString("\n\n")}\n\nRecent audio events:\n" + entries.takeLast(100).joinToString("\n\n")
                 .ifBlank { "No runtime events in this session yet." }
         }
+        val backendLines = EngineBackendLog.lines().ifEmpty { listOf("none recorded") }
+        val backendSection = "Engine backend creations (latest 32):\n${backendLines.joinToString("\n")}"
         val section = runCatching { liveSection?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
-        return if (section == null) body else "$body\n\n$section"
+        return buildString {
+            append(body).append("\n\n").append(backendSection)
+            if (section != null) append("\n\n").append(section)
+        }
     }
 
     /**
@@ -206,6 +211,7 @@ class DiagnosticRecorder(
                 put("summaries", JSONArray().also { array -> summaries.forEach(array::put) })
                 put("callActionsAndTurns", JSONArray().also { array -> important.forEach(array::put) })
                 put("recentAudioEvents", JSONArray().also { array -> entries.takeLast(100).forEach(array::put) })
+                put("engineBackends", EngineBackendLog.json())
                 put("liveSection", section ?: org.json.JSONObject.NULL)
             }
         }

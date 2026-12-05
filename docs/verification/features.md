@@ -1,5 +1,31 @@
 # Feature and acceptance map
 
+## GPU-or-fail engine creation and backend diagnostics — 5 December 2026
+
+LiteRT-LM engine creation uses exactly the requested text backend and never
+retries or remembers a CPU fallback. Vision remains GPU when enabled; audio
+remains CPU when enabled because the shipped Gemma E2B bundle requires it.
+The EmbeddingGemma 2 memory embedding engine requests GPU under the same
+GPU-or-fail contract; its bundle declares no backend constraint. Creation
+outcomes for both engines are retained in the same process-wide, 32-record log
+and persisted with diagnostics for text and JSON export after process restart.
+
+Acceptance checks:
+
+- JVM logic: `EngineCreationContractTest` drives the production
+  `runSingleBackendAttempt` seam for GPU/CPU attempts, initialization failure,
+  cancellation cleanup and absence of a cross-creation latch;
+  `EngineBackendLogTest` covers success/failure records, bounded retention,
+  persistence and both diagnostic exports.
+- Requested-backend mapping is pinned: text follows the caller's GPU flag,
+  enabled vision requests GPU, enabled audio requests CPU, and disabled
+  encoders request NONE.
+- `LiteRtLmMemoryEmbeddingEngineTest` pins one GPU creation record on success,
+  one FAILED record with the original error details and no retry on creation
+  failure, plus no records for missing-model or integrity-check exits.
+- Verification not run by request: no Gradle or build commands were run.
+  Android integration and device GPU/model behavior remain unverified.
+
 ## Native direct-audio callpath integrity — 3 December 2026
 
 Direct-audio turns use one native conversation mode that combines the voice
