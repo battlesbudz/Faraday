@@ -79,11 +79,27 @@ class PrivilegeBootstrapTest {
         val watchdog = PrivilegeWatchdogController(
             helperResponsive = { false },
             pairingValid = { false },
+            pairingRevoked = { true },
             recoveryConsentGranted = { true },
             requestConsentedRecovery = { recoveryCalls++; true }
         )
         assertEquals(
-            "blocked: wireless-debugging pairing is absent or revoked",
+            "blocked: wireless-debugging pairing was revoked",
+            watchdog.refresh().report()
+        )
+        assertEquals(0, recoveryCalls)
+    }
+
+    @Test fun liveWatchdogReportsNeverPairedPairingWithoutInvokingRecovery() {
+        var recoveryCalls = 0
+        val watchdog = PrivilegeWatchdogController(
+            helperResponsive = { false },
+            pairingValid = { false },
+            recoveryConsentGranted = { true },
+            requestConsentedRecovery = { recoveryCalls++; true }
+        )
+        assertEquals(
+            "blocked: wireless-debugging pairing has not been set up on this install",
             watchdog.refresh().report()
         )
         assertEquals(0, recoveryCalls)
