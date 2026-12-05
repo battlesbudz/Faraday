@@ -1,0 +1,30 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.adk.kt.types
+
+import kotlinx.serialization.Serializable
+
+/** A per-request safety setting controlling the block threshold for a single [HarmCategory]. */
+@Serializable
+data class SafetySetting(
+  /** The harm category this setting applies to. */
+  val category: HarmCategory? = null,
+  /** The probability threshold at or above which content in [category] is blocked. */
+  val threshold: HarmBlockThreshold? = null,
+  /** The method used to block content. Not supported by the Gemini API. */
+  val method: HarmBlockMethod? = null,
+)

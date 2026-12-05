@@ -1,0 +1,138 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.adk.kt.processors
+
+import com.google.adk.kt.agents.AgentMode
+import com.google.adk.kt.agents.InvocationContext
+import com.google.adk.kt.agents.LlmAgent
+import com.google.adk.kt.events.Event
+import com.google.adk.kt.models.LlmRequest
+import com.google.adk.kt.models.takesOutputSchemaWithTools
+import com.google.adk.kt.tools.BaseTool
+import com.google.adk.kt.tools.SetModelResponseTool
+import com.google.adk.kt.tools.ToolContext
+import com.google.adk.kt.types.Content
+import com.google.adk.kt.types.Part
+import com.google.adk.kt.types.Role
+
+/** Instruction added to the request when the [SetModelResponseTool] workaround is active. */
+private const val SET_MODEL_RESPONSE_INSTRUCTION =
+  "IMPORTANT: You have access to other tools, but you must provide your final response using the " +
+    "set_model_response tool with the required structured format. After using any other tools " +
+    "needed to complete the task, always call set_model_response with your final answer in the " +
+    "specified schema format."
+
+/**
+ * A processor that enables structured output for agents that also have tools.
+ *
+ * Some models (e.g. Gemini 2.x) cannot use a response schema while tools are present. For those
+ * models this processor exposes the [SetModelResponseTool] and instructs the model to call it with
+ * the final structured answer. For models that support a response schema together with tools, the
+ * schema is applied directly by [BasicRequestProcessor] and this processor is a no-op.
+ *
+ * Follows the Java ADK `OutputSchema` processor. The Python ADK's `_OutputSchemaRequestProcessor`
+ * is structurally similar but gates on `BaseLlm.capabilities`, whose default differs for Vertex
+ * Gemini 2.x (see [com.google.adk.kt.models.Model.capabilities]).
+ */
+internal class OutputSchemaProcessor : LlmRequestProcessor {
+  override suspend fun process(
+    context: InvocationContext,
+    request: LlmRequest,
+    emitEvent: suspend (Event) -> Unit,
+  ): LlmRequest {
+    val agent = context.agent as? LlmAgent ?: return request
+    val outputSchema = agent.outputSchema ?: return request
+    // A task agent reports its structured output through `finish_task` instead.
+    if (agent.mode == AgentMode.TASK) return request
+
+    // When the schema is applied directly to the request config by BasicRequestProcessor, this
+    // processor is a no-op.
+    if (agent.appliesOutputSchemaDirectly(context)) {
+      return request
+    }
+
+    val toolContext = ToolContext(invocationContext = context)
+    val withTool = SetModelResponseTool(outputSchema).processLlmRequest(toolContext, request)
+    return withTool.appendInstructions(
+      Content(parts = listOf(Part(text = SET_MODEL_RESPONSE_INSTRUCTION)))
+    )
+  }
+}
+
+/**
+ * Whether the model will be offered any tools, for the purpose of [LlmAgent.outputSchema] gating.
+ *
+ * Besides the agent's own tools it counts the `transfer_to_agent` tool that
+ * [AgentTransferProcessor] attaches whenever the request offers a transfer (see
+ * [offeredTransferTargets]) and the `task_completed` tool that [TaskCompletionProcessor] attaches
+ * to a live sequential step (see [offersTaskCompletedTool]), since a model without
+ * [com.google.adk.kt.models.LlmCapabilities.outputSchemaAndTools] gets no response schema beside
+ * tools. A built-in tool such as [com.google.adk.kt.tools.GoogleSearchTool] counts too, as in ADK
+ * Python and Java.
+ */
+internal fun LlmAgent.hasToolsForOutputSchemaGating(context: InvocationContext): Boolean =
+  tools.isNotEmpty() ||
+    toolsets.isNotEmpty() ||
+    offeredTransferTargets(this, context).isNotEmpty() ||
+    offersTaskCompletedTool(context)
+
+/**
+ * Whether [LlmAgent.outputSchema] can be applied directly to the request config instead of via the
+ * [SetModelResponseTool] workaround.
+ *
+ * True when the agent has no tools (see [hasToolsForOutputSchemaGating]) or runs on a model that
+ * takes a response schema together with tools (see [com.google.adk.kt.models.Model.capabilities]).
+ * Both [BasicRequestProcessor] (which sets the response schema when this holds) and
+ * [OutputSchemaProcessor] (which installs the workaround when it does not) consult this single
+ * predicate so their decisions cannot drift apart.
+ */
+internal fun LlmAgent.appliesOutputSchemaDirectly(context: InvocationContext): Boolean =
+  !hasToolsForOutputSchemaGating(context) || model.takesOutputSchemaWithTools
+
+/**
+ * Returns the JSON of the answer that ADK's own [SetModelResponseTool] in [tools] validated for a
+ * `set_model_response` response in [functionResponseEvent], or `null` if there is none.
+ */
+internal fun getStructuredModelResponse(
+  functionResponseEvent: Event,
+  tools: Map<String, BaseTool>,
+): String? {
+  val tool = tools[SetModelResponseTool.NAME] as? SetModelResponseTool ?: return null
+  return functionResponseEvent
+    .functionResponses()
+    .filter { it.name == SetModelResponseTool.NAME }
+    .firstNotNullOfOrNull { tool.validatedResponseJson(it.id) }
+}
+
+/**
+ * Builds a synthetic final model-response event from a [SetModelResponseTool] JSON payload so that
+ * downstream logic (state saving, turn termination) treats it like a normal text response.
+ *
+ * @param context The invocation context.
+ * @param jsonResponse The JSON response captured from the `set_model_response` call.
+ * @return An event whose content is the JSON response authored by the current agent.
+ */
+internal fun createFinalModelResponseEvent(
+  context: InvocationContext,
+  jsonResponse: String,
+): Event =
+  Event(
+    invocationId = context.invocationId,
+    author = context.agent.name,
+    branch = context.branch,
+    content = Content(role = Role.MODEL, parts = listOf(Part(text = jsonResponse))),
+  )

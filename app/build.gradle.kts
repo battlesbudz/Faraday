@@ -219,6 +219,10 @@ dependencies {
     sherpaSdk("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.7@aar")
     implementation(files(sherpaDir.map { it.file("classes.jar") }).builtBy(extractSherpa))
     implementation(project(":phoneinference"))
+    // ADK fork-adoption spike (branch spike/adk-fork-adoption): vendored
+    // modules compiled from battlesbudz/adk-kotlin — see adk-vendor/VENDOR.md.
+    implementation(project(":adk-core"))
+    implementation(project(":adk-litertlm"))
     implementation("org.apache.commons:commons-compress:1.27.1")
     // Sandbox: pure-Java XZ decoder for the vendored rootfs installer
     // (org.tukaani:xz is public domain; see app/src/main/cpp/terminal/NOTICE.md).

@@ -122,6 +122,9 @@
              launched from inside the app for browse_* tool tasks. -->
         <activity android:name=".actions.BrowserActivity" android:exported="false"
             android:launchMode="singleTask" />
+        <!-- ADK fork-adoption spike: standalone agent test surface,
+             reached from the call screen's settings. -->
+        <activity android:name=".adkspike.AdkSpikeActivity" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

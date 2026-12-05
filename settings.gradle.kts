@@ -22,3 +22,5 @@ rootProject.name = "JarvisOSV2"
 include(":app")
 include(":phoneinference")
 include(":webshell")
+include(":adk-core")
+include(":adk-litertlm")

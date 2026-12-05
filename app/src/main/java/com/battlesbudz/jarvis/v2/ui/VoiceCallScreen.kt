@@ -393,6 +393,25 @@ internal fun VoiceCallScreen(
             onClick = { onDismissSettings(); onOpenCodeProjects() },
             modifier = Modifier.testTag("voice_call_open_code"),
         ) { Text("Open code projects") }
+        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
+        Text("ADK fork spike", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Test surface for the forked ADK agent running on Faraday's own " +
+                "Gemma-4-E2B-it file, with the real open_app tool attached.",
+            style = MaterialTheme.typography.bodyMedium)
+        val adkSpikeContext = androidx.compose.ui.platform.LocalContext.current
+        Button(
+            onClick = {
+                onDismissSettings()
+                adkSpikeContext.startActivity(
+                    android.content.Intent(
+                        adkSpikeContext,
+                        com.battlesbudz.jarvis.v2.adkspike.AdkSpikeActivity::class.java,
+                    )
+                )
+            },
+            modifier = Modifier.testTag("settings_open_adk_spike"),
+        ) { Text("Open ADK spike") }
         var assistantSettingsMessage by remember { mutableStateOf(
             if (assistantContext.getSystemService(android.app.role.RoleManager::class.java)
                 .isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT)) "Jarvis is your default assistant."

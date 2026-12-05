@@ -18,7 +18,7 @@ on:
   push:
     # Every successful opted-in build publishes test APKs once build+unit+lint pass (fast lane, 2026-12-03); journey verification runs alongside and is checked afterwards.
     # PR runs separately verify GitHub's combined merge candidate.
-    branches: [main, PR1, feature-tools, 'feature/**']
+    branches: [main, PR1, feature-tools, 'feature/**', 'spike/**']
     # Skip builds when only docs or demo assets changed.
     paths-ignore:
       - '**.md'
@@ -38,7 +38,7 @@ jobs:
       (github.event_name == 'push' &&
        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/PR1' ||
         github.ref == 'refs/heads/feature-tools' ||
-        startsWith(github.ref, 'refs/heads/feature/'))) ||
+        startsWith(github.ref, 'refs/heads/feature/') || startsWith(github.ref, 'refs/heads/spike/'))) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
@@ -259,7 +259,7 @@ jobs:
       (github.event_name == 'push' &&
        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/PR1' ||
         github.ref == 'refs/heads/feature-tools' ||
-        startsWith(github.ref, 'refs/heads/feature/'))) ||
+        startsWith(github.ref, 'refs/heads/feature/') || startsWith(github.ref, 'refs/heads/spike/'))) ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
