@@ -902,7 +902,12 @@ class SmartTurnAudioEndpointTest {
             eventually { r.capture.endpointDecisionAtNs != null }
             assertTrue(r.logs.any { it.contains("endpointCue=smart_turn_complete") ||
                 it.contains("endpointCue=fused_transcript_complete") })
-            r.completeWav()
+            assertTrue(withTimeout(1000) { r.capture.awaitTurnCompletion() })
+            val wav = r.capture.stop()
+            // The corrected END is bound to the ceiling, so the retained audio
+            // is trimmed to speech end + 600 ms of silence (14,400 samples =
+            // 28,800 bytes), not the full emitted stream completeWav() expects.
+            assertArrayEquals(r.original.toByteArray().copyOf(28800), wav.copyOfRange(44, wav.size))
         } finally { r.close() }
     }
 
