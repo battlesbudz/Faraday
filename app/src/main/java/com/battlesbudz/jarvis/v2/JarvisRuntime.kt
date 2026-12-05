@@ -520,6 +520,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             "${installedPackage.versionName} (${installedPackage.longVersionCode})")
         pipelineBenchmarkStore = com.battlesbudz.jarvis.v2.diagnostics.AndroidPipelineBenchmarkStore(applicationContext)
         diagnosticRecorder.restore()
+        com.battlesbudz.jarvis.v2.diagnostics.EngineBackendLog.bindAndRestore(sessionPreferences)
         diagnosticRecorder.recordPreviousProcessExit(applicationContext)
         // Every standard Copy Diagnostics export carries the memory-embeddings and
         // dream-journal lines, probed read-only from the live services at copy time
