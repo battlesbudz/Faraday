@@ -189,6 +189,11 @@ android {
         "**/libLiteRtTopKOpenClSampler.so",
         "**/libLiteRtTopKWebGpuSampler.so",
     ))
+    // ADK fork-adoption spike: the google-auth jars that :adk-core drags
+    // in each carry META-INF/INDEX.LIST, and the resource merge refuses
+    // the duplicates. The file is a classloader index Android does not
+    // use; excluding it is AGP's documented resolution.
+    packaging.resources.excludes += "META-INF/INDEX.LIST"
     buildFeatures { compose = true; buildConfig = true }
 }
 dependencies {
