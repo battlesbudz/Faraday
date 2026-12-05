@@ -22,18 +22,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Who arbitrates this capture's endpoint. LEGACY is the historical stack: the
- * Smart Turn verdict arbitrated against AdaptiveTurnEnd's transcript-cue targets,
- * which remain an active decider whenever no verdict binds. DEADLINE is the
- * deadline-first strategy used by the conversation captures (primary and
- * follow-up, built by VoiceTurnCaptureFactory) and by reply/barge-in captures:
- * the turn submits 300ms after the last speech by default; Smart Turn judges
- * alongside that clock and may hold the turn only with a high-confidence
- * unfinished verdict produced by the deadline, which buys exactly one extra
- * 300ms window. No verdict, a late verdict, an uncertain verdict and a
- * COMPLETE verdict all resolve to submission at the deadline, and with no
- * analyzer the deadline itself decides. LEGACY remains only for captures that
- * never opt in, the non-conversation diagnostic and dictation endpoints.
+ * Who arbitrates this capture's endpoint. LEGACY retains the historical Smart
+ * Turn arbitration against AdaptiveTurnEnd cue targets. DEADLINE is the fused
+ * floor/ceiling policy used by conversation and reply/barge-in captures: sane
+ * Smart Turn probability and transcript completeness can end at the 300 ms
+ * floor, while unresolved/conflicting signals wait through the 600 ms ceiling.
+ * Strong-negative evidence then continues the turn with classified-quiet
+ * protection; absent evidence ends at the ceiling. Other captures stay LEGACY.
  */
 enum class TurnStopPolicy { LEGACY, DEADLINE }
 
@@ -188,11 +183,9 @@ class AudioTurnCapture(
         // as no verdict). Reset whenever confirmed speech ends the pause.
         var lastVerdictState: CaptureEndpointState? = null
         var lastVerdictProbability: Float? = null
-        // Deadline-first veto latch: a qualifying high-confidence unfinished
-        // verdict seen by the deadline extends this pause exactly once.
-        // Reset whenever confirmed speech ends the pause or the candidate
-        // is discarded, so the next pause must earn its own hold.
-        var deadlineVetoHold = false
+        var fusedWaitDeferred = false
+        var fusedContinueDeferred = false
+        var fusedMetrics: SmartTurnEndpointPolicy.FusedDecision? = null
         var deferredPartialChunks = 0
         var finalDecodeMs = 0L
         val recognitionBudget = CaptureRecognitionBudget()
@@ -276,8 +269,12 @@ class AudioTurnCapture(
                         if (decision.isSpeech) {
                             endpointGateFiredAtMs = null
                             // Confirmed speech ends the pause the latched
-                            // verdict and any veto hold belonged to.
-                            lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
+                            // verdict and fused deferrals belonged to.
+                            lastVerdictState = null
+                            lastVerdictProbability = null
+                            fusedWaitDeferred = false
+                            fusedContinueDeferred = false
+                            fusedMetrics = null
                         }
                         var resumedAudio: ByteArray? = null
                         if (pendingEndpoint) pendingAudio.append(chunk)
@@ -395,8 +392,12 @@ class AudioTurnCapture(
                             lastSpeechAtMs = audioAt
                             lastSpeechSample = audioBytes / 2
                             // Corroborated words are speech: the pause the
-                            // latched verdict and veto hold belonged to is over.
-                            lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
+                            // latched verdict and fused deferrals belonged to is over.
+                            lastVerdictState = null
+                            lastVerdictProbability = null
+                            fusedWaitDeferred = false
+                            fusedContinueDeferred = false
+                            fusedMetrics = null
                         }
                         if (!hasSpeech && corroborated) {
                             var acceptedPreRoll: ByteArray? = null
@@ -480,36 +481,30 @@ class AudioTurnCapture(
                     val legacyArbitratedEndpoint = SmartTurnEndpointPolicy.decision(acousticEndpoint, smartDecision,
                         smartEligibility, smartRouteAllowed, rawCoverage, audioBytes, audioAt - lastSpeechAt,
                         lastSpeechSample, bindVerdict = !captionOnly)
-                    // DEADLINE arbitration (deadline-first): the turn submits
-                    // 300ms after the last speech by default. Smart Turn judges
-                    // alongside that clock; it can only delay submission with a
-                    // high-confidence unfinished verdict (completion probability
-                    // at most 0.02) that is in hand by the deadline, and that
-                    // veto buys exactly one extra 300ms window. No verdict, a
-                    // late verdict, an uncertain verdict and a COMPLETE verdict
-                    // all resolve to submission at the deadline, and with no
-                    // analyzer attached the deadline itself decides. The
-                    // route/echo gate and the Adaptive stack no longer end
-                    // conversation turns here; echo is still rejected at
-                    // final-candidate acceptance downstream. That rejection
-                    // needs the final transcript, so the native caption
-                    // omission at finalization keeps honoring the route gate
-                    // even though the endpoint does not.
-                    if (turnStopPolicy == TurnStopPolicy.DEADLINE && endpointObserver != null &&
-                        !deadlineVetoHold && audioAt - lastSpeechAt <= SmartTurnEndpointPolicy.DEADLINE_MS &&
-                        SmartTurnEndpointPolicy.vetoQualifies(smartDecision, smartEligibility,
-                            audioBytes, lastSpeechSample)) {
-                        deadlineVetoHold = true
-                        endpointDeferrals += "smart_turn_veto_hold"
-                        log("smart_turn_veto_hold probability=${smartDecision.probability} " +
-                            "extendedDeadlineMs=${SmartTurnEndpointPolicy.DEADLINE_MS + SmartTurnEndpointPolicy.VETO_EXTENSION_MS}")
+                    // DEADLINE fuses sane acoustic probability, transcript completeness,
+                    // and the 300–600 ms bounds. A missing analyzer is simply absent evidence.
+                    val fused = if (turnStopPolicy == TurnStopPolicy.DEADLINE) {
+                        val completeness = SmartTurnEndpointPolicy.transcriptCompleteness(legacyEndpoint.cue)
+                        SmartTurnEndpointPolicy.fusedDecision(
+                            smartDecision,
+                            smartEligibility, audioBytes, lastSpeechSample, completeness,
+                            (audioAt - lastSpeechAt).coerceAtLeast(0))
+                    } else null
+                    fusedMetrics = fused
+                    val endpoint = fused?.decision ?: legacyArbitratedEndpoint
+                    if (fused?.decision?.cue == "fused_wait" && !fusedWaitDeferred &&
+                        audioAt - lastSpeechAt >= SmartTurnEndpointPolicy.FUSED_FLOOR_MS) {
+                        fusedWaitDeferred = true
+                        endpointDeferrals += "fused_wait"
+                        log("fused_wait targetSilenceMs=${SmartTurnEndpointPolicy.FUSED_CEILING_MS}")
                     }
-                    val endpoint = if (turnStopPolicy != TurnStopPolicy.DEADLINE) legacyArbitratedEndpoint
-                        else if (endpointObserver == null) AdaptiveTurnEnd.Decision(
-                            SmartTurnEndpointPolicy.DEADLINE_MS, SmartTurnEndpointPolicy.CUE_DEADLINE)
-                        else SmartTurnEndpointPolicy.deadlineDecision(smartDecision, smartEligibility,
-                            audioBytes, lastSpeechSample, deadlineVetoHold)
-                    val smartComplete = endpoint.cue == "smart_turn_complete"
+                    if (fused?.decision?.cue == "smart_turn_continue" && !fusedContinueDeferred) {
+                        fusedContinueDeferred = true
+                        endpointDeferrals += "fused_continue"
+                        log("fused_continue factor=${fused.factor}")
+                    }
+                    val smartComplete = endpoint.cue == "smart_turn_complete" ||
+                        endpoint.cue == SmartTurnEndpointPolicy.CUE_FUSED_TRANSCRIPT_COMPLETE
                     // Smart-Turn COMPLETE binds on the ASR route or under DEADLINE;
                     // native caption captures keep their eligibility and transcript gates.
                     val smartVerdictBinding = smartComplete &&
@@ -607,7 +602,11 @@ class AudioTurnCapture(
                             if (nativePause?.encoderFrozen != true) retainedPcmObserver?.onCandidateDiscarded()
                             retainedPreRollSampleCount = null
                             followupEvidence.reset(); followupAdmittedWithoutLiveWords = false; initialEvidenceAvailable = false; recoveryAudio.clear(); asrRecoveryAttempts = 0
-                            lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
+                            lastVerdictState = null
+                            lastVerdictProbability = null
+                            fusedWaitDeferred = false
+                            fusedContinueDeferred = false
+                            fusedMetrics = null
                             pendingEndpoint = false; resumedProposalSegmentCount = null; finalNativeEndpointGuard = null
                             pendingAudio.clear(); recognitionIssue = null
                             firstSpeechCaptureAtMs = null; firstSpeechAt = null; firstPartialAfterSpeechMs = null; lastPartial = ""
@@ -853,7 +852,11 @@ class AudioTurnCapture(
                                 pendingEndpoint = false
                                 resumedProposalSegmentCount = null
                                 finalNativeEndpointGuard = null
-                                lastVerdictState = null; lastVerdictProbability = null; deadlineVetoHold = false
+                                lastVerdictState = null
+                                lastVerdictProbability = null
+                                fusedWaitDeferred = false
+                                fusedContinueDeferred = false
+                                fusedMetrics = null
                                 asrRecoveryAttempts = 0
                                 turnEnd.reset()
                                 followupEvidence.reset()
@@ -891,9 +894,9 @@ class AudioTurnCapture(
                                 "audioComplete=$audioIsComplete issue=$recognitionIssue")
                         }
                         val endpointAuthority = when {
-                            endpoint.cue == "smart_turn_complete" || endpoint.cue == "smart_turn_continue" ||
-                                endpoint.cue == SmartTurnEndpointPolicy.CUE_VETO_HOLD -> "smart_turn"
-                            endpoint.cue == SmartTurnEndpointPolicy.CUE_DEADLINE -> "deadline"
+                            endpoint.cue == "smart_turn_complete" || endpoint.cue == SmartTurnEndpointPolicy.CUE_FUSED_TRANSCRIPT_COMPLETE ||
+                                endpoint.cue == "smart_turn_continue" -> "smart_turn"
+                            endpoint.cue == SmartTurnEndpointPolicy.CUE_FUSED_CEILING -> "fused_ceiling"
                             finalNativeEndpointGuard != null -> "guard"
                             else -> "fallback"
                         }
@@ -910,7 +913,10 @@ class AudioTurnCapture(
                                 (lastVerdictState ?: smartState).name else null,
                             smartTurnProbability = if (lastVerdictState != null)
                                 lastVerdictProbability else smartDecision.probability,
-                            endpointDeferrals = endpointDeferrals.toList()), finalTranscript)
+                            endpointDeferrals = endpointDeferrals.toList(),
+                            transcriptCompleteness = fusedMetrics?.completeness?.name?.lowercase(),
+                            fusedDecidingFactor = fusedMetrics?.factor,
+                            fusedBoundApplied = fusedMetrics?.bound), finalTranscript)
                         log("capture_endpoint_timing reason=$reason " +
                             "speechEndToFinalMs=${lastSpeechAtMs?.let { (nowMs() - it).coerceAtLeast(0) }} " +
                             "silenceDetectedToFinalMs=${speechQueue.latestSilenceDetectedAtMs?.takeIf { it >= lastSpeechAt }?.let { (nowMs() - it).coerceAtLeast(0) }} " +
@@ -920,11 +926,13 @@ class AudioTurnCapture(
                         if (nativePause != null) log("native_pause_capture_summary eligibleFrames=$nativeEligibleFrames " +
                             "uncoveredEndpointFrames=$nativeUncoveredEndpointFrames proposals=$nativeProposalCount " +
                             "finalCue=${endpoint.cue} targetSilenceMs=${endpoint.silenceMs}")
-                        if (endpointObserver != null) log("smart_turn_endpoint state=$smartState cue=${endpoint.cue} " +
+                        if (turnStopPolicy == TurnStopPolicy.DEADLINE) log("smart_turn_endpoint state=$smartState cue=${endpoint.cue} " +
                             "modelThroughSample=${smartDecision.modelThroughSample} retainedThroughSample=${audioBytes / 2} " +
                             "modelWake=$isModelWake decisionAtNs=$proposedEndpointAtNs speechEndMs=$lastSpeechAt " +
                             "silenceEvidenceMs=$endpointSilenceMs captureSilenceMs=${audioAt - lastSpeechAt} " +
-                            "eligibility=${smartEligibility.reason} routeAllowed=$smartRouteAllowed")
+                            "eligibility=${smartEligibility.reason} routeAllowed=$smartRouteAllowed " +
+                            "completeness=${fusedMetrics?.completeness?.name?.lowercase()} " +
+                            "factor=${fusedMetrics?.factor} bound=${fusedMetrics?.bound}")
                         endpointDecisionAtNs = proposedEndpointAtNs.takeIf { hasSpeech }
                         acceptedTurn = hasSpeech
                         log("turn_endpoint reason=$reason elapsedMs=${now - startedAt} " +

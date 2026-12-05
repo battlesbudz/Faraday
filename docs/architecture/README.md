@@ -124,11 +124,13 @@ caption stream without a new final decode; short, quiet, playback-tail-risk,
 segmented and busy cases keep final ASR. The same serialized close returns its
 one recognizer lease before authoritative reply-interruption probes. No detached
 caption owner is introduced, and this caption-retirement path does not itself
-change endpointing. Endpoint authority for the conversation captures and for
-the reply/barge-in capture is the REFERENCE turn-stop policy (`TurnStopPolicy`
-in `AudioTurnCapture.kt`): the Smart Turn analyzer's COMPLETE is the only
-verdict-based endpoint, an undecided turn stays open until the 5s turn-stop
-backstop, and with no analyzer the plain speech-timeout window decides. See the
+change endpointing. Endpoint authority for conversation captures and for the
+reply/barge-in capture is the fused `DEADLINE` policy (`TurnStopPolicy` in
+`AudioTurnCapture.kt`): sane Smart Turn probability and adaptive transcript
+completeness can end at the 300 ms floor, while unresolved/conflicting signals
+wait through the 600 ms ceiling. Strong-negative evidence then continues the
+turn with the existing classified-quiet protection; absent evidence ends at
+the ceiling. Non-DEADLINE captures retain legacy arbitration. See the
 [idle-caption contract](../verification/idle-native-caption-finalization-2026-10-09.md).
 
 A turn prepares bounded history, memory and references, chooses a validated action
@@ -150,7 +152,7 @@ playback evidence; unplayed generated text must not become heard conversation co
 | `ai/storage/` | Download transport, hash/integrity and Android Downloads lookup | `ModelDownloader`, `ModelFileHash`, `DownloadedModelLookup` |
 | `chat/` | Persistent threads, shared context and display/speech text formatting | `ConversationHistory`, `ShortTermConversationContext`, `AssistantText` |
 | `voice/` | Capture/ASR, turn timing, wake/interruption, call resource leases, synthesis/playback and saved call evidence | `AudioTurnCapture`, `VoiceCallResources`, `VoiceSession`, `PiperVoiceOutput` |
-| `voice/smartturn/` / `CaptureShadowObserver` / `SmartTurnBenchmarkTelemetry` | Default-on installed-model native endpoint control; one retained worker, bounded immutable PCM and current-pause verdicts; serialized ready events can shorten COMPLETE or hold CONTINUE within a bound; capture-first follow-ups still require exact old-reply drain; ASR-text mode unchanged | `SmartTurnCallOwner`, `SmartTurnCaptureObserver`, `SmartTurnEndpointPolicy`, `NativeSmartTurnBackend` |
+| `voice/smartturn/` / `CaptureShadowObserver` / `SmartTurnBenchmarkTelemetry` | Installed-model endpoint observation through one retained worker and bounded immutable PCM; DEADLINE captures fuse sane current-pause probability with adaptive transcript completeness between 300 ms and 600 ms, while legacy arbitration and ASR-text mode stay unchanged; capture-first follow-ups still require exact old-reply drain | `SmartTurnCallOwner`, `SmartTurnCaptureObserver`, `SmartTurnEndpointPolicy`, `NativeSmartTurnBackend` |
 | `ai/audio/` and native audio capture | Pinned local graph reconstruction, immutable artifact leases and bounded PCM-to-native worker; sealed inputs enter ordinary Conversation | `GemmaStreamingArtifactStore`, `WeightlessEncoderRecipe`, `RetainedPcmEncoderWorker`, `GemmaStreamingAudioCapture` |
 | `voice/comparison/` | Explicit live comparison trial data; does not replace normal turn ownership | `LiveComparison` |
 | `actions/` | Strict action contracts, complete plans, authority/approval, Android effects and durable journals | `ActionTurnPlan`, `ActionTurnRunner`, `JournaledActionPipeline`, `AndroidMobileActionExecutor` |

@@ -1,5 +1,30 @@
 # Feature and acceptance map
 
+## Fused Smart Turn endpointing — 5 December 2026
+
+Conversation and reply captures now fuse sane Smart Turn probability with
+adaptive transcript completeness. Positive uncontested evidence ends at the
+300 ms floor; unresolved or conflicting evidence waits through 600 ms, where
+strong-negative evidence continues with classified-quiet protection and no
+strong evidence ends under the explicit fused-ceiling cue. Transcript-led
+completion participates in the existing Smart Turn binding/finalization path.
+The endpoint enable preference was removed; installed-model availability
+remains the observer gate.
+
+Acceptance checks:
+
+- JVM logic: `SmartTurnFusedEndpointPolicyTest` covers adaptive cue mapping,
+  positive/negative/weak/absent signals, ceiling behavior, conflicts and
+  sanity-failed probabilities. `SmartTurnAudioEndpointTest` covers capture
+  waiting, transcript-led completion, later correction after CONTINUE and the
+  route gate. `EndpointingSummaryTest` covers fused cues and deferral wording.
+- UI/instrumentation source: the Settings tests retain no-toggle/no-download
+  assertions and Smart Turn model-store checks without the removed preference.
+- Verification: Gradle was not run as required by the implementation brief;
+  release JVM/native checks and Android sandbox evidence are pending the CI
+  gate. Real Smart Turn inference, physical audio and device performance are
+  not established here.
+
 ## Native direct-audio callpath integrity — 3 December 2026
 
 Direct-audio turns use one native conversation mode that combines the voice

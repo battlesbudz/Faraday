@@ -3881,14 +3881,7 @@ class ReleaseJourneyTest {
     }
 
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test fun test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel() {
-        val preferences = context.getSharedPreferences("voice_input", Context.MODE_PRIVATE)
-        val key = "smart_turn_endpoint_enabled"
-        val oldKey = "smart_turn_shadow_enabled"
-        val hadOldValue = preferences.contains(oldKey)
-        val oldValue = preferences.getBoolean(oldKey, false)
-        val hadValue = preferences.contains(key)
-        val original = preferences.getBoolean(key, false)
+    @Test fun test81_smartTurnSettingsHaveNoToggleAndNativeControlMatchesPinnedModel() {
         val mode = VoiceInputMode.selected(context)
         val captions = VoiceInputMode.captionEngine(context)
         fun render(enabled: Boolean) {
@@ -3903,49 +3896,32 @@ class ReleaseJourneyTest {
             } }
             device.waitForIdle()
         }
-        try {
-            preferences.edit().remove(key).putBoolean(oldKey, false).commit()
-            render(false)
-            // Settings no longer expose Smart Turn controls (2026-10-22
-            // simplification): no endpoint toggle and no model download in
-            // either the live-call (disabled) or idle (enabled) state, and
-            // merely rendering Settings must not write the endpoint
-            // preference. Endpointing itself stays on by default, including
-            // against the retired shadow preference.
-            scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
-            assertNull("Smart Turn endpoint toggle must not exist in Settings",
-                device.findObject(By.res("smart_turn_endpoint_toggle")))
-            assertNull("Smart Turn download must not exist in Settings",
-                device.findObject(By.text("Download Smart Turn (8.7 MB)")))
-            assertTrue(com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(context))
-            assertFalse("Rendering Settings must not write the endpoint preference", preferences.contains(key))
-            render(true)
-            scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
-            assertNull("Smart Turn endpoint toggle must not exist in Settings",
-                device.findObject(By.res("smart_turn_endpoint_toggle")))
-            assertNull("Smart Turn toggle label must not exist in Settings",
-                device.findObject(By.text("Disable Smart Turn")))
-            assertNull("Smart Turn toggle label must not exist in Settings",
-                device.findObject(By.text("Enable Smart Turn")))
-            assertFalse("Rendering Settings must not write the endpoint preference", preferences.contains(key))
-            assertEquals(mode, VoiceInputMode.selected(context))
-            assertEquals(captions, VoiceInputMode.captionEngine(context))
-            captureEvidence("smart_turn_endpoint_default_settings")
-            instrumentation.sendStatus(1, android.os.Bundle().apply {
-                putString("jarvisSmartTurnStart", "android-smart-turn-native-v1")
-            })
-            val nativeProbe = SmartTurnNativeJourneyProbe.run(instrumentation,
-                InstrumentationRegistry.getArguments().getString("jarvisSmartTurnInput"))
-            instrumentation.sendStatus(1, android.os.Bundle().apply {
-                putString("jarvisSmartTurnResult", org.json.JSONObject(nativeProbe.reportFields()).toString())
-            })
-            nativeProbe.assertPassed()
-        } finally {
-            if (hadValue) preferences.edit().putBoolean(key, original).commit()
-            else preferences.edit().remove(key).commit()
-            if (hadOldValue) preferences.edit().putBoolean(oldKey, oldValue).commit()
-            else preferences.edit().remove(oldKey).commit()
-        }
+        render(false)
+        scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
+        assertNull("Smart Turn endpoint toggle must not exist in Settings",
+            device.findObject(By.res("smart_turn_endpoint_toggle")))
+        assertNull("Smart Turn download must not exist in Settings",
+            device.findObject(By.text("Download Smart Turn (8.7 MB)")))
+        render(true)
+        scrollTo(By.text("Use Whisper base · Snapdragon NPU"))
+        assertNull("Smart Turn endpoint toggle must not exist in Settings",
+            device.findObject(By.res("smart_turn_endpoint_toggle")))
+        assertNull("Smart Turn toggle label must not exist in Settings",
+            device.findObject(By.text("Disable Smart Turn")))
+        assertNull("Smart Turn toggle label must not exist in Settings",
+            device.findObject(By.text("Enable Smart Turn")))
+        assertEquals(mode, VoiceInputMode.selected(context))
+        assertEquals(captions, VoiceInputMode.captionEngine(context))
+        captureEvidence("smart_turn_endpoint_default_settings")
+        instrumentation.sendStatus(1, android.os.Bundle().apply {
+            putString("jarvisSmartTurnStart", "android-smart-turn-native-v1")
+        })
+        val nativeProbe = SmartTurnNativeJourneyProbe.run(instrumentation,
+            InstrumentationRegistry.getArguments().getString("jarvisSmartTurnInput"))
+        instrumentation.sendStatus(1, android.os.Bundle().apply {
+            putString("jarvisSmartTurnResult", org.json.JSONObject(nativeProbe.reportFields()).toString())
+        })
+        nativeProbe.assertPassed()
     }
 
     @Test fun test82_messageRequestHasNoApprovalFreeSubstitute() {
