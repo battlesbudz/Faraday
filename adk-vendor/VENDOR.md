@@ -19,18 +19,23 @@ change it as we choose and update it on our schedule.
 
 | Fork source set | Files | Lands in |
 |---|---|---|
-| `core/src/commonMain/kotlin/` | 389 `.kt` | `adk-core/src/main/java/` |
-| `core/src/commonJvmAndroidMain/kotlin/` | 56 `.kt` | `adk-core/src/main/java/` |
-| `core/src/androidMain/kotlin/` | 20 `.kt` | `adk-core/src/main/java/` |
+| `core/src/commonMain/kotlin/` | 389 `.kt` | `adk-core/src/commonMain/java/` |
+| `core/src/commonJvmAndroidMain/kotlin/` | 56 `.kt` | `adk-core/src/commonJvmAndroidMain/java/` |
+| `core/src/androidMain/kotlin/` | 20 `.kt` | `adk-core/src/androidMain/java/` |
 
 The three source sets are one target's union upstream (Android consumes
-commonMain + commonJvmAndroidMain + androidMain), so they merge into a
-single source directory here. All 27 `expect` declarations in commonMain
-have their `actual` in the vendored union; `adk-core/build.gradle.kts`
-passes `-Xmulti-platform` and `-Xexpect-actual-classes` so the plain
-Android library plugin compiles them. Dependency versions in that build
-file are the fork's own pins (`gradle/libs.versions.toml` at the pinned
-commit). Deliberate divergences from upstream's build:
+commonMain + commonJvmAndroidMain + androidMain); `adk-core`'s build file
+registers all three directories as its main source dirs. They are kept in
+separate directories because twelve relative paths exist in two source
+sets each — an `expect` declaration in one, its `actual` in the other —
+and merging them into one directory would silently drop half of each pair
+(the spike's first build failed on exactly that). All 27 `expect`
+declarations in commonMain have their `actual` in the vendored union;
+`adk-core/build.gradle.kts` passes `-Xmulti-platform` and
+`-Xexpect-actual-classes` so the plain Android library plugin compiles
+them. Dependency versions in that build file are the fork's own pins
+(`gradle/libs.versions.toml` at the pinned commit). Deliberate divergences
+from upstream's build:
 
 - **No KSP.** Upstream processes Room and AppSearch annotations. Nothing
   in the spike instantiates `RoomSessionService` (its Room database needs
@@ -79,10 +84,10 @@ is the same surface Faraday's own engine code uses.
    made and reviewed in the fork, never by patching the vendored copy.
 2. Note the new fork commit to pin.
 3. Re-copy the source sets listed above from the fork at that commit into
-   `adk-core/src/main/java/` and `adk-litertlm/src/main/java/`, replacing
-   the trees wholesale (no hand edits to vendored files; if a vendored
-   file ever must change, the change goes to the fork first and is
-   re-vendored).
+   their `adk-core/src/<source-set>/java/` directories (and
+   `adk-litertlm/src/main/java/`), replacing the trees wholesale (no hand
+   edits to vendored files; if a vendored file ever must change, the
+   change goes to the fork first and is re-vendored).
 4. Re-check the fork's `gradle/libs.versions.toml` and each module's
    `build.gradle.kts` for dependency changes; mirror them in the vendored
    modules' build files.

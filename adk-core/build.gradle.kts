@@ -15,6 +15,23 @@ android {
     namespace = "com.google.adk"
     compileSdk = 35
 
+    // The three vendored source sets keep their own directories: twelve
+    // relative paths exist in two source sets each (an expect declaration
+    // in one, its actual in the other), so merging them into one directory
+    // would silently drop half of each pair. All three are registered as
+    // the main source set's directories instead.
+    sourceSets {
+        getByName("main") {
+            java.setSrcDirs(
+                listOf(
+                    "src/commonMain/java",
+                    "src/commonJvmAndroidMain/java",
+                    "src/androidMain/java",
+                )
+            )
+        }
+    }
+
     defaultConfig {
         minSdk = 30
     }
