@@ -65,7 +65,7 @@ class CaptureFirstSmartTurnTest {
                     beginCapture = { rig.bridge.beginFollowup(1000, retainOverlap = false).also { rawReady.complete(Unit) } },
                     capture = { input, previousReplyCompleted ->
                         gateReady.complete(previousReplyCompleted)
-                        val observer = shadow.beginCapture("call", "next", 0, true, File("fake"), telemetry,
+                        val observer = shadow.beginCapture("call", "next", 0, File("fake"), telemetry,
                             { coroutineContext[Job]?.isActive == true },
                             { if (previousReplyCompleted()) null else "previous_reply_native_cleanup" })!!
                         val active = AudioTurnCapture(input, this,
