@@ -756,7 +756,15 @@ class ConversationGenerationTest {
         val proposal = NativePauseProposal("turn", 1, 1, 2, 300, pcm)
         assertTrue(candidate.onProposal(proposal))
         assertTrue(candidate.confirmCapture(NativePauseCertificate(proposal, full.size / 2, pcmHash(full), 1, 3, 650), wav))
-        val (draft, backend) = generate(wav, candidate, supportsTools = true,
+        // The preview can only run after the native owner has already been
+        // certified for this direct-audio chat turn. An untagged backend here
+        // would correctly trigger a mode transition and drain the candidate
+        // before the final prompt reaches the promotion boundary.
+        val backend = Backend().apply {
+            liveConversationModeTag = com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+            liveToolFolder = com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+        }
+        val (draft, _) = generate(wav, candidate, backend = backend, supportsTools = true,
             frontDoor = frontDoorVerdict(toolsOffered = false, actIntended = false))
         assertEquals("Prepared.", draft.generated.text)
         assertTrue("promoted speculation must not fall through to the backend", backend.requests.isEmpty())
