@@ -43,10 +43,10 @@ class ConversationPromptBuilder(
         val memorySection = listOfNotNull(memoryContext?.trim()?.takeIf { it.isNotBlank() },
             continuityContext,
             captureContext).filter { it.isNotBlank() }.joinToString("\n\n")
-        val sessionContext = if (seedContext) {
-            shortTermContext.promptContext(promptHistory.map { it.role to it.text }, compact = voice || compactInstructions)
+        val sessionContext = if (seedContext && !voice) {
+            val context = shortTermContext.promptContext(promptHistory.map { it.role to it.text }, compact = compactInstructions)
                 .let { if (compactInstructions) it.takeLast(instructions.compactContextTailChars) else it }
-                .takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
+            context.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
         } else ""
         // ASR commits this exact append-only prefix while listening. Context that
         // depends on the final request must follow the current message; inserting
@@ -63,9 +63,13 @@ class ConversationPromptBuilder(
                 return if (extras.isEmpty()) userPrompt
                 else userPrompt + "\n\n" + extras.joinToString("\n\n")
             }
-            val supportingContext = memorySection.takeIf { it.isNotBlank() }?.let {
-                instructions.supportingContextPrefix + "\n" + it + "\n" + instructions.supportingContextSuffix
-            }.orEmpty()
+            val supportingContext = buildList {
+                memoryContext?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                val wrappedSections = listOfNotNull(continuityContext, captureContext)
+                    .map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n\n")
+                if (wrappedSections.isNotBlank()) add(instructions.supportingContextPrefix + "\n" +
+                    wrappedSections + "\n" + instructions.supportingContextSuffix)
+            }.joinToString("\n\n")
             val suffix = listOf(supportingContext, dialogueInstruction, actionContext.trim())
                 .filter { it.isNotBlank() }.joinToString("\n\n")
             return voiceInputPrefixForPrompt(promptHistory, compactInstructions, seedContext) +
@@ -94,9 +98,8 @@ class ConversationPromptBuilder(
     private fun voiceInputPrefixForPrompt(history: List<ChatEntry>, compactInstructions: Boolean,
                                           seedContext: Boolean): String = listOf(
         if (compactInstructions) harness().instructions.compactText else com.battlesbudz.jarvis.v2.voice.VoiceResponsePolicy.instructions,
-        if (seedContext) shortTermContext.promptContext(
-            TurnContinuity.historyWithSupersededAnswers("", history.map { it.role to it.text }), compact = true)
-            .let { if (compactInstructions) it.takeLast(harness().instructions.compactContextTailChars) else it }.trim() else ""
+        if (seedContext) shortTermContext.voiceSeedContext(
+            TurnContinuity.historyWithSupersededAnswers("", history.map { it.role to it.text }), 900).trim() else ""
     ).filter { it.isNotBlank() }.joinToString("\n\n") + "\n\nCurrent user message:\n"
 
     fun buildToolResultContext(

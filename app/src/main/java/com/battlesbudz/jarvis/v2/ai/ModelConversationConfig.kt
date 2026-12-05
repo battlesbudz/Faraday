@@ -2,13 +2,19 @@ package com.battlesbudz.jarvis.v2.ai
 
 import com.battlesbudz.jarvis.v2.code.CodeSampling
 import com.battlesbudz.jarvis.v2.code.CodeSystemPrompt
+import com.battlesbudz.jarvis.v2.actions.MobileActionToolDefinitions
+import com.battlesbudz.jarvis.v2.actions.ToolFolder
+import com.battlesbudz.jarvis.v2.actions.ToolFolders
 import com.google.ai.edge.litertlm.*
 
 /** Let each bundle use its own template; execution always stays with Jarvis's validated dispatcher. */
 internal fun modelConversationConfig(spec: LocalModelSpec, tools: List<OpenApiTool>, enabled: Boolean,
                                      fixedVoicePreface: Boolean = false,
-                                     audioRequestInstruction: Boolean = false): ConversationConfig {
-    val declarations = if (enabled && spec.supportsTools) tools.map { tool(it) } else emptyList()
+                                     audioRequestInstruction: Boolean = false,
+                                     toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): ConversationConfig {
+    val visibleTools = if (audioRequestInstruction) MobileActionToolDefinitions.filter(tools,
+        ToolFolders.names(toolFolder)) else tools
+    val declarations = if (enabled && spec.supportsTools) visibleTools.map { tool(it) } else emptyList()
     require(!audioRequestInstruction || fixedVoicePreface && spec.incrementalGemmaInput && spec.supportsAudio) {
         "Direct-audio instructions require an audio-capable Gemma conversation"
     }

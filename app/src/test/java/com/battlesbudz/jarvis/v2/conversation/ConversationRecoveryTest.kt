@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.conversation
 
 import com.battlesbudz.jarvis.v2.actions.ActionTurnPlan
+import com.battlesbudz.jarvis.v2.actions.ToolFolder
 import com.battlesbudz.jarvis.v2.ai.ConversationPromptBuilder
 import com.battlesbudz.jarvis.v2.ai.FactualityVerifier
 import com.battlesbudz.jarvis.v2.ai.GenerationResult
@@ -32,6 +33,10 @@ class ConversationRecoveryTest {
         val requests = mutableListOf<Request>()
         val outputs = ArrayDeque<GenerationResult>()
         val tools = mutableListOf<Boolean>()
+        val certifiedModes = mutableListOf<com.battlesbudz.jarvis.v2.ai.NativeConversationMode>()
+        val folders = mutableListOf<ToolFolder>()
+        override var liveToolFolder: ToolFolder? = null
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         var failure: Exception? = null
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
@@ -44,6 +49,19 @@ class ConversationRecoveryTest {
             tools += enabled
             return false
         }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: ToolFolder): Boolean {
+            if (liveConversationModeTag == mode && liveToolFolder == toolFolder) return false
+            certifiedModes += mode
+            folders += toolFolder
+            liveConversationModeTag = mode
+            liveToolFolder = toolFolder
+            tools += mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO &&
+                toolFolder != ToolFolder.CHAT ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE
+            return true
+        }
+        fun resetMode() { liveConversationModeTag = null; liveToolFolder = null }
         private fun generate(prompt: String, mode: String, bytes: ByteArray?,
                              emit: (String) -> Unit): GenerationResult {
             requests += Request(prompt, mode, benchmarkPurpose, bytes)
@@ -102,8 +120,13 @@ class ConversationRecoveryTest {
                 voice = voiceAudio != null, contextTokens = { null }, memoryContext = { null }),
             backend, reply, "original submitted prompt", imageBytes, directAudio,
             AssistantStreamFilter { guard?.accept(it) ?: visible.add(it) }, guard,
-            ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics))
-        val recovery = ConversationRecovery({ resets++ }, references, FactualityVerifier(),
+            ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics)).also {
+            if (directAudio) {
+                it.certifiedNativeMode = com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+                it.certifiedToolFolder = ToolFolder.MEDIA
+            }
+        }
+        val recovery = ConversationRecovery({ resets++; backend.resetMode() }, references, FactualityVerifier(),
             automaticFallbackQuery = { "automatic question" }, diagnostics)
         fun draft(text: String, calls: List<ToolCall> = emptyList()) =
             ConversationDraft(answer, GenerationResult(text, 1L, null, toolCalls = calls), true)
@@ -168,6 +191,9 @@ class ConversationRecoveryTest {
         assertEquals(1, f.backend.requests.size)
         assertEquals("audio", f.backend.requests.single().mode)
         assertArrayEquals(audio, f.backend.requests.single().bytes)
+        assertEquals(ToolFolder.MEDIA, f.backend.folders.last())
+        assertFalse(f.backend.requests.single().prompt.contains(
+            "Answer the user's current message directly as normal text. Do not call a tool."))
         assertEquals(PipelineBenchmarkPurpose.RETRY, f.backend.requests.single().purpose)
         assertEquals("A direct answer about the clip.", draft.cleanedResponse)
         assertEquals(listOf("knowledge fallback"), f.reply.inferencePasses.map { it.stage })
@@ -235,6 +261,8 @@ class ConversationRecoveryTest {
         assertEquals(PipelineBenchmarkPurpose.RETRY, f.backend.requests.single().purpose)
         assertTrue(f.backend.requests.single().prompt.contains("fresh evidence"))
         assertEquals(1, f.resets)
+        assertEquals(listOf(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO),
+            f.backend.certifiedModes)
         assertEquals(listOf("reference retry"), f.reply.inferencePasses.map { it.stage })
         assertEquals("A fresh fact about the clip.", draft.cleanedResponse)
     }
@@ -279,7 +307,9 @@ class ConversationRecoveryTest {
         f.backend.outputs += result("A fresh answer.")
         val draft = f.draft("Old answer.")
         f.recovery.recover(draft)
-        assertEquals(listOf(true), f.backend.tools)
+        assertEquals(listOf(true, true), f.backend.tools)
+        assertEquals(listOf(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+            com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO), f.backend.certifiedModes)
         assertEquals("audio", f.backend.requests.single().mode)
         assertArrayEquals(audio, f.backend.requests.single().bytes)
         assertEquals(PipelineBenchmarkPurpose.RETRY, f.backend.requests.single().purpose)

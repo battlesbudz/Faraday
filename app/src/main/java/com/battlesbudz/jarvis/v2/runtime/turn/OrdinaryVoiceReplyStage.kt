@@ -137,7 +137,8 @@ internal class OrdinaryVoiceReplyStage(
                             benchmarkCapture = observation.benchmark,
                             sealedVoiceAudio = finalized.sealedVoiceAudio,
                             nativeSpeculation = finalized.nativeSpeculation,
-                            asrTranscript = finalized.asrTranscript
+                            asrTranscript = finalized.asrTranscript,
+                            nativeAudioTiming = finalized.nativeAudioTiming
                         ), ConversationCallbacks(
                             onLiveInference = { submittedAt, firstTokenAt, tokensPerSecond, durable ->
                                 call.controller.updateReplyMetrics(prepared.expectedCallId, request.asrTurnId, durable = durable) { current ->

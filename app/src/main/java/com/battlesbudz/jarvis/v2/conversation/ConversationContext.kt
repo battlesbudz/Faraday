@@ -119,7 +119,6 @@ internal class ConversationContextPreparation(
     fun previewDirectAudio(builder: com.battlesbudz.jarvis.v2.ai.ConversationPromptBuilder):
         com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview? {
         val limit = ConversationPrompt.contextLimit(modelSession.selectedModel().contextTokens, false)
-        val prompt = GemmaAudioInputPolicy.REQUEST
         val context = memory.approvedSnapshot("", (limit / 5).coerceIn(240, 1_200)) ?: return null
         if (!context.isCurrent()) return null
         val history = historyAfterCutoff().filterNot { GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text) }
@@ -129,8 +128,13 @@ internal class ConversationContextPreparation(
         // Direct audio does not capture provisional text into memory. Preserve
         // the ordinary null-receipt instruction without consuming any receipt.
         preview.captureContext = MemoryCaptureAcknowledgment.section(null)
-        val exact = preview.assemble(prompt, null, history, true, null, null, null, limit).text
-        return com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview(exact, context::isCurrent)
+        // The authoritative direct-audio route assembles an empty user-text
+        // slot: the audio request belongs to the native system instruction.
+        // Store precisely the user text that route submits after stripping
+        // its fixed persona and any legacy request boilerplate.
+        val exact = preview.assemble("", null, history, true, null, null, null, limit).text
+        return com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview(
+            com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(exact), context::isCurrent)
     }
 
     suspend fun prepare(request: ConversationTurnRequest, routed: RoutedConversation,

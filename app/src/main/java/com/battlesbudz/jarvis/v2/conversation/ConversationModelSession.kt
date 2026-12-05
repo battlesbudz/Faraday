@@ -4,6 +4,7 @@ import com.battlesbudz.jarvis.v2.ChatEntry
 import com.battlesbudz.jarvis.v2.ai.LiteRtLmEngine
 import com.battlesbudz.jarvis.v2.ai.LocalModelSpec
 import com.battlesbudz.jarvis.v2.ai.NativeConversationMode
+import com.battlesbudz.jarvis.v2.actions.ToolFolder
 import com.battlesbudz.jarvis.v2.ai.createResidentEngine
 import com.battlesbudz.jarvis.v2.chat.ShortTermConversationContext
 
@@ -34,6 +35,7 @@ internal class ConversationModelSession(
     private val shortTermContext: ShortTermConversationContext,
     private val persistSummary: (String?) -> Unit
 ) {
+    private var callTextBaseline: Pair<String, Long>? = null
     /** Turn-local guard, installed only under Conversation's existing exclusive admission. */
     var beforeNativeMutation: suspend () -> Unit = {}
     var lastResetReason: String? = null
@@ -51,38 +53,57 @@ internal class ConversationModelSession(
     fun clearContextAccounting() { state.hasContext = false; state.characters = 0 }
     fun addCharacters(count: Int) { state.characters += count }
     fun clearSummary() { shortTermContext.clear() }
-    suspend fun close() { beforeNativeMutation(); state.engine?.close(); state.engine = null; clearContextAccounting() }
+    suspend fun close() { beforeNativeMutation(); state.engine?.close(); state.engine = null; clearContextAccounting(); clearCallTextBaseline() }
     suspend fun reset() = resetForConfirmedHistory("conversation_session_reset")
 
     suspend fun resetForConfirmedHistory(reason: String) {
         beforeNativeMutation()
         state.engine?.resetConversation()
         clearContextAccounting()
+        clearCallTextBaseline()
         lastResetReason = reason
         recordResetDiagnostic("Native conversation reset reason=$reason")
     }
 
-    fun modeWillChange(engine: ConversationBackend, mode: NativeConversationMode): Boolean {
-        val liveTag = engine.liveConversationModeTag
-        val desiredTools = selectedModel().supportsTools &&
-            (mode == NativeConversationMode.TOOL_VOICE || mode == NativeConversationMode.DIRECT_AUDIO)
-        return liveTag != mode && (liveTag != null || engine.toolsEnabled != desiredTools)
+    /** Reset once and re-certify before a retry that must rebuild confirmed history. */
+    suspend fun resetForRetry(engine: ConversationBackend, mode: NativeConversationMode, reason: String,
+                              toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL) {
+        beforeNativeMutation()
+        engine.resetForConfirmedHistoryAndEnsureMode(mode, reason, toolFolder)
+        clearContextAccounting()
+        clearCallTextBaseline()
+        lastResetReason = reason
+        recordResetDiagnostic("Native conversation reset reason=$reason certified=${mode.name.lowercase()}")
     }
 
-    suspend fun ensureMode(engine: ConversationBackend, mode: NativeConversationMode): Boolean {
+    fun modeWillChange(engine: ConversationBackend, mode: NativeConversationMode,
+                       toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean {
+        val liveTag = engine.certifiedConversationModeTag
+        val desiredTools = selectedModel().supportsTools &&
+            (mode == NativeConversationMode.TOOL_VOICE ||
+                mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT)
+        val folderMismatch = mode == NativeConversationMode.DIRECT_AUDIO &&
+            engine.liveToolFolder?.let { it != toolFolder } == true
+        return folderMismatch || liveTag != mode && (liveTag != null || engine.toolsEnabled != desiredTools ||
+            mode == NativeConversationMode.DIRECT_AUDIO)
+    }
+
+    suspend fun ensureMode(engine: ConversationBackend, mode: NativeConversationMode,
+                           toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean {
         val liveTag = engine.liveConversationModeTag
-        // Unified direct-audio mode keeps its native tool declarations across
-        // turns. A repeated certification is not a native mutation and must
-        // not drain/reset the resident call or a matching pause speculation.
+        // A repeated direct-audio folder certification is not a native
+        // mutation and must not drain/reset the resident call or matching
+        // pause speculation.
         // Backends without a mode tag retain the same no-op guarantee when
         // their observable tool policy already matches.
-        val modeMayChange = modeWillChange(engine, mode)
+        val modeMayChange = modeWillChange(engine, mode, toolFolder)
         if (modeMayChange) beforeNativeMutation()
         val liveMismatch = liveTag != null && liveTag != mode
         val changed = if (liveMismatch) engine.resetForConfirmedHistoryAndEnsureMode(mode,
-            "owner_live_mode_mismatch") else engine.ensureMode(mode)
+            "owner_live_mode_mismatch", toolFolder) else engine.ensureMode(mode, toolFolder)
         if (changed || liveMismatch) {
             clearContextAccounting()
+            clearCallTextBaseline()
             lastResetReason = if (liveMismatch)
                 "owner_live_mode_mismatch:${liveTag?.name?.lowercase() ?: "uncreated"}_to_${mode.name.lowercase()}"
             else "mode_transition:${mode.name.lowercase()}"
@@ -92,11 +113,27 @@ internal class ConversationModelSession(
         return changed
     }
 
+    /** First plain-text answer timing is a proxy baseline only within this call's live conversation. */
+    fun rememberCallTextTtft(callIdentity: String?, ttftMs: Long) {
+        if (!callIdentity.isNullOrBlank() && ttftMs >= 0 && callTextBaseline?.first != callIdentity)
+            callTextBaseline = callIdentity to ttftMs
+    }
+
+    fun callTextTtft(callIdentity: String?): Long? = callIdentity?.let { id ->
+        callTextBaseline?.takeIf { it.first == id }?.second
+    }
+
+    private fun clearCallTextBaseline() { callTextBaseline = null }
+
     suspend fun prepare(imageAttached: Boolean, audioAttached: Boolean, voiceAttached: Boolean,
                         reply: ConversationReply): ConversationBackend {
         check(state.engine?.isNativeQuarantined != true) { "Native model is still quarantined; ownership cannot be reused" }
         val selected = selectedModel()
-        if (shouldReplaceResidentEngine(state.engine?.modelId, selected.id)) close()
+        var rebuildReason: String? = null
+        if (shouldReplaceResidentEngine(state.engine?.modelId, selected.id)) {
+            rebuildReason = "model_mismatch"
+            close()
+        }
         if (state.engine?.requiresConfirmedHistoryRebuild == true) reset()
         if (!voiceAttached) {
             // A prior direct-audio child has a fixed system preface. Change modes before
@@ -104,18 +141,27 @@ internal class ConversationModelSession(
             val resident = state.engine
             if (resident?.hasFixedVoicePreface == true) {
                 beforeNativeMutation()
-                if (resident.prepareOrdinaryConversation()) clearContextAccounting()
+                if (resident.prepareOrdinaryConversation()) {
+                    clearContextAccounting()
+                    clearCallTextBaseline()
+                }
             }
         }
         if (imageAttached) {
             check(selected.supportsVision) {
                 "${selected.id} is text-only. Select a model with image input."
             }
-            if (state.engine?.visionEnabled != true) close() else reset()
+            if (state.engine?.visionEnabled != true) {
+                if (state.engine != null) rebuildReason = rebuildReason ?: "vision_capability_missing"
+                close()
+            } else reset()
         }
         if (audioAttached) {
             check(selected.supportsAudio) { "This download does not support audio input." }
-            if (state.engine?.audioEnabled != true) close() else reset()
+            if (state.engine?.audioEnabled != true) {
+                if (state.engine != null) rebuildReason = rebuildReason ?: "audio_capability_missing"
+                close()
+            } else reset()
         }
         if (voiceAttached && selected.supportsAudio) {
             // Resident engines are built in the canonical profile (audio
@@ -127,16 +173,28 @@ internal class ConversationModelSession(
             // mismatched resident can never be reused for a direct-audio
             // turn, whose generateAudio would fail on the missing encoder.
             val resident = state.engine
-            if (resident != null && !resident.audioEnabled) close()
+            if (resident != null && !resident.audioEnabled) {
+                rebuildReason = rebuildReason ?: "audio_capability_missing"
+                close()
+            }
         }
         val started = System.nanoTime()
         reply.benchmark.mark("model_load_started")
         val wasLoaded = state.engine != null
+        if (!wasLoaded) clearCallTextBaseline()
         val engine = state.engine ?: createResidentEngine(
             selected, modelPath(selected), cachePath,
             visionRequired = imageAttached
         ).also { state.engine = it; clearContextAccounting() }
+        val outcome = when {
+            wasLoaded -> "adopted_resident"
+            rebuildReason != null -> "rebuilt"
+            else -> "created"
+        }
+        val reason = rebuildReason ?: if (wasLoaded) "resident_satisfies_requirements" else "resident_empty"
         if (!wasLoaded) reply.loadMs += (System.nanoTime() - started) / 1_000_000
+        recordResetDiagnostic("Engine residency: site=conversation outcome=$outcome reason=$reason " +
+            "initializeMs=${reply.loadMs} model=${engine.modelId}")
         reply.benchmark.mark("model_load_finished")
         reply.benchmark.metric("reply_model_load_ms", reply.loadMs)
         return LiteRtConversationBackend(engine)

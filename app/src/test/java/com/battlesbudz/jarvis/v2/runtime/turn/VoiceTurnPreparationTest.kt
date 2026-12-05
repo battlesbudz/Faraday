@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.runtime.turn
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -34,5 +35,17 @@ class VoiceTurnPreparationTest {
             supportsVision = true, comparisonTrial = true, videoToggleOn = false))
         assertTrue(snapshotVisionCapability(
             supportsVision = true, comparisonTrial = true, videoToggleOn = true))
+    }
+
+    @Test fun callAdoptsMatchingResidentWithRequiredCapabilities() {
+        assertEquals(CallEngineResidency("adopted_resident", "resident_satisfies_requirements", false),
+            callEngineResidency(modelMatches = true, audioEnabled = true, audioRequired = true,
+                visionEnabled = true, visionRequired = false))
+    }
+
+    @Test fun callRebuildsResidentMissingRequiredVisionAndRecordsReason() {
+        assertEquals(CallEngineResidency("rebuilt", "vision_capability_missing", true),
+            callEngineResidency(modelMatches = true, audioEnabled = true, audioRequired = true,
+                visionEnabled = false, visionRequired = true))
     }
 }

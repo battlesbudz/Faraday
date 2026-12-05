@@ -35,6 +35,24 @@ internal fun snapshotVisionCapability(supportsVision: Boolean, comparisonTrial: 
                                       videoToggleOn: Boolean): Boolean =
     supportsVision && (!comparisonTrial || videoToggleOn)
 
+internal data class CallEngineResidency(val outcome: String, val reason: String, val rebuild: Boolean)
+
+/** The call borrows the conversation owner's resident engine when its frozen capabilities can serve it. */
+internal fun callEngineResidency(modelMatches: Boolean, audioEnabled: Boolean, audioRequired: Boolean,
+                                 visionEnabled: Boolean, visionRequired: Boolean,
+                                 nativeClosed: Boolean = false, nativeQuarantined: Boolean = false): CallEngineResidency {
+    val reason = when {
+        nativeQuarantined -> "native_quarantined"
+        nativeClosed -> "native_closed"
+        !modelMatches -> "model_mismatch"
+        audioRequired && !audioEnabled -> "audio_capability_missing"
+        visionRequired && !visionEnabled -> "vision_capability_missing"
+        else -> null
+    }
+    return if (reason == null) CallEngineResidency("adopted_resident", "resident_satisfies_requirements", false)
+    else CallEngineResidency("rebuilt", reason, true)
+}
+
 /** Prepares native/call resources and a started capture; lifetime cleanup owns every acquired handle. */
 internal class VoiceTurnPreparation(
     private val context: Context,
@@ -122,9 +140,17 @@ internal class VoiceTurnPreparation(
             comparisonTrial = false,
             videoToggleOn = com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.videoEnabled.value
         )
-        val engineRecreated = nativeState.engine == null || nativeState.engine?.modelId != selectedSpec.id ||
-            nativeState.engine?.audioEnabled != selectedSpec.supportsAudio ||
-            nativeState.engine?.visionEnabled != snapshotVisionWanted
+        val previousEngine = nativeState.engine
+        val residency = if (previousEngine == null) null else callEngineResidency(
+            modelMatches = previousEngine.modelId == selectedSpec.id,
+            audioEnabled = previousEngine.audioEnabled,
+            audioRequired = directAudioTurn || selectedSpec.supportsAudio,
+            visionEnabled = previousEngine.visionEnabled,
+            visionRequired = snapshotVisionWanted,
+            nativeClosed = previousEngine.isNativeClosed,
+            nativeQuarantined = previousEngine.isNativeQuarantined
+        )
+        val engineRecreated = previousEngine == null || residency?.rebuild == true
         if (engineRecreated) {
             nativeState.engine?.close()
             nativeState.engine = null
@@ -134,10 +160,19 @@ internal class VoiceTurnPreparation(
             )
         }
         val engine = requireNotNull(nativeState.engine)
+        val setupMs = (System.nanoTime() - comparisonLoadStarted) / 1_000_000
+        val engineOutcome = if (previousEngine == null) "created" else if (engineRecreated) "rebuilt" else "adopted_resident"
+        val engineReason = when {
+            previousEngine == null -> "resident_empty"
+            engineRecreated -> requireNotNull(residency).reason
+            else -> "resident_satisfies_requirements"
+        }
+        diagnosticRecorder.recordSummary("Engine residency: site=voice_call outcome=$engineOutcome reason=$engineReason " +
+            "initializeMs=$setupMs model=${engine.modelId}")
         if (directAudioTurn) check(engine.audioEnabled) { "Select an audio-capable Gemma model for Gemma audio understanding." }
         observation.engine = engine
         observation.benchmark.mark("llm_setup_finished")
-        observation.benchmark.metric("llm_setup_ms", (System.nanoTime() - comparisonLoadStarted) / 1_000_000)
+        observation.benchmark.metric("llm_setup_ms", setupMs)
         engine.onBenchmarkSubmission = observation.benchmark::submission
         engine.benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.ANSWER
         // Persistent call conversation: a direct-audio follow-up turn in the
@@ -230,6 +265,13 @@ internal class VoiceTurnPreparation(
         lifetime.output = output
         call.state.output = output
         output.setInterrupted(com.battlesbudz.jarvis.v2.voice.MicrophoneHandoff.interrupted.value)
+        // Queue native Piper initialization on the call's exclusive TTS worker. This remains
+        // optional to capture admission: microphone_ready never waits for the warm-up job.
+        com.battlesbudz.jarvis.v2.voice.launchCallTtsWarmup(lifetime.scope, models.ttsDispatcher) {
+            try { output.preloadForCall() }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Throwable) { diagnosticRecorder.record("Voice TTS call warm-up failed: ${error.message}") }
+        }
         // Preload Piper while listening; this channel stays empty until final validation.
         lifetime.speechJob = lifetime.scope.launch(Dispatchers.Default) {
             try {

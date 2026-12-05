@@ -87,8 +87,12 @@ class ConversationContextPreparationTest {
             val prepared = requireNotNull(stage.prepare(request, routed, reply, finalPrompt, limit) { ticket, _ -> bound.add(ticket) })
             val history = models.prepareHistory(prepared.history, prepared.memoryHistoryInvalidated,
                 finalPrompt.pendingSize(requestText, null, prepared.history, prepared.referenceContext), limit)
-            return finalPrompt.assemble(requestText, null, history, !models.hasContext,
+            val assembled = finalPrompt.assemble("", null, history, !models.hasContext,
                 routed.plan.activeSubject, routed.plan.resolvedQuestion, prepared.referenceContext, limit).text
+            // Match ConversationInput's direct-audio native submission: the
+            // preview is compared to submitted user text, not the full
+            // persona/system prompt that the engine strips before inference.
+            return com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(assembled)
         }
         suspend fun prepare(text: String, plan: TurnPlan = TurnPlan(TurnKind.NORMAL_CHAT),
                             history: List<ChatEntry> = listOf(ChatEntry("You", "old retained context"))) = stage.prepare(

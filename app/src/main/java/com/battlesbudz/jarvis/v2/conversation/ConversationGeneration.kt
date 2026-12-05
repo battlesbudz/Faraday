@@ -5,6 +5,8 @@ import com.battlesbudz.jarvis.v2.ChatEntry
 import com.battlesbudz.jarvis.v2.actions.ActionRequest
 import com.battlesbudz.jarvis.v2.actions.ActionControlPolicy
 import com.battlesbudz.jarvis.v2.actions.ActionTurnPlan
+import com.battlesbudz.jarvis.v2.actions.ToolFolder
+import com.battlesbudz.jarvis.v2.actions.ToolFolders
 import com.battlesbudz.jarvis.v2.actions.ActionTurnRunner
 import com.battlesbudz.jarvis.v2.actions.ExecutionResult
 import com.battlesbudz.jarvis.v2.actions.NativeActionDecoder
@@ -33,12 +35,14 @@ import com.battlesbudz.jarvis.v2.work.TurnSupersededException
 import java.io.InputStream
 import org.json.JSONObject
 
-internal fun certifiedModeForTurn(directAudio: Boolean, toolsAllowed: Boolean):
-    com.battlesbudz.jarvis.v2.ai.NativeConversationMode = when {
-    directAudio -> com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
-    toolsAllowed -> com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE
-    else -> com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
-}
+internal fun certifiedModeForTurn(directAudio: Boolean, toolsAllowed: Boolean,
+                                  folder: ToolFolder = ToolFolder.FAILOPEN_ALL):
+    com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate =
+    com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(when {
+        directAudio -> com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+        toolsAllowed -> com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE
+        else -> com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
+    }, folder)
 
 /** Owns draft streaming, native input selection and strictly journaled compatibility tool calls. */
 internal class ConversationGeneration(
@@ -92,26 +96,11 @@ internal class ConversationGeneration(
         telemetry.attach(engine, prepared.history, prepared.captureReceipt)
         val directAudio = invocation.directVoiceAudio
         val frontDoorAllowsTools = if (invocation.directVoiceAudio) {
-            // Direct audio keeps the unified native tool declarations for
-            // the life of the call, but app-side authorization still
-            // follows this turn's verdict. Do not let the generic verdict
-            // clause bypass a cold or caption-gate denial.
             directAudioAllowsTools(routed.frontDoor)
         } else routed.frontDoor?.toolsOffered == true
         val allowTools = modelSession.selectedModel().supportsTools &&
             (routed.actionPlan is ActionTurnPlan.Ready || frontDoorAllowsTools)
-        val nativeMode = certifiedModeForTurn(directAudio, allowTools)
         turnOwnership?.checkCurrent()
-        // A mode/tool-policy transition mutates the same native owner borrowed
-        // by pause speculation. Drain only when this certification will really
-        // change the backend mode; an exact matching mode remains promotable.
-        if (modelSession.modeWillChange(engine, nativeMode))
-            invocation.nativeSpeculation?.beforeNativeMutation()
-        val modeChanged = modelSession.ensureMode(engine, nativeMode)
-        diagnostics.summary("Native conversation mode certified=${nativeMode.name.lowercase()} " +
-            "live=${engine.liveConversationModeTag?.name?.lowercase() ?: "uncreated"} " +
-            "promptShape=${if (modeChanged) "seed" else if (modelSession.hasContext) "delta" else "seed"} " +
-            "resetReason=${modelSession.lastResetReason ?: "none"}")
         val groundedVoice = invocation.voiceAudio != null && !prepared.referenceContext.isNullOrBlank()
         val guard = repetitionGuard(invocation, routed, prepared, reply, groundedVoice)
         val audioRefusalStreamGate = if (invocation.directVoiceAudio || invocation.voiceAudio != null)
@@ -192,6 +181,30 @@ internal class ConversationGeneration(
             // line is complete as emitted: attached=false, submitted=false.
             visualDecision.snapshotLine?.let { diagnostics.summary("$it submitted=false") }
         }
+        val transcript = if (directAudio) invocation.asrTranscript?.takeIf { it.isNotBlank() }
+            else invocation.prompt.takeIf { it.isNotBlank() }
+        val plannedTool = (routed.actionPlan as? ActionTurnPlan.Ready)?.steps?.firstOrNull()?.request?.name
+        val folder = ToolFolders.pick(routed.frontDoor != null, routed.frontDoor?.label,
+            routed.frontDoor?.actIntended == true,
+            routed.frontDoor?.toolsOffered == true, plannedTool,
+            invocation.imageUri != null || snapshotAttachment != null,
+            transcript, classificationCold = routed.frontDoor?.cold == true)
+        val nativeCertificate = certifiedModeForTurn(directAudio, allowTools, folder)
+        val nativeMode = nativeCertificate.mode
+        // A mode or folder transition mutates the native owner borrowed by pause
+        // speculation. Same-folder turns leave the certified session untouched.
+        if (modelSession.modeWillChange(engine, nativeMode, folder))
+            invocation.nativeSpeculation?.beforeNativeMutation()
+        val previousFolder = engine.liveToolFolder
+        val modeChanged = modelSession.ensureMode(engine, nativeMode, folder)
+        if (directAudio && previousFolder != null && previousFolder != folder) {
+            diagnostics.summary("Tool folder reconfigured from=${previousFolder.name.lowercase()} " +
+                "to=${folder.name.lowercase()} before_first_submission=true")
+        }
+        diagnostics.summary("Native conversation mode certified=${nativeMode.name.lowercase()} " +
+            "toolFolder=${folder.name.lowercase()} live=${engine.liveConversationModeTag?.name?.lowercase() ?: "uncreated"} " +
+            "promptShape=${if (modeChanged) "seed" else if (modelSession.hasContext) "delta" else "seed"} " +
+            "resetReason=${modelSession.lastResetReason ?: "none"}")
         // The decision's block and snapshot are one unit: inject the block
         // exactly when the snapshot bytes are in this turn's input. Every
         // generation route for such a turn submits those bytes (combined
@@ -237,7 +250,7 @@ internal class ConversationGeneration(
         // is free for the snapshot; an explicit chat image always wins.
         val input = ConversationInput(invocation.voiceAudio, directAudio, prepared.textInput,
             attachments.image ?: snapshotAttachment?.bytes, attachments.audio, invocation.sealedVoiceAudio, invocation.nativeSpeculation)
-        input.certifiedMode = nativeMode
+        input.certificate = nativeCertificate
         var snapshotOutcomeRecorded = false
         fun recordSnapshotOutcome() {
             if (snapshotAttachment == null || snapshotOutcomeRecorded) return
@@ -256,13 +269,28 @@ internal class ConversationGeneration(
             reply.benchmark.metric("native_audio_pcm_samples", invocation.sealedVoiceAudio.pcmSampleCount)
             reply.benchmark.metric("native_audio_token_rows", invocation.sealedVoiceAudio.audioTokenCount)
         }
+        val sealedEncodeCost = invocation.nativeAudioTiming?.encodeCostMs()
+        val encodeFields = when {
+            invocation.sealedVoiceAudio != null && sealedEncodeCost != null ->
+                "nativeAudioEncodeMs=${sealedEncodeCost.nativeAudioEncodeMs} " +
+                    "audioEncodeStepsMs=${sealedEncodeCost.audioEncodeStepsMs} audioSealMs=${sealedEncodeCost.audioSealMs}"
+            invocation.sealedVoiceAudio != null ->
+                "nativeAudioEncodeMs=unavailable audioEncodeStepsMs=unavailable audioSealMs=unavailable " +
+                    "nativeAudioEncodeReason=sealed_timing_unavailable"
+            directAudio -> "nativeAudioEncodeMs=unavailable_in_engine audioEncodeStepsMs=unavailable_in_engine " +
+                "audioSealMs=unavailable_in_engine"
+            attachments.audio != null -> "nativeAudioEncodeMs=unavailable audioEncodeStepsMs=unavailable " +
+                "audioSealMs=unavailable"
+            else -> "nativeAudioEncodeMs=not_used audioEncodeStepsMs=not_used audioSealMs=not_used"
+        }
         telemetry.begin(engine)
         diagnostics.summary("Inference input: mode=" +
             (if (directAudio) if (invocation.directVoiceAudio) "gemma_direct_audio" else "diagnostic_direct_audio"
                 else if (prepared.textInput != null) "incremental_text" else if (invocation.voiceAudio != null) "voice_text"
                 else if (input.imageBytes != null) "image_text" else if (attachments.audio != null) "audio_file_text" else "text") +
             " audioBytes=${if (directAudio) invocation.voiceAudio?.size ?: 0 else attachments.audio?.size ?: 0} retainedAudioBytes=${invocation.voiceAudio?.size ?: 0} promptChars=${submission.text.length}" +
-            " nativeAudioEncodeMs=${if (directAudio || attachments.audio != null) "unavailable" else "not_used"} queueMs=unavailable")
+            " toolFolder=${folder.name.lowercase()} toolsEnabled=${folder != ToolFolder.CHAT}" +
+            " $encodeFields queueMs=unavailable")
         var stoppedLoop = false
         var generated = try {
             // Promote-first: promote drains the speculative owner (join +
@@ -333,7 +361,7 @@ internal class ConversationGeneration(
         }
         if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY) {
             diagnostics.summary("Generation outcome=EMPTY recovery=one_full_seed_resubmission")
-            modelSession.resetForConfirmedHistory("empty_generation_retry")
+            modelSession.resetForRetry(engine, nativeMode, "empty_generation_retry", folder)
             generated = try {
                 input.retry(engine, fullPromptText ?: submission.text, { token -> telemetry.token(token); stream.accept(token) })
             } catch (error: Throwable) {
@@ -344,7 +372,7 @@ internal class ConversationGeneration(
                     turnOwnership = turnOwnership)
             }
             if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY) {
-                modelSession.resetForConfirmedHistory("empty_generation_finalizer")
+                modelSession.resetForRetry(engine, nativeMode, "empty_generation_finalizer", folder)
                 // Local-first turns can enter the reference recovery ladder,
                 // but only after there is a usable draft to judge. A pair of
                 // empty native completions is still an inference failure; give
@@ -353,7 +381,7 @@ internal class ConversationGeneration(
                 // an empty slot.
                 if (routed.plan.kind == com.battlesbudz.jarvis.v2.ai.TurnKind.FACTUAL_LOCAL_FIRST) {
                     diagnostics.summary("Generation outcome=EMPTY recovery=reference_eligible_final_resubmission")
-                    modelSession.resetForConfirmedHistory("empty_generation_reference_retry")
+                    modelSession.resetForRetry(engine, nativeMode, "empty_generation_reference_retry", folder)
                     generated = input.retry(engine, fullPromptText ?: submission.text,
                         { token -> telemetry.token(token); stream.accept(token) })
                 }
@@ -373,6 +401,7 @@ internal class ConversationGeneration(
             directAudio, stream, guard, telemetry,
             visualContextInjected = promptContext != null, turnOwnership = turnOwnership)
         answer.certifiedNativeMode = nativeMode
+        answer.certifiedToolFolder = folder
         answer.audioRefusalStreamGate = audioRefusalStreamGate
         answer.toolCallsAllowed = allowTools
         val draft = ConversationDraft(answer, generated, input.nativeConversationContainsTurn,
@@ -756,12 +785,13 @@ internal class ConversationGeneration(
      *    validated salvage on a multi-step plan falls through to step 2
      *    instead of executing.
      * 2. A salvaged call on a multi-step plan is discarded and the turn
-     *    regenerates once with tools disabled, mirroring
-     *    [retryInvalidToolDraft], so it completes as a normal text answer.
+     *    regenerates once with an explicit no-call correction, so it
+     *    completes as a normal text answer. The turn's certified tool
+     *    folder remains fixed across the retry.
      *    If no call can be salvaged, the plain text retry keeps the native
      *    tools policy governed by the turn's existing authorization.
      * A failure of regeneration itself propagates; a salvaged multi-step
-     * retry has tools disabled, so it cannot repeat that parse failure.
+     * retry does not execute the discarded call or submit its result.
      */
     private suspend fun recoverFromToolCallParseFailure(engine: ConversationBackend, input: ConversationInput,
                                                         prompt: String, onToken: (String) -> Unit,
@@ -772,12 +802,10 @@ internal class ConversationGeneration(
         turnOwnership?.checkCurrent()
         val salvaged = com.battlesbudz.jarvis.v2.ai.MalformedToolCallSalvage.salvage(error)
         val request = salvaged?.let { NativeActionDecoder.decodeStrict(it) }
-        val salvagedMultiStepPlan = salvaged != null && request != null &&
-            AudioToolGuard.allows(request) && routedPlanSteps >= 2
         if (salvaged != null && request != null && AudioToolGuard.allows(request)) {
             if (routedPlanSteps >= 2) {
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
-                    "policy=regenerate_without_tools reason=multi_step_plan_tool_results_need_call_context")
+                    "policy=regenerate_with_no_call_correction reason=multi_step_plan_tool_results_need_call_context")
             } else {
                 // The failed generation's turn was not accepted: the lifecycle
                 // disposed its conversation and marked the history for rebuild,
@@ -787,21 +815,19 @@ internal class ConversationGeneration(
                 // call completes the plan alone, so no tool-results submission
                 // follows its execution and the rebuilt conversation needs no
                 // turn context replayed into it.
-                modelSession.reset()
+                modelSession.resetForRetry(engine, input.certifiedMode, "tool_parse_salvaged_single_step", input.certifiedToolFolder)
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
                     "policy=strict_schema_and_audio_guard_validated nativeConversation=rebuilt")
                 return GenerationResult("", -1L, null, toolCalls = listOf(salvaged))
             }
         }
         diagnostics.summary("Tool call parse failure discarded call=${salvaged?.name ?: "unparseable"} " +
-            "policy=regenerate_without_tools")
-        modelSession.reset()
+            "policy=regenerate_with_no_call_correction")
+        modelSession.resetForRetry(engine, input.certifiedMode, "tool_parse_failure_retry", input.certifiedToolFolder)
         // The salvaged multi-step call is evidence of malformed output only;
-        // it is never executed or passed back to the model. Its presence
-        // constrains the retry to be read-only at the native level too.
-        // An unsalvageable failure has no partial plan to constrain, so its
-        // text retry keeps the per-turn native tools policy unchanged.
-        if (salvagedMultiStepPlan) engine.setToolsEnabled(false)
+        // it is never executed or passed back to the model. The no-call
+        // correction constrains the retry without changing the turn's fixed
+        // native tool folder.
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val retryPrompt = prompt + "\nThe previous output contained a tool call that could not be read. " +
             "Answer the user's current message directly as normal text. Do not call a tool."
@@ -814,13 +840,73 @@ internal class ConversationGeneration(
         if (draft.generated.toolCalls.isEmpty() || draft.actionResultMessage != null ||
             AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
         val answer = draft.answer
-        modelSession.reset()
         diagnostics.summary("Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=false")
         val rejectionRecord = toolRejectionPromptBlock(draft.toolRejections)
         val prompt = fullPrompt + "\nThe previous output contained an invalid tool call. Answer the user's current message directly as normal text. Do not call a tool." + rejectionRecord
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
-        draft.generated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
+        draft.generated = retryWithContinuation(answer, input, fullPrompt, prompt, "rejected_tool")
         answer.telemetry.record("invalid tool retry", draft.generated, fullPrompt.length)
+    }
+
+    /**
+     * Rejected drafts are not SDK tool-call turns: the app never executed the
+     * proposed call, so there is no valid tool response to send. A plain user
+     * correction is the SDK-supported next message shape. Retain the current
+     * conversation when it is healthy; otherwise rebuild confirmed history,
+     * restore the turn's certified mode, and submit the original full input.
+     */
+    private suspend fun retryWithContinuation(
+        answer: ConversationAnswer,
+        input: ConversationInput,
+        fullPrompt: String,
+        retryPrompt: String,
+        guardName: String
+    ): GenerationResult {
+        val backend = answer.engine
+        var correction = retryPrompt.removePrefix(fullPrompt)
+        val retryPromptWithPolicy = fullPrompt + correction
+        // These guards regenerate as read-only text. A TOOL_VOICE session
+        // cannot retain that contract because its native declaration set is
+        // immutable for a live Conversation. Direct audio is the certified
+        // exception: declarations stay enabled for the call and the user
+        // correction enforces the per-turn no-tool decision.
+        val retryMode = if (!answer.directAudio &&
+            answer.certifiedNativeMode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE)
+            com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
+        else answer.certifiedNativeMode
+        var resetReason = when {
+            retryMode != answer.certifiedNativeMode -> "guard_requires_tools_disabled"
+            backend.canContinueCurrentConversation -> null
+            else -> backend.continuationBlockReason
+        }
+        if (resetReason == null) {
+            diagnostics.summary(if (guardName == "rejected_tool")
+                "Rejected tool retry path=continuation"
+            else "Guard retry name=$guardName path=continuation")
+            var outputStarted = false
+            try {
+                val continued = backend.continueWithUserMessage(answer.certifiedNativeMode, correction) { token ->
+                    if (token.isNotBlank()) outputStarted = true
+                    answer.streamFilter.accept(token)
+                }
+                if (continued.completion != com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY)
+                    return continued
+                resetReason = "continuation_returned_empty"
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (outputStarted) throw error
+                resetReason = "continuation_failed_before_output:${error.javaClass.simpleName}"
+            }
+        }
+        val reason = requireNotNull(resetReason)
+        diagnostics.summary(if (guardName == "rejected_tool")
+            "Rejected tool retry path=reset_reseed reason=$reason"
+        else "Guard retry name=$guardName path=reset_reseed reason=$reason")
+        answer.certifiedNativeMode = retryMode
+        input.certificate = input.certificate.copy(mode = retryMode)
+        modelSession.resetForRetry(backend, retryMode, "${guardName}_retry:$reason", input.certifiedToolFolder)
+        return input.retry(backend, retryPromptWithPolicy, answer.streamFilter::accept)
     }
 
     /**
@@ -844,12 +930,11 @@ internal class ConversationGeneration(
         if (answer.invocation.directVoiceAudio || draft.actionResultMessage != null ||
             draft.generated.toolCalls.isNotEmpty()) return
         if (!ToolCallMarkup.contains(draft.generated.text)) return
-        modelSession.reset()
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         diagnostics.summary("Legacy tool markup in text draft policy=regenerate_without_tools")
         val prompt = fullPrompt + "\nThe previous output contained tool-call markup instead of an answer. " +
             "Answer the user's current message directly as normal text. Do not call a tool."
-        val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
+        val regenerated = retryWithContinuation(answer, input, fullPrompt, prompt, "legacy_markup")
         answer.telemetry.record("legacy markup retry", regenerated, fullPrompt.length)
         draft.generated = if (ToolCallMarkup.contains(regenerated.text) || regenerated.toolCalls.isNotEmpty()) {
             diagnostics.summary("Legacy tool markup guard outcome=fallback stage=generation " +
@@ -881,11 +966,10 @@ internal class ConversationGeneration(
         if (!input.carriesAudioInput || draft.actionResultMessage != null) return
         if (!AudioAccessRefusal.isRefusal(AssistantText.forDisplay(draft.generated.text))) return
         val answer = draft.answer
-        modelSession.reset()
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + AudioAccessRefusal.CORRECTION
         answer.audioRefusalStreamGate?.beginReplacement()
-        val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
+        val regenerated = retryWithContinuation(answer, input, fullPrompt, prompt, "audio_access_refusal")
         answer.telemetry.record("audio refusal retry", regenerated, fullPrompt.length)
         draft.generated = if (AudioAccessRefusal.isRefusal(AssistantText.forDisplay(regenerated.text))) {
             diagnostics.summary("Audio access refusal guard outcome=fallback stage=generation " +
@@ -916,10 +1000,9 @@ internal class ConversationGeneration(
             routed.actionPlan is ActionTurnPlan.Ready || draft.answer.invocation.directVoiceAudio
         if ((!hasRejections && !actionIntended) || !ActionCompletionClaim.isClaim(AssistantText.forDisplay(draft.generated.text))) return
         val answer = draft.answer
-        modelSession.reset()
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + ActionCompletionClaim.CORRECTION + toolRejectionPromptBlock(draft.toolRejections)
-        val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
+        val regenerated = retryWithContinuation(answer, input, fullPrompt, prompt, "action_completion_claim")
         answer.telemetry.record("action completion claim retry", regenerated, fullPrompt.length)
         draft.generated = if (ActionCompletionClaim.isClaim(AssistantText.forDisplay(regenerated.text))) {
             diagnostics.summary("Action completion claim guard outcome=fallback stage=generation")
@@ -990,10 +1073,9 @@ internal class ConversationGeneration(
             return
         }
         val triggerName = VisionPerceptionClaim.triggerName(trigger)
-        modelSession.reset()
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = fullPrompt + VisionPerceptionClaim.CORRECTION
-        val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
+        val regenerated = retryWithContinuation(answer, input, fullPrompt, prompt, "vision_perception_claim")
         answer.telemetry.record("vision claim retry", regenerated, fullPrompt.length)
         draft.generated = if (VisionPerceptionClaim.assertsPerception(
                 AssistantText.forDisplay(regenerated.text))) {
@@ -1028,10 +1110,9 @@ internal class ConversationGeneration(
         val userPrompt = draft.answer.invocation.prompt
         if (!MemoryDisregard.isDisregard(AssistantText.forDisplay(draft.generated.text), userPrompt)) return
         val answer = draft.answer
-        modelSession.reset()
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val prompt = answer.submittedPrompt + MemoryDisregard.CORRECTION
-        val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
+        val regenerated = retryWithContinuation(answer, input, answer.submittedPrompt, prompt, "memory_disregard")
         answer.telemetry.record("memory disregard retry", regenerated, answer.submittedPrompt.length)
         draft.generated = if (MemoryDisregard.isDisregard(AssistantText.forDisplay(regenerated.text), userPrompt)) {
             diagnostics.summary("Memory disregard guard outcome=fallback stage=generation " +
@@ -1069,7 +1150,6 @@ internal class ConversationGeneration(
         val uncovered = assessment.uncovered
         if (uncovered.isEmpty()) return
         val answer = draft.answer
-        modelSession.reset()
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         // A large packet on a broad question corrects toward the most
         // important facts (at most ten, woven in), not toward a recital of
@@ -1080,7 +1160,7 @@ internal class ConversationGeneration(
             MemoryCompleteness.correction(uncovered)
         }
         val prompt = answer.submittedPrompt + correctionText
-        val regenerated = input.retry(answer.engine, prompt, answer.streamFilter::accept)
+        val regenerated = retryWithContinuation(answer, input, answer.submittedPrompt, prompt, "memory_completeness")
         answer.telemetry.record("memory completeness retry", regenerated, answer.submittedPrompt.length)
         val regeneratedText = AssistantText.forDisplay(regenerated.text)
         draft.generated = when {

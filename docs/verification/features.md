@@ -7666,3 +7666,32 @@ sets its refresh-loop flag on `ON_CREATE` even when the injected owner is only
 seeds `MediaStore.Downloads` through insert/write, but Robolectric does not
 provide the inserted bytes to `ModelStore.importModel`'s subsequent
 `openInputStream` copy. No alternate import route is substituted.
+
+## Direct-audio shape and rejected-draft continuation — 5 December 2026
+
+Native speculation now certifies `DIRECT_AUDIO` before submitting its sealed
+candidate, keeping the fixed voice system instruction and tool declarations
+aligned with the authoritative answer pass. Explicit no-tools front-door
+verdicts place the existing no-tool correction on the first user submission.
+Generation guard retries continue on the live native conversation with only
+their correction when the backend reports a healthy, non-quarantined session;
+otherwise diagnostics name the reset-and-reseed path and its reason, and the
+retry restores the certified mode before submitting the full input. Recovery
+resets likewise restore the direct-audio certificate. Added/changed JVM
+coverage is listed in the Workstream 2 handoff; this snapshot was not built or
+tested per the task constraint. Real-model, physical-audio and device-session
+continuity evidence remains unverified.
+
+Guard retries preserve the turn's certified tool folder through reset-and-reseed.
+A salvaged malformed call on a multi-step plan is discarded, receives a no-call
+correction and is never executed or submitted as a tool result; legacy markup is
+regenerated and cannot reach the final reply. Direct-audio speculation may be
+promoted only for a matching preview on a no-tools folder, while a tools-enabled
+authoritative pass still rejects speculative prose. Voice prefill includes the
+stored conversation summary in its bounded older context while keeping the
+newest two exchanges raw. The corresponding JVM checks are
+`ConversationGenerationTest`, `AudioAccessRefusalTest`,
+`ConversationPromptBuilderTest`, `VoicePromptTest` and
+`PlaybackBufferPolicyTest`; memory packet wording and the shipped harness asset
+are pinned by `MemoryRecallIntegrationTest`, `ReleaseJourneyMemoryLogicTest`
+and `BundledHarnessFilesTest`.

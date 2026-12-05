@@ -27,6 +27,10 @@ internal interface SpeechAudioTrackFactory {
     fun releaseAfterWriterStops(track: SpeechAudioTrack)
 }
 
+/** Mono PCM16 answer buffer: 500 ms of audio, floored by Android's route-specific minimum. */
+internal fun answerAudioTrackBufferBytes(sampleRate: Int, minBufferBytes: Int): Int =
+    maxOf(minBufferBytes, sampleRate * 2 / 2)
+
 /**
  * Android configuration for the answer stream. The caller owns the returned track.
  * Pausing, writing, draining and interruption remain under PiperVoiceOutput's playback lock.
@@ -39,8 +43,8 @@ internal class AndroidSpeechAudioTrackFactory(private val log: (String) -> Unit)
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        // Two seconds of buffering absorbs jitter, not sustained slow synthesis.
-        val bufferSize = maxOf(minBuffer, sampleRate * 2 * 2)
+        // The passage queue carries jitter headroom; keep the track threshold to 500 ms of PCM.
+        val bufferSize = answerAudioTrackBufferBytes(sampleRate, minBuffer)
         log("audio_track_buffer minBytes=$minBuffer selectedBytes=$bufferSize bufferMs=${bufferSize * 1_000L / (sampleRate * 2)}")
         val track = AudioTrack.Builder()
             .setAudioAttributes(
