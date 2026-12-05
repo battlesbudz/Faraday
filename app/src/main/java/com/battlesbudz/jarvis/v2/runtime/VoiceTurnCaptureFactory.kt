@@ -39,8 +39,7 @@ internal class VoiceTurnCaptureFactory(
                needsFollowupTranscript: (Long?) -> Boolean = { true },
                nativePauseObserver: com.battlesbudz.jarvis.v2.voice.NativePauseObserver? = null,
                nativePauseTurnId: String = "",
-               nativePauseGeneration: Long = 0): AudioTurnCapture {
-        return AudioTurnCapture(
+               nativePauseGeneration: Long = 0): AudioTurnCapture = AudioTurnCapture(
             QuietSpeechAudioInput(input, maxGain = 1.0, log = {
                 diagnosticRecorder.record("Voice input: $it")
             }), scope,
@@ -94,5 +93,4 @@ internal class VoiceTurnCaptureFactory(
                 plan.directAudioTurn && retainedPcmObserver != null && !needsFollowupTranscript(onset)
             },
         )
-    }
 }
