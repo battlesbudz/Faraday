@@ -68,9 +68,10 @@ Adds 33 false-accept windows mined by the attempt-6 model from eval-disjoint
 held-out speech under `mined-negatives/`; they are trained as a sampling-weight-10
 negative set in the main mix.
 
-## Round 2 attempt 11
+## Round 2 attempt 12
 
-After ten attempts of data-side tuning plateaued, this attempt widens the
-MixedNet (pointwise filters 64→96, first convolution 32→48). It is dispatched
-at 40,000 steps to fit the workflow time cap; otherwise it uses the attempt-7
-configuration.
+The pipeline is reverted to the exact attempt-7 configuration: attempt 11's
+widened MixedNet undertrained and raised false accepts, so capacity is not the
+lever. Attempt 12 pushes the axis never maxed on the best configuration:
+training steps are dispatched at 80,000 instead of 60,000, since the increase
+from 30,000 to 60,000 produced the round's largest recall gain.
