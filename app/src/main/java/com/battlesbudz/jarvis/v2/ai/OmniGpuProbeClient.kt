@@ -119,6 +119,7 @@ internal class AndroidOmniGpuAttemptProbe(
             }
 
             send(
+                serviceMessenger.get(),
                 Message.obtain(null, OmniGpuProbeService.MSG_HANDSHAKE).apply { replyTo = clientMessenger },
                 died,
                 terminal,
@@ -149,7 +150,7 @@ internal class AndroidOmniGpuAttemptProbe(
                     putString(OmniGpuProbeService.KEY_MODEL_CACHE_KEY, modelCacheKey)
                 }
             }
-            send(request, died, terminal)
+            send(serviceMessenger.get(), request, died, terminal)
             if (!terminal.await(timeoutMs, TimeUnit.MILLISECONDS)) {
                 if (died.get()) outcome = processDiedOutcome(servicePid.get(), attemptStartMs)
                 else {
@@ -180,8 +181,7 @@ internal class AndroidOmniGpuAttemptProbe(
         }
     }
 
-    private fun send(message: Message, died: AtomicBoolean, terminal: CountDownLatch) {
-        val target = serviceMessenger.get()
+    private fun send(target: Messenger?, message: Message, died: AtomicBoolean, terminal: CountDownLatch) {
         if (target == null) {
             died.set(true)
             terminal.countDown()
