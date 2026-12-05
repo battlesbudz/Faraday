@@ -845,10 +845,10 @@ class SmartTurnAudioEndpointTest {
             r.caption = "what is the"
             r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(8) { r.emit(.01f) }
             assertNull(r.capture.endpointDecisionAtNs) // Fused rule: unfinished text cannot submit at the 300 ms floor.
-            while (r.samples / 16 < 3_800) r.emit(.01f)
-            // The seal waits for the classified quiet frontier to pass 3,500 ms.
-            // One more frame lets any pending ASR-lane drain observe that frontier.
-            r.emit(.01f)
+            // The legacy CONTINUE evidence rule requires exact collector/VAD
+            // alignment. At 3,900 ms (chunk 39) the detector is 448 samples
+            // behind; chunk 40 reaches the next aligned boundary at 4,000 ms.
+            while (r.samples / 16 < 4_000) r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals("smart_turn_continue", r.metrics.single().endpointCue)
             assertEquals("continue_transcript", r.metrics.single().fusedDecidingFactor)
@@ -891,7 +891,17 @@ class SmartTurnAudioEndpointTest {
             // extra frames beyond the exact boundary so scheduling cannot land just
             // before either gate.
             repeat(7) { r.emit(.01f) }
-            eventually { r.backend.calls.get() == 2 }
+            try {
+                eventually { r.backend.calls.get() == 2 }
+            } catch (failure: Throwable) {
+                System.err.println("fusedContinueCanBeCorrectedByLaterCompleteRefresh timeout: " +
+                    "logs=${r.logs}; observerConfig=${r.telemetry.config}; " +
+                    "observerMetrics=${r.telemetry.metrics}; backendCalls=${r.backend.calls.get()}; " +
+                    "backendCancellations=${r.backend.cancellations.get()}; backendClosed=${r.backend.closed.get()}; " +
+                    "workerBusy=${r.worker.isBusy()}; samples=${r.samples}; wallMs=${r.wall.get()}; " +
+                    "endpointDecisionAtNs=${r.capture.endpointDecisionAtNs}")
+                throw failure
+            }
             r.result(.9f, r.wall.get())
             r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
@@ -992,7 +1002,18 @@ class SmartTurnAudioEndpointTest {
             // Re-evaluate the delivered refresh on a new classified quiet frame;
             // the result can arrive after the model-wake replay was queued.
             r.emit(.01f)
-            assertTrue(withTimeout(1000) { r.capture.awaitTurnCompletion() })
+            val completed = try {
+                withTimeout(1000) { r.capture.awaitTurnCompletion() }
+            } catch (failure: Throwable) {
+                System.err.println("deadlineEchoWithoutCaptionIsRejectedAndCaptureRemainsOpen timeout: " +
+                    "logs=${r.logs}; observerConfig=${r.telemetry.config}; " +
+                    "observerMetrics=${r.telemetry.metrics}; backendCalls=${r.backend.calls.get()}; " +
+                    "backendCancellations=${r.backend.cancellations.get()}; backendClosed=${r.backend.closed.get()}; " +
+                    "workerBusy=${r.worker.isBusy()}; samples=${r.samples}; wallMs=${r.wall.get()}; " +
+                    "endpointDecisionAtNs=${r.capture.endpointDecisionAtNs}")
+                throw failure
+            }
+            assertTrue(completed)
             assertTrue(r.capture.stop().size > 44)
         } finally { r.close() }
     }
