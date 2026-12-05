@@ -68,10 +68,9 @@ Adds 33 false-accept windows mined by the attempt-6 model from eval-disjoint
 held-out speech under `mined-negatives/`; they are trained as a sampling-weight-10
 negative set in the main mix.
 
-## Round 2 attempt 10
+## Round 2 attempt 11
 
-Piper training positives now include natural fast renditions (length-scales
-0.7/0.8 for single-speaker voices and 0.75 for multi-speaker voices), because
-the fast eval voice's natural pace was missing from training and resample-based
-speed copies do not substitute for it. The pipeline is otherwise identical to
-attempt 7.
+After ten attempts of data-side tuning plateaued, this attempt widens the
+MixedNet (pointwise filters 64→96, first convolution 32→48). It is dispatched
+at 40,000 steps to fit the workflow time cap; otherwise it uses the attempt-7
+configuration.

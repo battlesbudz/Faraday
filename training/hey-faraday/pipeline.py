@@ -320,14 +320,14 @@ def _generate_piper_training_positives():
                 render_jobs = (
                     (speaker_id, scale, i)
                     for speaker_id in range(16)
-                    for scale in ("0.75", "0.95", "1.05")
+                    for scale in ("0.95", "1.05")
                     for i in range(4)
                 )
             else:
                 render_jobs = (
                     (None, scale, i)
-                    for scale in ("0.7", "0.8", "0.9", "1.0", "1.1")
-                    for i in range(10)
+                    for scale in ("0.9", "1.0", "1.1")
+                    for i in range(16)
                 )
 
             for speaker_id, scale, i in render_jobs:
@@ -794,11 +794,11 @@ def stage_train(args):
             "--test_tflite_streaming_quantized", "1",
             "--use_weights", "best_weights",
             "mixednet",
-            "--pointwise_filters", "64,64,64,64",
+            "--pointwise_filters", "96,96,96,96",
             "--repeat_in_block", "1, 1, 1, 1",
             "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]",
             "--residual_connection", "0,0,0,0",
-            "--first_conv_filters", "32",
+            "--first_conv_filters", "48",
             "--first_conv_kernel_size", "5",
             "--stride", "3",
         ],
@@ -850,11 +850,11 @@ def stage_train(args):
                         "--test_tflite_streaming_quantized", "1",
                         "--use_weights", "best_weights",
                         "mixednet",
-                        "--pointwise_filters", "64,64,64,64",
+                        "--pointwise_filters", "96,96,96,96",
                         "--repeat_in_block", "1, 1, 1, 1",
                         "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]",
                         "--residual_connection", "0,0,0,0",
-                        "--first_conv_filters", "32",
+                        "--first_conv_filters", "48",
                         "--first_conv_kernel_size", "5",
                         "--stride", "3",
                     ],
