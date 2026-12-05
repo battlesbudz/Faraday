@@ -245,7 +245,7 @@ class CaptureFinalVerdictTest {
                 }
             }, true)
         }
-        val observer = shadow.beginCapture("call", "next", 0, true, java.io.File("fake"),
+        val observer = shadow.beginCapture("call", "next", 0, java.io.File("fake"),
             object : com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnTelemetry {
                 override fun metric(name: String, value: Number?) {}
                 override fun configuration(name: String, value: String) { config[name] = value }

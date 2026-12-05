@@ -21,7 +21,7 @@ data class AsrCaptureMetrics(
     val maxRecognitionWorkMs: Long? = null,
     val finalDecodeMs: Long? = null,
     val recognitionWork: AsrRecognitionWorkMetrics? = null,
-    /** Which authority produced the accepted endpoint: "smart_turn", "guard" or "fallback". */
+    /** Which authority produced the accepted endpoint: Smart Turn, fused ceiling, guard or fallback. */
     val endpointAuthority: String? = null,
     /** Silence evidence the accepted endpoint actually consumed, in ms of classified quiet. */
     val silenceWaitedMs: Long? = null,
@@ -34,5 +34,8 @@ data class AsrCaptureMetrics(
     val smartTurnProbability: Float? = null,
     /** Every time this turn's endpoint was proposed and then deferred or invalidated,
      * by reason, in order. Presentation only; never read by endpoint arbitration. */
-    val endpointDeferrals: List<String> = emptyList()
+    val endpointDeferrals: List<String> = emptyList(),
+    val transcriptCompleteness: String? = null,
+    val fusedDecidingFactor: String? = null,
+    val fusedBoundApplied: String? = null
 )

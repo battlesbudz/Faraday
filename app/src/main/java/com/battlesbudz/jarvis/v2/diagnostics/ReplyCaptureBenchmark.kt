@@ -74,7 +74,6 @@ internal class ReplyCaptureBenchmark(
         val exactCaptureJob = coroutineContext[kotlinx.coroutines.Job]
         val shadowObserver = try { shadowOwner.beginCapture(
             expectedCallId, plan.turnId, captureGeneration = 0,
-            enabled = plan.directAudioTurn && com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(applicationContext),
             endpointEnabled = plan.directAudioTurn,
             endpointPauseAdmissionMs = 0L,
             model = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(applicationContext).availableFile(),
@@ -214,15 +213,13 @@ internal class ReplyCaptureBenchmark(
         // same lifecycle captureFirstFollowup uses: the call owner closes any
         // previous capture's observer (that capture has already sealed), the
         // observer is closed again when this listen returns, and a failed or
-        // unavailable setup degrades to the analyzer-free deadline stop, never
+        // unavailable setup degrades to fused transcript/timing decisions, never
         // to a failed listen.
         val shadowCallId = expectedCallId ?: callId
         val endpointObserver = if (shadowOwner != null && shadowTelemetry != null && shadowCallId != null) {
             val exactListenJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             try { shadowOwner.beginCapture(
                 shadowCallId, id, captureGeneration = 0,
-                enabled = smartTurnEndpointEnabled &&
-                    com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(applicationContext),
                 endpointEnabled = smartTurnEndpointEnabled,
                 endpointPauseAdmissionMs = 0L,
                 model = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(applicationContext).availableFile(),

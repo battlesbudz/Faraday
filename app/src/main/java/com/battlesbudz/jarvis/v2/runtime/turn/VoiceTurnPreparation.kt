@@ -405,16 +405,13 @@ internal class VoiceTurnPreparation(
         observation.benchmark.configuration("smart_turn_capture_route", if (directAudioTurn) "gemma_direct_audio" else "whisper_text")
         val shadowObserver = try { resources.smartTurn.beginCapture(
             expectedCallId, request.asrTurnId, nativePauseGeneration,
-            enabled = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(context),
             model = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(context).availableFile(),
             telemetry = shadowTelemetry,
             ownerIsCurrent = { exactShadowTurnJob?.isActive == true && call.state.armed &&
                 call.controller.currentCallId() == expectedCallId },
             observeCapture = correction == null,
             endpointEnabled = true,
-            // Deadline-first captures: Smart Turn judging starts at the first
-            // quiet frame of the pause, alongside the 300ms decision deadline,
-            // so a veto-grade verdict can be in hand before the deadline.
+            // Fused endpoint captures begin Smart Turn at the first quiet frame.
             endpointPauseAdmissionMs = 0L,
             admissionBlocker = {
                 when {

@@ -818,172 +818,148 @@ class SmartTurnAudioEndpointTest {
         }
     }
 
-    // DEADLINE turn-stop (deadline-first, Battles's design approved
-    // 2026-11-05; replaces the REFERENCE arbitration): the turn submits
-    // 300ms after the last speech by default. Smart Turn judges alongside
-    // that clock (these rigs admit judging at the first quiet frame, as
-    // production conversation captures do); only a high-confidence
-    // unfinished verdict in hand by the deadline holds the turn, for
-    // exactly one extra 300ms window. With no analyzer the deadline
-    // itself decides.
+    // Fused DEADLINE arbitration: transcript and sane probability can decide at
+    // the 300 ms floor; otherwise the signals are refreshed through the 600 ms ceiling.
 
-    @Test fun deadlineNoVerdictSubmitsAt300msOnTheAsrRoute() = runBlocking<Unit> {
-        val r = Rig(this, captions = true, native = false, deadline = true)
+    @Test fun deadlineNoVerdictWaitsForCeilingThenUsesAvailableSignals() = runBlocking<Unit> {
+        val r = Rig(this, captions = true, native = false, available = false, deadline = true)
+        try {
+            r.caption = "weather maybe"
+            r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(5) { r.emit(.01f) }
+            assertNull(r.capture.endpointDecisionAtNs) // No signal submits at 300 ms anymore; fused rule waits to 600 ms.
+            r.emit(.01f)
+            eventually { r.capture.endpointDecisionAtNs != null }
+            assertEquals(900_000_000L, r.capture.endpointDecisionAtNs)
+            val m = r.metrics.single()
+            assertEquals("fused_ceiling", m.endpointCue)
+            assertEquals("ceiling_no_signals", m.fusedDecidingFactor)
+            assertEquals("ceiling", m.fusedBoundApplied)
+            assertEquals("unknown", m.transcriptCompleteness)
+            r.completeWav()
+        } finally { r.close() }
+    }
+
+    @Test fun deadlineNoAnalyzerIncompleteTranscriptContinuesAtCeiling() = runBlocking<Unit> {
+        val r = Rig(this, captions = true, native = false, available = false, deadline = true)
+        try {
+            r.caption = "what is the"
+            r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(8) { r.emit(.01f) }
+            assertNull(r.capture.endpointDecisionAtNs) // Fused rule: unfinished text cannot submit at the 300 ms floor.
+            // The legacy CONTINUE evidence rule requires exact collector/VAD
+            // alignment. At 3,900 ms (chunk 39) the detector is 448 samples
+            // behind; chunk 40 reaches the next aligned boundary at 4,000 ms.
+            while (r.samples / 16 < 4_000) r.emit(.01f)
+            eventually { r.capture.endpointDecisionAtNs != null }
+            assertEquals("smart_turn_continue", r.metrics.single().endpointCue)
+            assertEquals("continue_transcript", r.metrics.single().fusedDecidingFactor)
+            r.completeWav()
+        } finally { r.close() }
+    }
+
+    @Test fun deadlineCompleteTranscriptEndsAtFloorWithoutAnalyzer() = runBlocking<Unit> {
+        val r = Rig(this, captions = true, native = false, available = false, deadline = true)
         try {
             r.caption = "What is the weather today?"
             r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(2) { r.emit(.01f) }
-            // 500ms wall: 200ms of silence, the analyzer's ask still in flight.
             assertNull(r.capture.endpointDecisionAtNs)
             r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=deadline") && it.contains("targetSilenceMs=300") })
             val m = r.metrics.single()
-            assertEquals("deadline", m.endpointCue); assertEquals("deadline", m.endpointAuthority)
-            assertEquals("PENDING", m.smartTurnState); assertNull(m.smartTurnProbability)
-            r.completeWav()
-            // The transcript is still an ingredient of the seal: finalization ran.
-            assertEquals(1, r.finalCalls); assertEquals("What is the weather today?", r.capture.finalTranscript)
+            assertEquals("fused_transcript_complete", m.endpointCue)
+            assertEquals("transcript", m.fusedDecidingFactor)
+            assertEquals("floor", m.fusedBoundApplied)
+            assertEquals("complete", m.transcriptCompleteness)
+            r.completeWav(); assertEquals(1, r.finalCalls)
         } finally { r.close() }
     }
 
-    @Test fun deadlineCompleteVerdictSubmitsAtTheDeadlineNotEarlier() = runBlocking<Unit> {
+    @Test fun fusedContinueCanBeCorrectedByLaterCompleteRefresh() = runBlocking<Unit> {
         val r = Rig(this, deadline = true)
         try {
-            r.startShortPause(); r.result(.9f, 465) // COMPLETE, in hand at 100ms of silence.
-            r.emit(.01f) // 500ms wall: 200ms of silence. Even a COMPLETE waits for the deadline.
+            r.startShortPause(); r.result(.01f, 465)
+            repeat(4) { r.emit(.01f) }
             assertNull(r.capture.endpointDecisionAtNs)
+            r.emit(.01f) // At the ceiling, the strong-negative model signal continues the turn.
+            assertNull(r.capture.endpointDecisionAtNs)
+            assertTrue(r.logs.any { it.contains("fused_continue") })
+            r.caption = "What is the weather today?"
+            r.backend.probability = .9f
+            // The next admitted refresh can correct CONTINUE; the old veto latch no longer locks it.
+            // Admission needs both 8,000 new samples since the first quiet-frame
+            // snapshot and 500 ms since the prior request; both are already met
+            // at the ceiling. The refresh result must then land inside the
+            // shadow's 250 ms request deadline, so release it as soon as the
+            // refresh call is observed: every extra emitted frame first ages
+            // the request 100 ms of fake wall time and the shadow discards an
+            // expired result without a verdict (the round-4 CI dump showed
+            // outcome=deadline for a 300 ms-old request in the sibling rig).
+            var refreshFrames = 0
+            while (r.backend.calls.get() < 2 && refreshFrames < 12) { r.emit(.01f); refreshFrames++ }
+            assertEquals(2, r.backend.calls.get())
+            r.result(.9f, r.wall.get())
             r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=smart_turn_complete") })
-            val m = r.metrics.single()
-            assertEquals("COMPLETE", m.smartTurnState); assertEquals(0.9f, m.smartTurnProbability)
-            assertEquals(300L, m.targetSilenceMs)
-            r.completeWav()
+            assertTrue(r.logs.any { it.contains("endpointCue=smart_turn_complete") ||
+                it.contains("endpointCue=fused_transcript_complete") })
+            assertTrue(withTimeout(1000) { r.capture.awaitTurnCompletion() })
+            val wav = r.capture.stop()
+            // The corrected END is bound to the ceiling, so the retained audio
+            // is trimmed to speech end + 600 ms of silence (14,400 samples =
+            // 28,800 bytes), not the full emitted stream completeWav() expects.
+            assertArrayEquals(r.original.toByteArray().copyOf(28800), wav.copyOfRange(44, wav.size))
         } finally { r.close() }
     }
 
-    @Test fun deadlineContinueLeanSubmitsAt300msWithoutAHold() = runBlocking<Unit> {
-        val r = Rig(this, deadline = true)
+    @Test fun deadlineLateVerdictAfterCeilingEndDoesNotReopenCapture() = runBlocking<Unit> {
+        val r = Rig(this, captions = true, native = false, deadline = true)
         try {
-            r.startShortPause(); r.result(.34f, 465) // CONTINUE, completion probability 0.34.
-            r.emit(.01f); assertNull(r.capture.endpointDecisionAtNs)
-            r.emit(.01f)
+            r.caption = "weather maybe"
+            r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(6) { r.emit(.01f) }
             eventually { r.capture.endpointDecisionAtNs != null }
-            // The build-1697 specimen shape: a 0.34 CONTINUE lean held the turn
-            // for the 5s backstop under REFERENCE. It is nowhere near the 0.02
-            // veto bar, so the turn submits at the 300ms deadline.
-            assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=deadline") })
-            assertFalse(r.logs.any { it.contains("smart_turn_veto_hold probability") })
-            val m = r.metrics.single()
-            assertEquals("CONTINUE", m.smartTurnState); assertEquals(0.34f, m.smartTurnProbability)
-            assertEquals("deadline", m.endpointCue); assertEquals(300L, m.targetSilenceMs)
-            assertEquals(300L, m.silenceWaitedMs)
-            r.completeWav()
-        } finally { r.close() }
-    }
-
-    @Test fun deadlineVetoHoldExtendsExactlyOnceThenSubmits() = runBlocking<Unit> {
-        val r = Rig(this, deadline = true)
-        try {
-            r.startShortPause(); r.result(.01f, 465) // CONTINUE, completion probability 0.01.
-            assertTrue(r.logs.any { it.contains("smart_turn_veto_hold probability=0.01") })
-            repeat(4) { r.emit(.01f) } // 800ms wall: 500ms of silence, past the deadline.
-            assertNull(r.capture.endpointDecisionAtNs)
-            r.emit(.01f) // 900ms wall: the one extension expires.
-            eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(900_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=smart_turn_veto_hold") && it.contains("targetSilenceMs=600") })
-            val m = r.metrics.single()
-            assertEquals("smart_turn_veto_hold", m.endpointCue); assertEquals(600L, m.targetSilenceMs)
-            assertEquals(600L, m.silenceWaitedMs)
-            assertEquals("CONTINUE", m.smartTurnState); assertEquals(0.01f, m.smartTurnProbability)
-            assertEquals(listOf("smart_turn_veto_hold"), m.endpointDeferrals)
-            r.completeWav()
-        } finally { r.close() }
-    }
-
-    @Test fun deadlineVetoHoldSpeechResumptionResetsTheClockAndTheLatch() = runBlocking<Unit> {
-        val r = Rig(this, deadline = true)
-        try {
-            r.startShortPause(); r.result(.01f, 465) // Veto hold latched for the first pause.
-            repeat(2) { r.emit(.99f) } // Speech resumes inside the hold window (600ms wall).
-            repeat(2) { r.emit(.01f) } // 800ms wall: 200ms into the new pause.
-            assertNull(r.capture.endpointDecisionAtNs)
-            r.emit(.01f) // 900ms wall: the new pause reaches its own 300ms deadline.
-            eventually { r.capture.endpointDecisionAtNs != null }
-            // Same turn, fresh deadline: had the hold survived resumption, the
-            // target would still be 600ms and nothing would fire before 1200ms.
-            assertEquals(900_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=deadline") })
-            val m = r.metrics.single()
-            assertEquals("deadline", m.endpointCue)
-            r.completeWav()
-        } finally { r.close() }
-    }
-
-    @Test fun deadlineLateVerdictDoesNotResurrectOrReDecideTheTurn() = runBlocking<Unit> {
-        val r = Rig(this, deadline = true)
-        try {
-            r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(3) { r.emit(.01f) }
-            eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=deadline") })
-            // A veto-grade verdict arriving after the deadline changes nothing:
-            // the turn is already submitted and is never re-decided.
+            assertEquals("fused_ceiling", r.metrics.single().endpointCue)
             r.backend.probability = .01f; r.backend.releases.release()
             eventually { !r.worker.isBusy() }
-            assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
+            assertEquals(900_000_000L, r.capture.endpointDecisionAtNs)
             assertEquals(1, r.metrics.size)
             r.completeWav()
         } finally { r.close() }
     }
 
-    @Test fun deadlineNoAnalyzerSubmitsAt300msInsteadOfAdaptiveTranscriptTargets() = runBlocking<Unit> {
+    @Test fun deadlineSpeechResumptionResetsFusedPauseDeferral() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = false, available = false, deadline = true)
         try {
-            // The partial ("what is the") reads as unfinished, so AdaptiveTurnEnd
-            // would wait 1800ms. With no analyzer attached, DEADLINE still
-            // submits at the 300ms deadline after the stop.
-            r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(2) { r.emit(.01f) }
-            assertNull(r.capture.endpointDecisionAtNs) // 500ms wall: only 200ms of silence.
-            r.emit(.01f)
+            r.caption = "weather maybe"
+            r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(5) { r.emit(.01f) }
+            repeat(2) { r.emit(.99f) } // Resumption starts a fresh pause and clears its one-per-pause deferral.
+            repeat(6) { r.emit(.01f) }
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=deadline") && it.contains("targetSilenceMs=300") })
-            assertNull(r.metrics.single().smartTurnState)
+            assertEquals(1_600_000_000L, r.capture.endpointDecisionAtNs)
+            assertEquals(2, r.metrics.single().endpointDeferrals.count { it == "fused_wait" })
             r.completeWav()
-            assertEquals(1, r.finalCalls); assertEquals("what is the", r.capture.finalTranscript)
         } finally { r.close() }
     }
 
-    @Test fun deadlineRouteGateDoesNotVetoACompleteVerdict() = runBlocking<Unit> {
-        val r = Rig(this, captions = true, native = false, fixed = 1200, deadline = true)
+    @Test fun deadlineRouteGateStillDoesNotVetoSaneSmartTurnCompletion() = runBlocking<Unit> {
+        val r = Rig(this, captions = true, native = false, deadline = true)
         try {
-            r.routeAllowed = false // Onset inside the playback echo window.
+            r.caption = "What is the weather today?"
+            r.routeAllowed = false
             r.startShortPause(); r.result(.9f, 465)
-            // LEGACY kept the ordinary endpoint here (see
-            // playbackRiskKeepsOrdinaryEndpointAndRequiredFinalRecognitionOnBothPaths).
-            // DEADLINE judges every conversation stop: echo stays an
-            // acceptance-side rejection, never a stop-decision veto.
             r.emit(.01f); r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=smart_turn_complete") })
+            assertEquals("smart_turn_complete", r.metrics.single().endpointCue)
             r.completeWav(); assertEquals(1, r.finalCalls)
         } finally { r.close() }
     }
 
-    @Test fun deadlineWeakSpeechCompleteBindsOnTheNativeRouteOnSanityAlone() = runBlocking<Unit> {
+    @Test fun deadlineWeakSpeechCompleteStillUsesSmartTurnSanityOnNativeRoute() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = true, fixed = 1800, deadline = true)
         try {
             r.capture.start(); repeat(5) { r.emit(.25f) }; r.emit(.01f)
-            eventually { r.backend.calls.get() == 1 }; r.result(.9f, 665)
-            // The native conjunction vetoed this verdict in LEGACY
-            // (ASR-corroborated weak speech). Input sanity is the only gate in
-            // DEADLINE: speech existed and the snapshot covers its span.
+            eventually { r.backend.calls.get() == 1 }
+            r.result(.9f, 665)
             r.emit(.01f); r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals(800_000_000L, r.capture.endpointDecisionAtNs)
@@ -993,18 +969,12 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun deadlineEchoWindowCompleteStillFinalizesTheCaptionOnTheNativeRoute() = runBlocking<Unit> {
+    @Test fun deadlineEchoWindowCompletionStillFinalizesNativeRouteCaption() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = true, deadline = true)
         try {
-            r.routeAllowed = false // Onset inside the playback echo window: the
-            // factory closes the Smart Turn route gate exactly when the final
-            // transcript is required for playback-echo rejection.
-            r.startShortPause(); r.result(.9f, 465) // COMPLETE
-            // The verdict still ends the turn at the deadline (under DEADLINE
-            // the gate is not a stop-decision veto); what the closed gate
-            // removes is the caption omission, the one place a binding
-            // COMPLETE used to discard the transcript acceptance-side echo
-            // rejection depends on.
+            r.caption = "What is the weather today?"
+            r.routeAllowed = false
+            r.startShortPause(); r.result(.9f, 465)
             r.emit(.01f); r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
@@ -1012,98 +982,53 @@ class SmartTurnAudioEndpointTest {
             r.completeWav()
             assertEquals(1, r.finalCalls)
             assertEquals("finalized", r.capture.finalAsrStatus)
+            assertEquals("What is the weather today?", r.capture.finalTranscript)
             assertEquals("smart_turn_complete_native_audio_finalized", r.capture.captionFinalizationReason)
-            assertEquals("what is the", r.capture.finalTranscript)
         } finally { r.close() }
     }
 
-    @Test fun deadlineNoCaptionEchoWindowCompleteIsRejectedAtAcceptance() = runBlocking<Unit> {
+    @Test fun deadlineEchoWithoutCaptionIsRejectedAndCaptureRemainsOpen() = runBlocking<Unit> {
         val r = Rig(this, captions = false, native = true, fixed = 650, deadline = true)
         try {
-            // Direct audio with captions off: the capture has no transcriber,
-            // so no final transcript can ever exist for it. This onset is
-            // inside the playback echo window — the route gate is closed and
-            // echo rejection would require exactly that transcript.
             r.routeAllowed = false; r.needsTranscript = true
-            r.startShortPause(); r.result(.9f, 465) // COMPLETE
+            r.startShortPause(); r.result(.9f, 465)
             r.emit(.01f); r.emit(.01f)
-            // The verdict still ends the turn at the deadline (DEADLINE never
-            // vetoes it); the candidate dies at acceptance instead:
-            // unverifiable as non-echo, it is rejected through the
-            // final-candidate path and the retained playback audio is never
-            // submitted as a request.
             eventually { r.logs.any { it.contains("final_candidate_rejected policy=existing_playback_echo") } }
             assertNull(r.capture.endpointDecisionAtNs)
-            assertEquals("", r.capture.finalTranscript)
-            assertEquals("pending", r.capture.finalAsrStatus)
-            // The microphone stays open. Speech after the echo window is a
-            // fresh candidate and is accepted and submitted normally.
             r.routeAllowed = true; r.needsTranscript = false
-            repeat(3) { r.emit(.99f) }; repeat(4) { r.emit(.01f) }
-            eventually { r.backend.calls.get() == 2 }
-            r.result(.9f, r.wall.get() + 65)
+            repeat(3) { r.emit(.99f) }
+            // The second pause's result must land inside the shadow's 250 ms
+            // request deadline: the round-4 CI dump showed this request
+            // (boundary 16000) discarded as outcome=deadline after 300 ms of
+            // fake wall time, leaving no verdict for the fused evaluator.
+            // Release it as soon as the call is observed, then cross the
+            // fused floor on fresh quiet frames so the verdict seals the turn.
+            var offeredFrames = 0
+            while (r.backend.calls.get() < 2 && offeredFrames < 6) { r.emit(.01f); offeredFrames++ }
+            assertEquals(2, r.backend.calls.get())
+            r.result(.9f, r.wall.get())
+            repeat(3) { r.emit(.01f) }
             assertTrue(withTimeout(1000) { r.capture.awaitTurnCompletion() })
             assertTrue(r.capture.stop().size > 44)
         } finally { r.close() }
     }
 
-    @Test fun deadlineDecisionSubmitsEveryNonVetoOutcomeAtTheDeadline() {
+    @Test fun fusedPolicyEndsOnSaneCompleteAndTreatsSanityFailedProbabilityAsAbsent() {
         val sane = NativePauseEndpointPolicy.smartTurnSanity(true, 8000, 7168)
-        assertEquals(AdaptiveTurnEnd.Decision(300, "smart_turn_complete"),
-            SmartTurnEndpointPolicy.deadlineDecision(
-                CaptureEndpointDecision(CaptureEndpointState.COMPLETE, 8000, .9f), sane, 16000, 7168,
-                vetoHoldActive = false))
-        // Uncertain, pending, fallback and verdict-free pauses all submit at
-        // the deadline under the deadline cue.
-        for (decision in listOf(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, 8000, .34f),
-            CaptureEndpointDecision(CaptureEndpointState.PENDING, 8000),
-            CaptureEndpointDecision(CaptureEndpointState.FALLBACK))) {
-            assertEquals(AdaptiveTurnEnd.Decision(300, "deadline"),
-                SmartTurnEndpointPolicy.deadlineDecision(decision, sane, 16000, 7168, vetoHoldActive = false))
-        }
-        // A COMPLETE that fails sanity (no speech; a snapshot ending before
-        // the speech span; a snapshot ahead of everything collected; no
-        // snapshot at all) still submits, under the deadline cue.
         val complete = CaptureEndpointDecision(CaptureEndpointState.COMPLETE, 8000, .9f)
-        assertEquals(AdaptiveTurnEnd.Decision(300, "deadline"), SmartTurnEndpointPolicy.deadlineDecision(complete,
-            NativePauseEndpointPolicy.smartTurnSanity(false, 8000, 7168), 16000, 7168, vetoHoldActive = false))
-        assertEquals(AdaptiveTurnEnd.Decision(300, "deadline"), SmartTurnEndpointPolicy.deadlineDecision(complete,
-            NativePauseEndpointPolicy.smartTurnSanity(true, 8000, 9000), 16000, 9000, vetoHoldActive = false))
-        assertEquals(AdaptiveTurnEnd.Decision(300, "deadline"), SmartTurnEndpointPolicy.deadlineDecision(
-            CaptureEndpointDecision(CaptureEndpointState.COMPLETE, 9000, .9f), sane, 16000, 7168,
-            vetoHoldActive = false))
-        assertEquals(AdaptiveTurnEnd.Decision(300, "deadline"), SmartTurnEndpointPolicy.deadlineDecision(
-            CaptureEndpointDecision(CaptureEndpointState.COMPLETE, null, .9f), sane, 16000, 7168,
-            vetoHoldActive = false))
-        // A latched hold runs to 600ms under the veto cue, whatever the
-        // current verdict says by then.
-        assertEquals(AdaptiveTurnEnd.Decision(600, "smart_turn_veto_hold"),
-            SmartTurnEndpointPolicy.deadlineDecision(complete, sane, 16000, 7168, vetoHoldActive = true))
-    }
-
-    @Test fun vetoQualifiesOnlyForAHighConfidenceUnfinishedVerdictUnderSanity() {
-        val sane = NativePauseEndpointPolicy.smartTurnSanity(true, 8000, 7168)
-        assertTrue(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, 8000, .02f), sane, 16000, 7168))
-        assertTrue(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, 8000, .01f), sane, 16000, 7168))
-        // A lean is not a veto: 0.34 (the build-1697 specimen) and anything
-        // above the 0.02 bar never hold. Neither does a verdict without a
-        // probability, a COMPLETE, or a sanity-failed CONTINUE.
-        assertFalse(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, 8000, .34f), sane, 16000, 7168))
-        assertFalse(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, 8000, .03f), sane, 16000, 7168))
-        assertFalse(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, 8000), sane, 16000, 7168))
-        assertFalse(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.COMPLETE, 8000, .01f), sane, 16000, 7168))
-        assertFalse(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, 8000, .01f),
-            NativePauseEndpointPolicy.smartTurnSanity(false, 8000, 7168), 16000, 7168))
-        assertFalse(SmartTurnEndpointPolicy.vetoQualifies(
-            CaptureEndpointDecision(CaptureEndpointState.CONTINUE, null, .01f), sane, 16000, 7168))
+        // The fixture is sane (snapshot ends exactly at the collected byte
+        // count and covers the speech span), so the strong positive ends the
+        // turn at the floor under the probability-led cue.
+        val result = SmartTurnEndpointPolicy.fusedDecision(complete, sane, 16000, 7168,
+            SmartTurnEndpointPolicy.TranscriptCompleteness.UNKNOWN, 300)
+        assertEquals(AdaptiveTurnEnd.Decision(300, "smart_turn_complete"), result.decision)
+        assertEquals("probability", result.factor)
+        assertEquals("floor", result.bound)
+        val failed = SmartTurnEndpointPolicy.fusedDecision(complete,
+            NativePauseEndpointPolicy.smartTurnSanity(false, 8000, 7168), 16000, 7168,
+            SmartTurnEndpointPolicy.TranscriptCompleteness.UNKNOWN, 600)
+        assertEquals("ceiling_no_signals", failed.factor)
+        assertEquals(AdaptiveTurnEnd.Decision(600, "fused_ceiling"), failed.decision)
     }
 
     // The reply/barge-in capture (ReplyVoiceCapture) constructs AudioTurnCapture
@@ -1120,7 +1045,7 @@ class SmartTurnAudioEndpointTest {
         try {
             r.startShortPause(); r.result(.9f, 465) // COMPLETE
             // LEGACY left this shape on the fixed window plus the native
-            // conjunction. DEADLINE ends it at the deadline on sanity alone.
+            // conjunction. Fused DEADLINE accepts the sane positive at its floor.
             r.emit(.01f); r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
             assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
@@ -1129,18 +1054,20 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun replyShapeContinueSubmitsAtTheDeadlineUnderDeadline() = runBlocking<Unit> {
+    @Test fun replyShapeMidProbabilityWaitsForCeiling() = runBlocking<Unit> {
         val r = Rig(this, captions = false, native = true, fixed = 650, deadline = true,
             guardFollowup = true, rejectAtLimit = true, maxDurationMs = 28_000)
         try {
             r.startShortPause(); r.result(.1f, 465) // CONTINUE, nowhere near the veto bar.
-            // No 650ms fixed ending and no backstop: an uncertain verdict
-            // resolves to submission at the 300ms deadline.
-            r.emit(.01f); assertNull(r.capture.endpointDecisionAtNs)
+            // No fixed-window ending: a mid-range probability is uncommitted,
+            // so fused timing waits through the 600 ms ceiling.
+            repeat(4) { r.emit(.01f) }
+            assertNull(r.capture.endpointDecisionAtNs)
             r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=deadline") })
+            // Speech ends at 300 ms; the fused 600 ms ceiling is therefore 900 ms wall time.
+            assertEquals(900_000_000L, r.capture.endpointDecisionAtNs)
+            assertTrue(r.logs.any { it.contains("endpointCue=fused_ceiling") })
             r.completeWav()
         } finally { r.close() }
     }
@@ -1149,15 +1076,14 @@ class SmartTurnAudioEndpointTest {
         val r = Rig(this, captions = false, native = true, fixed = 650, available = false, deadline = true,
             guardFollowup = true, rejectAtLimit = true, maxDurationMs = 28_000)
         try {
-            // No analyzer attached (setting off / model unavailable / comparison
-            // trial): the deadline itself is the stop, 300ms after the speech
-            // ends. The capture's own 650ms fixed window no longer applies.
+            // With no analyzer and unknown transcript completeness, the fused
+            // ceiling renders the decision at 600 ms; the fixed window is bypassed.
             r.capture.start(); repeat(3) { r.emit(.99f) }; repeat(2) { r.emit(.01f) }
-            assertNull(r.capture.endpointDecisionAtNs) // 500ms wall: 200ms of silence.
-            r.emit(.01f)
+            assertNull(r.capture.endpointDecisionAtNs) // No signal cannot submit at the old 300 ms deadline.
+            repeat(4) { r.emit(.01f) }
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(600_000_000L, r.capture.endpointDecisionAtNs)
-            assertTrue(r.logs.any { it.contains("endpointCue=deadline") && it.contains("targetSilenceMs=300") })
+            assertEquals(900_000_000L, r.capture.endpointDecisionAtNs)
+            assertTrue(r.logs.any { it.contains("endpointCue=fused_ceiling") && it.contains("targetSilenceMs=600") })
             r.completeWav()
         } finally { r.close() }
     }

@@ -319,7 +319,10 @@ class AudioTurnCaptureTest {
         try {
             fixture.emit(0, 1800, speech = true, samples = 1600)
             fixture.bufferedMs = 1800
-            fixture.emit(300, 0, samples = 1600)
+            // The partial is neither complete-looking nor explicitly unfinished,
+            // so fused completeness is UNKNOWN and the DEADLINE path waits to its
+            // 600 ms ceiling before beginning the pending endpoint drain.
+            fixture.emit(600, 0, samples = 1600)
             assertTrue(fixture.events.any { it.startsWith("capture_endpoint_gate_fired") })
             val decodesAtGate = transcriber.accepts
             fixture.emit(900, 0, samples = 1600)

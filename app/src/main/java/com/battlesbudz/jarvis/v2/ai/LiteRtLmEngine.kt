@@ -4,6 +4,7 @@ import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkSubmission
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkWarmState
+import com.battlesbudz.jarvis.v2.diagnostics.EngineBackendLog
 import com.google.ai.edge.litertlm.*
 import com.battlesbudz.jarvis.v2.work.ProcessConversationAdmission
 import kotlinx.coroutines.CancellationException
@@ -21,6 +22,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal enum class NativeConversationMode { FIXED_PREFACE_VOICE, TOOL_VOICE, DIRECT_AUDIO, ORDINARY_TEXT, CODE }
 internal fun nativeModeTransitionRequired(current: NativeConversationMode?, requested: NativeConversationMode): Boolean =
     current != requested
+
+internal enum class RequestedBackend { GPU, CPU, NONE }
+
+internal data class RequestedEngineBackends(
+    val text: RequestedBackend,
+    val vision: RequestedBackend,
+    val audio: RequestedBackend
+)
+
+internal fun requestedEngineBackends(useGpu: Boolean, visionEnabled: Boolean, audioEnabled: Boolean) =
+    RequestedEngineBackends(
+        text = if (useGpu) RequestedBackend.GPU else RequestedBackend.CPU,
+        vision = if (visionEnabled) RequestedBackend.GPU else RequestedBackend.NONE,
+        audio = if (audioEnabled) RequestedBackend.CPU else RequestedBackend.NONE
+    )
 
 /**
  * Real Android adapter for a .litertlm model.
@@ -55,6 +71,7 @@ class LiteRtLmEngine(
         }
     }
     private val modelSpec = ModelCatalog.resolve(modelId)
+    private val requestedBackends = requestedEngineBackends(useGpu, visionEnabled, audioEnabled)
     @OptIn(ExperimentalApi::class)
     private val engine = synchronized(initializationLock) {
         // The SDK reads this global flag while constructing the native engine.
@@ -62,12 +79,16 @@ class LiteRtLmEngine(
         val previousBenchmark = ExperimentalFlags.enableBenchmark
         try {
             ExperimentalFlags.enableBenchmark = true
+            // GPU-or-fail: a GPU request either builds on GPU or fails with the SDK error;
+            // nothing retries on a slower backend. Audio is CPU because the shipped bundle
+            // declares backend_constraint=cpu for tf_lite_audio_encoder_hw. Vision/audio
+            // adapters run on CPU inside the SDK by construction.
             Engine(EngineConfig(
                 modelPath = modelPath,
                 cacheDir = java.io.File(cacheDir, modelId).apply { mkdirs() }.path,
-                backend = if (useGpu) Backend.GPU() else Backend.CPU(),
-                visionBackend = if (visionEnabled) Backend.GPU() else null,
-                audioBackend = if (audioEnabled) Backend.CPU() else null,
+                backend = if (requestedBackends.text == RequestedBackend.GPU) Backend.GPU() else Backend.CPU(),
+                visionBackend = if (requestedBackends.vision == RequestedBackend.GPU) Backend.GPU() else null,
+                audioBackend = if (requestedBackends.audio == RequestedBackend.CPU) Backend.CPU() else null,
                 maxNumImages = if (visionEnabled) 1 else null,
                 maxNumTokens = modelSpec.contextTokens
             ))
@@ -303,19 +324,31 @@ class LiteRtLmEngine(
 
     @OptIn(ExperimentalApi::class)
     override suspend fun initialize() {
-        currentCoroutineContext().ensureActive()
         val initializationBeganAt = System.nanoTime()
-        lifecycle.initialize {
-            // initialize(), rather than Engine's constructor, reads this process-global flag.
-            synchronized(initializationLock) {
-                val previous = ExperimentalFlags.enableSpeculativeDecoding
-                try {
-                    ExperimentalFlags.enableSpeculativeDecoding = speculativeDecoding
-                    engine.initialize()
-                } finally { ExperimentalFlags.enableSpeculativeDecoding = previous }
+        try {
+            currentCoroutineContext().ensureActive()
+            lifecycle.initialize {
+                // initialize(), rather than Engine's constructor, reads this process-global flag.
+                synchronized(initializationLock) {
+                    val previous = ExperimentalFlags.enableSpeculativeDecoding
+                    try {
+                        ExperimentalFlags.enableSpeculativeDecoding = speculativeDecoding
+                        engine.initialize()
+                    } finally { ExperimentalFlags.enableSpeculativeDecoding = previous }
+                }
             }
+        } catch (error: Throwable) {
+            runCatching {
+                EngineBackendLog.record(modelId, requestedBackends.text.name, requestedBackends.vision.name,
+                    requestedBackends.audio.name, EngineBackendLog.Outcome.FAILED, error)
+            }
+            throw error
         }
         benchmarkInitializationMs = (System.nanoTime() - initializationBeganAt) / 1_000_000
+        runCatching {
+            EngineBackendLog.record(modelId, requestedBackends.text.name, requestedBackends.vision.name,
+                requestedBackends.audio.name, EngineBackendLog.Outcome.INITIALIZED)
+        }
     }
 
     /** The next prompt must be rebuilt from confirmed history and actual tool receipts. */
@@ -649,59 +682,25 @@ class LiteRtLmEngine(
     fun retryQuarantinedClose() = lifecycle.retryQuarantinedClose()
 }
 
-/**
- * The backend fallback ladder for native engine creation (reliability epic
- * M5, item 1). Engine creation used to be a single attempt on the catalog's
- * recommended backend: on a device where GPU creation fails, every creation
- * site failed every turn the same way, forever. The ladder tries the
- * requested backend once, retries once on CPU, and surfaces the FIRST
- * failure when both attempts fail — the requested backend's error is the
- * actionable one, so the fallback's error is kept as suppressed evidence.
- * Vision is never moved to CPU by the ladder: an engine created with vision
- * keeps its GPU vision backend on both rungs (the engine's own
- * configuration does that), so a fallback costs text speed, never vision
- * capability.
- *
- * A GPU failure is latched per model for the process: later creations of
- * the same model start on CPU instead of repaying the failed GPU attempt
- * on every rebuild (model switch, capability escalation). Cancellation is
- * never latched and never retried — it is the caller's decision, not a
- * backend verdict.
- */
-internal class EngineBackendLadder {
-    private val gpuFailedModelIds = mutableSetOf<String>()
-
-    suspend fun <T> run(
-        modelId: String,
-        gpuRequested: Boolean,
-        attempt: suspend (useGpu: Boolean) -> T
-    ): T {
-        if (!gpuRequested) return attempt(false)
-        if (synchronized(gpuFailedModelIds) { modelId in gpuFailedModelIds }) return attempt(false)
-        val firstFailure = try {
-            return attempt(true)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Throwable) {
-            error
-        }
-        synchronized(gpuFailedModelIds) { gpuFailedModelIds += modelId }
-        try {
-            return attempt(false)
-        } catch (cancelled: CancellationException) {
-            if (cancelled !== firstFailure) cancelled.addSuppressed(firstFailure)
-            throw cancelled
-        } catch (second: Throwable) {
-            if (second !== firstFailure) firstFailure.addSuppressed(second)
-            throw firstFailure
-        }
+/** One construction and initialization attempt; failed initialized engines are always closed. */
+internal suspend fun <T> runSingleBackendAttempt(
+    gpuRequested: Boolean,
+    construct: suspend (useGpu: Boolean) -> T,
+    initialize: suspend (T) -> Unit,
+    close: (T) -> Unit
+): T {
+    val value = construct(gpuRequested)
+    try {
+        initialize(value)
+    } catch (error: Throwable) {
+        runCatching { close(value) }
+        throw error
     }
+    return value
 }
 
-/** Creates [LiteRtLmEngine] instances through the [EngineBackendLadder]. */
+/** Creates [LiteRtLmEngine] instances on the caller's requested backend. */
 internal object LiteRtLmEngineFactory {
-    private val ladder = EngineBackendLadder()
-
     /** Construct only; the caller initializes (and owns closing) the engine. */
     suspend fun create(
         modelId: String,
@@ -712,14 +711,11 @@ internal object LiteRtLmEngineFactory {
         visionEnabled: Boolean = false,
         audioEnabled: Boolean = false,
         speculativeDecoding: Boolean? = null
-    ): LiteRtLmEngine = ladder.run(modelId, useGpu) { gpu ->
-        LiteRtLmEngine(modelId, modelPath, cacheDir, gpu, tools, visionEnabled, audioEnabled, speculativeDecoding)
-    }
+    ): LiteRtLmEngine = LiteRtLmEngine(modelId, modelPath, cacheDir, useGpu, tools, visionEnabled, audioEnabled, speculativeDecoding)
 
     /**
-     * Construct and initialize as one attempt: an attempt that fails either
-     * step is closed before the ladder retries or rethrows, so a failed
-     * initialize never leaks a native engine.
+     * Construct and initialize once; initialization failure closes the engine
+     * and propagates the same error without changing the requested backend.
      */
     suspend fun createInitialized(
         modelId: String,
@@ -730,14 +726,10 @@ internal object LiteRtLmEngineFactory {
         visionEnabled: Boolean = false,
         audioEnabled: Boolean = false,
         speculativeDecoding: Boolean? = null
-    ): LiteRtLmEngine = ladder.run(modelId, useGpu) { gpu ->
-        val engine = LiteRtLmEngine(modelId, modelPath, cacheDir, gpu, tools, visionEnabled, audioEnabled, speculativeDecoding)
-        try {
-            engine.initialize()
-        } catch (error: Throwable) {
-            runCatching { engine.close() }
-            throw error
-        }
-        engine
-    }
+    ): LiteRtLmEngine = runSingleBackendAttempt(
+        gpuRequested = useGpu,
+        construct = { gpu -> LiteRtLmEngine(modelId, modelPath, cacheDir, gpu, tools, visionEnabled, audioEnabled, speculativeDecoding) },
+        initialize = { it.initialize() },
+        close = { it.close() }
+    )
 }
