@@ -397,6 +397,23 @@ class LiteRtLmEngine(
             userPrompt.length, "audio_text:${mode.name.lowercase()}", audioBytes = audioBytes.size)
     }
 
+    /** Mode is certified by the session owner before this combined submission is assembled. */
+    internal suspend fun generateAudioWithImage(
+        prompt: String,
+        audioBytes: ByteArray,
+        imageBytes: ByteArray,
+        mode: NativeConversationMode,
+        onToken: (String) -> Unit
+    ): GenerationResult {
+        require(audioEnabled && modelSpec.supportsAudio) { "$modelId requires Whisper for speech recognition." }
+        require(visionEnabled && modelSpec.supportsVision) { "$modelId does not support image input. Select a vision model." }
+        val userPrompt = audioPrompt(prompt, mode)
+        onPromptSubmitted(userPrompt, audioBytes.size)
+        return generateWithContents(audioImageMessageContents(userPrompt, audioBytes, imageBytes), onToken,
+            userPrompt.length, "audio_image_text:${mode.name.lowercase()}",
+            audioBytes = audioBytes.size, imageBytes = imageBytes.size)
+    }
+
     /** Sealed audio follows the same explicit mode certificate as byte audio. */
     internal suspend fun generateSealedAudio(
         prompt: String,
@@ -412,6 +429,25 @@ class LiteRtLmEngine(
         return generateWithContents(Contents.of(Content.Text(userPrompt), artifact), onToken,
             userPrompt.length, "sealed_audio_text:${mode.name.lowercase()}", audioBytes = pcmBytes,
             maxPendingCallbacks = maxPendingCallbacks)
+    }
+
+    /** Sealed audio and its frame share one mode-certified native user message. */
+    internal suspend fun generateSealedAudioWithImage(
+        prompt: String,
+        artifact: Content.SealedAudioEmbeddings,
+        imageBytes: ByteArray,
+        onToken: (String) -> Unit,
+        mode: NativeConversationMode,
+        maxPendingCallbacks: Int = Channel.UNLIMITED
+    ): GenerationResult {
+        require(audioEnabled && modelSpec.supportsAudio) { "$modelId does not support native audio input." }
+        require(visionEnabled && modelSpec.supportsVision) { "$modelId does not support image input. Select a vision model." }
+        val pcmBytes = artifact.pcmSampleCount * 2
+        val userPrompt = audioPrompt(prompt, mode)
+        onPromptSubmitted(userPrompt, pcmBytes)
+        return generateWithContents(sealedAudioImageMessageContents(userPrompt, artifact, imageBytes), onToken,
+            userPrompt.length, "sealed_audio_image_text:${mode.name.lowercase()}",
+            audioBytes = pcmBytes, imageBytes = imageBytes.size, maxPendingCallbacks = maxPendingCallbacks)
     }
 
     private suspend fun generateWithContents(
