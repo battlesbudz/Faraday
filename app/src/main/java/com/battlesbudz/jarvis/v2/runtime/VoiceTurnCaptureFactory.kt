@@ -11,7 +11,6 @@ import com.battlesbudz.jarvis.v2.voice.QuietSpeechAudioInput
 import com.battlesbudz.jarvis.v2.voice.SileroSpeechDetector
 import com.battlesbudz.jarvis.v2.voice.TurnStopPolicy
 import com.battlesbudz.jarvis.v2.voice.VoiceModelSession
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 
@@ -30,7 +29,7 @@ internal class VoiceTurnCaptureFactory(
     private val diagnosticRecorder: DiagnosticRecorder
 ) {
     fun create(scope: CoroutineScope, input: AudioInput, models: VoiceModelSession,
-               plan: VoiceCapturePlan, comparison: LiveComparison.Trial?, reportStatus: (String) -> Unit,
+               plan: VoiceCapturePlan, reportStatus: (String) -> Unit,
                onMetrics: (AsrCaptureMetrics, String) -> Unit,
                onPartialTranscript: (String) -> Unit,
                retainedPcmObserver: com.battlesbudz.jarvis.v2.voice.RetainedPcmObserver? = null,
@@ -58,7 +57,6 @@ internal class VoiceTurnCaptureFactory(
             trailingSilenceMs = if (plan.directAudioTurn && !plan.captionAsrEnabled) 650L else null,
             createDetector = { SileroSpeechDetector.create(context.assets) },
             log = {
-                comparison?.log("capture $it")
                 if (it.startsWith("followup_speech_evidence") || it.startsWith("followup_candidate_rejected")) {
                     diagnosticRecorder.recordTurnEvidence(plan.turnId, "followup_speech", it)
                 }
@@ -85,7 +83,7 @@ internal class VoiceTurnCaptureFactory(
             nativePauseTurnId = nativePauseTurnId,
             nativePauseGeneration = nativePauseGeneration,
             canUseSmartTurn = { onset ->
-                comparison == null && !needsFollowupTranscript(onset)
+                !needsFollowupTranscript(onset)
             },
             // The same eligibility that closes the route gate: with captions
             // off this capture can never produce the transcript that onset's
@@ -93,7 +91,7 @@ internal class VoiceTurnCaptureFactory(
             // at finalization instead of submitting it unverified.
             needsFinalTranscript = needsFollowupTranscript,
             canUseNativePause = { onset ->
-                plan.directAudioTurn && comparison == null && retainedPcmObserver != null && !needsFollowupTranscript(onset)
+                plan.directAudioTurn && retainedPcmObserver != null && !needsFollowupTranscript(onset)
             },
         )
     }

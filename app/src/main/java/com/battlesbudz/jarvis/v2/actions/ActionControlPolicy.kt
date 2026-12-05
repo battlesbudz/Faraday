@@ -32,8 +32,7 @@ object ActionControlPolicy {
             return Disposition.HAND_BACK
         // The only dispatch route for code retrieval is the exact-approval claim.
         if (name in codeRetrievalActions) return Disposition.NEEDS_EXACT_APPROVAL
-        if (name in exactApprovalTools || name in BROWSE_APPROVAL_TOOLS || name in SCREEN_MUTATION_TOOLS ||
-            name in SANDBOX_APPROVAL_TOOLS) return Disposition.NEEDS_EXACT_APPROVAL
+        if (name in exactApprovalTools) return Disposition.NEEDS_EXACT_APPROVAL
         return Disposition.AGENT_ACTION
     }
 

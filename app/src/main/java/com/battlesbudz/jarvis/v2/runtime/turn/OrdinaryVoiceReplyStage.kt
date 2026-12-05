@@ -58,7 +58,7 @@ internal class OrdinaryVoiceReplyStage(
                 acceptedNextSpeech.onAwait { }
             } } finally { typed.cancelAndJoin() }
         }
-        val captureFirst = prepared.directAudioTurn && request.comparison == null && finalized.recognitionIssue == null
+        val captureFirst = prepared.directAudioTurn && finalized.recognitionIssue == null
         val rawInput = if (captureFirst) com.battlesbudz.jarvis.v2.voice.CaptureFirstAudioInput(
             resources.resources.borrowMicrophone("command", communication = true), lifetime.scope,
             observe = { observation.benchmark.configuration("capture_first_raw_transfer", it) },
@@ -134,11 +134,9 @@ internal class OrdinaryVoiceReplyStage(
                             voiceAudio = finalized.audioBytes,
                             voiceAudioIsComplete = finalized.audioIsComplete,
                             directVoiceAudio = prepared.directAudioTurn,
-                            comparison = request.comparison,
                             benchmarkCapture = observation.benchmark,
                             sealedVoiceAudio = finalized.sealedVoiceAudio,
                             nativeSpeculation = finalized.nativeSpeculation,
-                            primedVoiceAudio = finalized.primedAudio,
                             asrTranscript = finalized.asrTranscript
                         ), ConversationCallbacks(
                             onLiveInference = { submittedAt, firstTokenAt, tokensPerSecond, durable ->
@@ -208,7 +206,7 @@ internal class OrdinaryVoiceReplyStage(
                                 // where the real transcript exists. Recognition-issue and
                                 // interruption-test turns never start a conversation, so they never
                                 // reach this callback.
-                                if (request.comparison == null && !prepared.directAudioTurn && finalized.transcript.isNotBlank()) {
+                                if (!prepared.directAudioTurn && finalized.transcript.isNotBlank()) {
                                     memory.autoCaptureTurn(
                                         prepared.correction?.utteranceId ?: request.asrTurnId,
                                         if (prepared.correction?.origin == com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED)
@@ -244,7 +242,7 @@ internal class OrdinaryVoiceReplyStage(
                             finished = true, latency = observation.replyLatency.get())
                     }
                     val captionEngineClosed = prepared.engine.isNativeClosed
-                    if (prepared.directAudioTurn && request.comparison == null && finalized.recognitionIssue == null && captionEngineClosed) {
+                    if (prepared.directAudioTurn && finalized.recognitionIssue == null && captionEngineClosed) {
                         // The answer generation already failed and the
                         // conversation owner closed the native engine (its
                         // failure path always does). The caption is optional:
@@ -259,7 +257,7 @@ internal class OrdinaryVoiceReplyStage(
                         observation.benchmark.configuration("gemma_final_caption_result", "skipped_engine_closed")
                         diagnosticRecorder.recordImportant("Gemma final caption skipped; answer engine already closed")
                     }
-                    if (prepared.directAudioTurn && request.comparison == null && finalized.recognitionIssue == null && !captionEngineClosed &&
+                    if (prepared.directAudioTurn && finalized.recognitionIssue == null && !captionEngineClosed &&
                         com.battlesbudz.jarvis.v2.voice.FinalCaptionSessionPolicy.shouldRun(finalized.asrTranscript)) {
                         observation.benchmark.mark("answer_generation_finished")
                         lifetime.speechChunks.close() // Caption inference must not hold answer EOF/audio drain.
@@ -387,7 +385,7 @@ internal class OrdinaryVoiceReplyStage(
                             }.onFailure { diagnosticRecorder.recordImportant("Gemma caption status could not be saved reason=${it.javaClass.simpleName}") }
                         }
                     }
-                    if (prepared.directAudioTurn && request.comparison == null && finalized.recognitionIssue == null &&
+                    if (prepared.directAudioTurn && finalized.recognitionIssue == null &&
                         com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(finalized.asrTranscript)) {
                         // ASR already owns this turn's transcript. Publish that exact
                         // committed text through the same pending-input fence without
@@ -460,7 +458,7 @@ internal class OrdinaryVoiceReplyStage(
                     expectedCallId = prepared.expectedCallId,
                     shadowOwnerIsCurrent = { exactTurnJob?.isActive == true && call.state.turnJob === exactTurnJob &&
                         call.state.armed && call.controller.currentCallId() == prepared.expectedCallId },
-                    smartTurnEndpointEnabled = request.comparison == null,
+                    smartTurnEndpointEnabled = true,
                     smartTurnAdmissionBlocker = {
                         when {
                             lifetime.nativeSpeculation?.consumedEncoder == true -> "gemma_speculation"
@@ -481,7 +479,6 @@ internal class OrdinaryVoiceReplyStage(
                             if (call.state.output === prepared.output && call.state.armed) call.events.transcript("You", text, false)
                         }
                     }, log = {
-                    request.comparison?.log("barge $it")
                     diagnosticRecorder.recordImportant("Voice interruption: $it")
                     if (it.startsWith("barge_keyword_summary")) observation.telemetry.recordBargeSource("keyword")
                     else if (it.startsWith("barge_natural_summary")) observation.telemetry.recordBargeSource("natural")
@@ -574,7 +571,6 @@ internal class OrdinaryVoiceReplyStage(
         if (outcome is com.battlesbudz.jarvis.v2.voice.ReplyOutcome.Interrupted) {
             observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.CANCELLED
             observation.failure = "barge_in"
-            request.comparison?.put("interrupted", true)
             conversation.job?.join()
             if (outcome.endsCallSegment) {
                 call.controller.appendTranscript("You", outcome.correction.transcript)
