@@ -71,12 +71,18 @@ internal class ConversationInput(
      * must be true only when this turn will NOT run a tools-enabled
      * authoritative pass afterwards. A direct-audio action turn must never
      * promote: promotion would publish prose and skip the one pass that can
-     * emit the tool calls the action needs. When false, promote drains the
-     * speculative owner and returns null so the caller runs that pass.
+     * emit the tool calls the action needs. Image turns are also ineligible
+     * because the authoritative pass is the only one carrying everything
+     * the turn needs. When false, promote drains the speculative owner and
+     * returns null so the caller runs that pass.
      */
     suspend fun tryPromote(prompt: String, onToken: (String) -> Unit,
                            ordinaryReplyAccepted: Boolean = true): GenerationResult? {
         if (!directAudio) return null
+        if (imageBytes != null) {
+            nativeSpeculation?.promote(prompt, ordinaryReplyAccepted = false, onToken = onToken)
+            return null
+        }
         val prepared = nativeSpeculation?.promote(prompt, ordinaryReplyAccepted = ordinaryReplyAccepted, onToken = onToken)
         if (prepared != null) speculativeResultUsed = true
         return prepared
@@ -96,7 +102,8 @@ internal class ConversationInput(
     suspend fun generateFallback(engine: ConversationBackend, prompt: String, onToken: (String) -> Unit,
                          onIncrementalFallback: (Throwable) -> Unit): GenerationResult = when {
         directAudio -> {
-            if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
+            if (imageBytes != null) generateDirectAudioWithImage(engine, prompt, imageBytes, onToken)
+            else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
             else engine.generateAudio(certifiedMode, prompt, requireNotNull(voiceAudio), onToken)
         }
         textInput != null -> {
@@ -153,6 +160,36 @@ internal class ConversationInput(
         }
     }
 
+    /**
+     * Submits the direct-audio payload and frame together, preserving raw or sealed audio ownership.
+     * A nonblank token proves output began: failures before it mean the image was not delivered and
+     * become the disclosure-triggering delivery error; failures after it remain inference failures.
+     */
+    private suspend fun generateDirectAudioWithImage(engine: ConversationBackend, prompt: String,
+                                                      image: ByteArray, onToken: (String) -> Unit): GenerationResult {
+        var outputStarted = false
+        try {
+            val result = if (sealedVoiceAudio != null) {
+                engine.generateSealedAudioWithImage(certifiedMode, prompt, sealedVoiceAudio, image) { token ->
+                    if (token.isNotBlank()) outputStarted = true
+                    onToken(token)
+                }
+            } else {
+                engine.generateAudioWithImage(certifiedMode, prompt, requireNotNull(voiceAudio), image) { token ->
+                    if (token.isNotBlank()) outputStarted = true
+                    onToken(token)
+                }
+            }
+            snapshotImageSubmitted = true
+            return result
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Throwable) {
+            if (outputStarted) throw error
+            snapshotImageSubmitError = shortSubmitError(error)
+            throw SnapshotImageUndeliverableException(error)
+        }
+    }
+
     private fun shortSubmitError(error: Throwable): String =
         "${error.javaClass.simpleName}: ${error.message?.replace('\n', ' ')?.take(80) ?: "no message"}"
 
@@ -160,7 +197,10 @@ internal class ConversationInput(
     suspend fun retry(engine: ConversationBackend, prompt: String, onToken: (String) -> Unit): GenerationResult {
         speculativeResultUsed = false
         return when {
-        directAudio -> if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
+        directAudio -> if (imageBytes != null) {
+            if (sealedVoiceAudio != null) engine.generateSealedAudioWithImage(certifiedMode, prompt, sealedVoiceAudio, imageBytes, onToken)
+            else engine.generateAudioWithImage(certifiedMode, prompt, requireNotNull(voiceAudio), imageBytes, onToken)
+        } else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, prompt, sealedVoiceAudio, onToken)
             else engine.generateAudio(certifiedMode, prompt, requireNotNull(voiceAudio), onToken)
         attachedAudio != null -> engine.generateAudio(certifiedMode, prompt, attachedAudio, onToken)
         imageBytes != null -> engine.generate(certifiedMode, prompt, imageBytes, onToken)
