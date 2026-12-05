@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import com.battlesbudz.jarvis.v2.voice.RecognitionModelStore
+import com.battlesbudz.jarvis.v2.voice.SileroSpeechDetector
 import com.battlesbudz.jarvis.v2.voice.WavEncoder
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -33,11 +34,20 @@ internal class AndroidEnrollmentRecorder : EnrollmentRecorder {
         val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16_000,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, 16_000))
         try {
-            val bytes = ByteArrayOutputStream(); val buffer = ByteArray(4096)
-            recorder.startRecording(); val until = System.nanoTime() + 3_000_000_000L
-            while (System.nanoTime() < until) {
-                val n = recorder.read(buffer, 0, buffer.size)
-                if (n > 0) bytes.write(buffer, 0, n)
+            val bytes = ByteArrayOutputStream(); val buffer = ByteArray(3_200)
+            SileroSpeechDetector.create(context.assets).use { detector ->
+                val endpointPolicy = EnrollmentEndpointPolicy()
+                recorder.startRecording()
+                val startedAt = System.nanoTime()
+                while (System.nanoTime() - startedAt < 20_000_000_000L) {
+                    val n = recorder.read(buffer, 0, buffer.size)
+                    if (n > 0) {
+                        val chunkBytes = buffer.copyOf(n)
+                        bytes.write(chunkBytes)
+                        val decision = detector.accept(chunkBytes)
+                        if (endpointPolicy.accept(decision, n / 2)) break
+                    }
+                }
             }
             val pcm = bytes.toByteArray()
             return FloatArray(pcm.size / 2) { i -> (((pcm[2*i].toInt() and 255) or (pcm[2*i+1].toInt() shl 8)).toShort()).toFloat() / 32768f }

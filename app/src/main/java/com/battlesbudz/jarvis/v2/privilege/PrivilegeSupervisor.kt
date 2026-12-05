@@ -24,6 +24,7 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
     private val watchdog = PrivilegeWatchdogController(
         helperResponsive = { helperBinder()?.pingBinder() == true },
         pairingValid = { identityProblem == null && PairingIdentity.peerInfo() != null && prefs.getBoolean("adb_pairing_complete", false) },
+        pairingRevoked = { prefs.getBoolean("adb_pairing_revoked", false) },
         recoveryConsentGranted = { prefs.getBoolean(CONSENT, false) },
         requestConsentedRecovery = { recover("watchdog") },
     )
@@ -53,7 +54,9 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         // commit(), not apply(): consent is durable security state — the
         // write must be on disk before anything acts on it, matching
         // PairingIdentity.storePeerInfo's commit() in the pairing path.
-        prefs.edit().putBoolean(CONSENT, consented).commit()
+        prefs.edit().putBoolean(CONSENT, consented)
+            .apply { if (consented) putBoolean("adb_pairing_revoked", false) }
+            .commit()
         if (consented) check("pairing consent") else record("pairing consent revoked", false, "wireless-debugging recovery requires user consent")
     }
 
@@ -62,7 +65,8 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         // commit(): a revocation must be durable the moment it returns —
         // an apply() still queued for disk flush could let a stale
         // on-disk consent survive a process death and resurrect pairing.
-        prefs.edit().putBoolean(CONSENT, false).putBoolean("adb_pairing_complete", false).commit()
+        prefs.edit().putBoolean(CONSENT, false).putBoolean("adb_pairing_complete", false)
+            .putBoolean("adb_pairing_revoked", true).commit()
         check("pairing revoked")
     }
 

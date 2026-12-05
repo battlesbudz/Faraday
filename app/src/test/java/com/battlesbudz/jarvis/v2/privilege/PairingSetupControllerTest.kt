@@ -186,7 +186,7 @@ class PairingSetupControllerTest {
         assertFalse(prefs.getBoolean(PrivilegeSupervisor.CONSENT, true))
         assertFalse(prefs.getBoolean("adb_pairing_complete", true))
         assertFalse(supervisor.status().present)
-        assertEquals("wireless-debugging pairing is absent or revoked", supervisor.status().reason)
+        assertEquals("wireless-debugging pairing was revoked", supervisor.status().reason)
     }
 
     private fun controller(

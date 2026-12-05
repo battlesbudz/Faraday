@@ -34,4 +34,34 @@ class PairingScreenTest {
         assertNotNull(PairingScreen.attempt(reading, false, true, emptySet()))
         assertEquals(PairingAttempt("123456", 37123, "192.168.1.5"), PairingScreen.attempt(reading, false, true, emptySet()))
     }
+
+    @Test fun samsungPairingDialogWindowYieldsCodeHostAndPort() {
+        val reading = PairingScreen.read(listOf(
+            "Pair with device",
+            "Wi-Fi pairing code",
+            "454453",
+            "IP address & Port",
+            "192.168.1.90:46303",
+            "Cancel",
+        ))
+        assertEquals(PairingScreenReading("454453", 46303, "192.168.1.90"), reading)
+        assertEquals(
+            PairingAttempt("454453", 46303, "192.168.1.90"),
+            PairingScreen.attempt(reading, pairingPortKnown = false, waitingToPair = true, tried = emptySet()),
+        )
+    }
+
+    @Test fun wirelessDebuggingPageWindowAloneYieldsNoAttempt() {
+        val reading = PairingScreen.read(listOf(
+            "Wireless debugging",
+            "On",
+            "Device name",
+            "Justin's Z Fold6",
+            "IP address & Port",
+            "192.168.1.90:33831",
+            "Pair device with pairing code",
+        ))
+        assertNull(reading.code)
+        assertNull(PairingScreen.attempt(reading, pairingPortKnown = false, waitingToPair = true, tried = emptySet()))
+    }
 }

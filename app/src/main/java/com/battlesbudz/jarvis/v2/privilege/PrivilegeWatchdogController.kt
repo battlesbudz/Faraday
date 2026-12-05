@@ -9,6 +9,7 @@ internal class PrivilegeWatchdogController(
     private val pairingValid: () -> Boolean,
     private val recoveryConsentGranted: () -> Boolean,
     private val requestConsentedRecovery: () -> Boolean,
+    private val pairingRevoked: () -> Boolean = { false },
 ) {
     data class Status(val present: Boolean, val reason: String? = null) {
         fun report(): String = if (present) "present" else "blocked: ${reason ?: "helper unavailable"}"
@@ -33,7 +34,7 @@ internal class PrivilegeWatchdogController(
             }
             RecoveryDecision.BLOCK_PRIVILEGED_OPERATION -> Status(
                 false,
-                if (!paired) "wireless-debugging pairing is absent or revoked"
+                if (!paired) pairingStatusReason()
                 else "helper is unavailable; wireless-debugging recovery requires user consent"
             )
         }.also { current = it }
@@ -43,7 +44,7 @@ internal class PrivilegeWatchdogController(
     @Synchronized
     fun recoverAfterConsent(): Status {
         val paired = runCatching(pairingValid).getOrDefault(false)
-        if (!paired) return Status(false, "wireless-debugging pairing is absent or revoked")
+        if (!paired) return Status(false, pairingStatusReason())
             .also { current = it }
         val recovered = runCatching(requestConsentedRecovery).getOrDefault(false)
         val status = if (recovered && runCatching(helperResponsive).getOrDefault(false)) Status(true)
@@ -51,4 +52,8 @@ internal class PrivilegeWatchdogController(
         current = status
         return status
     }
+
+    private fun pairingStatusReason(): String = if (runCatching(pairingRevoked).getOrDefault(false)) {
+        "wireless-debugging pairing was revoked"
+    } else "wireless-debugging pairing has not been set up on this install"
 }

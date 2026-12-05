@@ -50,7 +50,7 @@ internal object PairingWizardSystemState {
             usbDebugging = global("adb_enabled"),
             wirelessDebugging = global("adb_wifi_enabled"),
             wifiConnected = wifiConnected,
-            accessibilityRunning = ScreenControlService.pairingReaderInstance() != null,
+            accessibilityRunning = ScreenControlService.isEnabled(app) || ScreenControlService.pairingReaderInstance() != null,
             notificationsAllowed = notificationsAllowed,
             pairingChannelBlocked = channelBlocked,
         )

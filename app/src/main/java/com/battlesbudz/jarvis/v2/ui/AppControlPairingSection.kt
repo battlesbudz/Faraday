@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.battlesbudz.jarvis.v2.privilege.PairingNotifier
 import com.battlesbudz.jarvis.v2.privilege.PairingSetupController
+import com.battlesbudz.jarvis.v2.privilege.PairingSetupState
 import com.battlesbudz.jarvis.v2.privilege.PairingWizardFlow
 import com.battlesbudz.jarvis.v2.privilege.PairingWizardSystemState
 import kotlinx.coroutines.delay
@@ -137,8 +138,10 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
         intent: Intent,
         pairBeforeOpen: Boolean = false,
         fallbackText: String = "I've turned it on, next",
+        stepOverride: PairingWizardFlow.Step? = null,
     ) {
-        val step = view.currentStep
+        // Todo rows can open their destination before the wizard marks them current.
+        val step = stepOverride ?: view.currentStep
         if (pairBeforeOpen) pairing.arm()
         val resolvable = runCatching { context.packageManager.resolveActivity(intent, 0) != null }.getOrDefault(false)
         if (!resolvable) {
@@ -154,18 +157,18 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
             }
     }
 
-    fun notificationAction() {
+    fun notificationAction(stepOverride: PairingWizardFlow.Step? = null) {
         when {
             Build.VERSION.SDK_INT >= 33 && !permissionGranted -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             system.pairingChannelBlocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                 openSettings(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
                     putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                     putExtra(Settings.EXTRA_CHANNEL_ID, PairingNotifier.CHANNEL_ID)
-                }, fallbackText = "I've turned on notifications, next")
+                }, fallbackText = "I've turned on notifications, next", stepOverride = stepOverride)
             }
             else -> openSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            }, fallbackText = "I've turned on notifications, next")
+            }, fallbackText = "I've turned on notifications, next", stepOverride = stepOverride)
         }
     }
 
@@ -189,127 +192,54 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
                 PairingWizardFlow.Mark.Failed -> Text("${index + 1}. $title · Needs a check", style = MaterialTheme.typography.bodyMedium)
                 PairingWizardFlow.Mark.Current -> {
                     Text("${index + 1}. $title", style = MaterialTheme.typography.titleSmall)
-                    when (step) {
-                        PairingWizardFlow.Step.Accessibility -> {
-                            Text("Faraday needs its accessibility switch on so it can read the pairing code for you — no typing.", style = MaterialTheme.typography.bodySmall)
-                            Text("If the switch is greyed out or says 'Restricted setting': open Faraday's App info, tap the ⋮ menu, choose 'Allow restricted settings', then come back here.", style = MaterialTheme.typography.bodySmall)
-                            if (fallbackStep == step) {
-                                Text("Open Android Settings → Accessibility → Installed apps → Faraday and turn it on.", style = MaterialTheme.typography.bodySmall)
-                            } else {
-                                Button(enabled = enabled, onClick = { openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), fallbackText = "") }) { Text("Open Accessibility settings") }
-                            }
-                        }
-                        PairingWizardFlow.Step.DeveloperOptions -> {
-                            Text("Tap Build number 7 times.", style = MaterialTheme.typography.bodySmall)
-                            if (fallbackStep == step) {
-                                Button(enabled = enabled, onClick = { confirmed = confirmed + step; fallbackStep = null; revisit = null }) {
-                                    Text("I've turned it on, next")
-                                }
-                            } else {
-                                Button(enabled = enabled, onClick = { openSettings(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) }) { Text("Open Settings") }
-                            }
-                            if (fallbackStep != step) confirmButton(enabled) { confirmed = confirmed + step; revisit = null }
-                        }
-                        PairingWizardFlow.Step.UsbDebugging -> {
-                            Text("Turn on USB debugging, then come back.", style = MaterialTheme.typography.bodySmall)
-                            if (fallbackStep == step) {
-                                Button(enabled = enabled, onClick = { confirmed = confirmed + step; fallbackStep = null; revisit = null }) {
-                                    Text("I've turned it on, next")
-                                }
-                            } else {
-                                Button(enabled = enabled, onClick = { openSettings(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }) { Text("Open Settings") }
-                            }
-                            if (fallbackStep != step) confirmButton(enabled) { confirmed = confirmed + step; revisit = null }
-                        }
-                        PairingWizardFlow.Step.WirelessDebugging -> {
-                            if (view.wifiMissing) {
-                                Text("Wireless debugging needs Wi-Fi. Join any Wi-Fi network first (it doesn't need internet).", style = MaterialTheme.typography.bodySmall)
-                                if (fallbackStep == step) {
-                                    Button(enabled = enabled, onClick = { confirmed = confirmed + step; fallbackStep = null; revisit = null }) {
-                                        Text("I've joined Wi-Fi, next")
-                                    }
-                                } else {
-                                    Button(enabled = enabled, onClick = { openSettings(Intent(Settings.ACTION_WIFI_SETTINGS)) }) { Text("Open Wi-Fi settings") }
-                                }
-                            } else {
-                                Text("Turn on Wireless debugging. Tick 'Always allow on this network', then tap Allow.", style = MaterialTheme.typography.bodySmall)
-                                if (fallbackStep == step) {
-                                    Button(enabled = enabled, onClick = { confirmed = confirmed + step; fallbackStep = null; revisit = null }) {
-                                        Text("I've turned it on, next")
-                                    }
-                                } else {
-                                    Button(enabled = enabled, onClick = { openSettings(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }) { Text("Open Settings") }
-                                }
-                            }
-                            if (fallbackStep != step) confirmButton(enabled) { confirmed = confirmed + step; revisit = null }
-                        }
-                        PairingWizardFlow.Step.PairingCode -> {
-                            Text(
-                                if (view.autoRead) {
-                                    "When the code appears, wait a few seconds — Faraday reads it and finishes pairing by itself. Tap the words 'Wireless debugging', then 'Pair device with pairing code', and leave that dialog open."
-                                } else {
-                                    "Tap the words 'Wireless debugging', then 'Pair device with pairing code', and leave that dialog open. Faraday's notification will pop up over it — type the 6 digits there. Don't leave the dialog: the code stops working if it closes."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (state.armed) {
-                                Text("Waiting for the pairing dialog…", style = MaterialTheme.typography.bodySmall)
-                                Button(enabled = enabled, modifier = Modifier.testTag("app_control_pairing_stop"), onClick = pairing::disarm) {
-                                    Text("Stop")
-                                }
-                            } else if (fallbackStep == step) {
-                                Button(enabled = enabled, modifier = Modifier.testTag("app_control_pairing_start"), onClick = { fallbackStep = null }) {
-                                    Text(fallbackConfirmation)
-                                }
-                            } else if (view.needsNotifications) {
-                                Button(enabled = enabled, onClick = ::notificationAction) { Text("Turn on notifications") }
-                            } else {
-                                Button(enabled = enabled, modifier = Modifier.testTag("app_control_pairing_start"), onClick = {
-                                    openSettings(
-                                        Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
-                                        pairBeforeOpen = true,
-                                        fallbackText = "I've opened Wireless debugging, next",
-                                    )
-                                }) { Text("Open Wireless debugging") }
-                            }
-                            TextButton(
-                                enabled = enabled,
-                                modifier = Modifier.testTag("app_control_pairing_manual_toggle"),
-                                onClick = { manualExpanded = !manualExpanded },
-                            ) { Text(if (manualExpanded) "Hide code entry" else "No notification? Enter it here") }
-                            if (manualExpanded) {
-                                Text("Going back to Faraday closes the pairing dialog — use split screen, with the dialog on one side and Faraday on the other.", style = MaterialTheme.typography.bodySmall)
-                                OutlinedTextField(
-                                    value = code,
-                                    onValueChange = { raw -> code = raw.filter(Char::isDigit).take(6) },
-                                    enabled = enabled,
-                                    label = { Text("Pairing code") },
-                                    modifier = Modifier.fillMaxWidth().testTag("app_control_pairing_code"),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                )
-                                if (!state.dialogFound) {
-                                    OutlinedTextField(
-                                        value = port,
-                                        onValueChange = { raw -> port = raw.filter(Char::isDigit).take(5) },
-                                        enabled = enabled,
-                                        label = { Text("Port (optional)") },
-                                        modifier = Modifier.fillMaxWidth().testTag("app_control_pairing_port"),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                    )
-                                }
-                                Button(
-                                    enabled = enabled,
-                                    modifier = Modifier.testTag("app_control_pairing_manual"),
-                                    onClick = { pairing.submitManualCode(code, if (!state.dialogFound) port.toIntOrNull() else null) },
-                                ) { Text("Pair with this code") }
-                            }
-                        }
-                        PairingWizardFlow.Step.Connect -> Text("Connecting…", style = MaterialTheme.typography.bodySmall)
-                    }
+                    PairingStepBody(
+                        step = step,
+                        view = view,
+                        enabled = enabled,
+                        fallbackStep = fallbackStep,
+                        fallbackConfirmation = fallbackConfirmation,
+                        state = state,
+                        pairing = pairing,
+                        code = code,
+                        port = port,
+                        manualExpanded = manualExpanded,
+                        onCodeChange = { code = it },
+                        onPortChange = { port = it },
+                        onToggleManual = { manualExpanded = !manualExpanded },
+                        onClearFallback = { fallbackStep = null },
+                        onStepConfirm = { confirmed = confirmed + step; revisit = null },
+                        onStepFallbackConfirm = { confirmed = confirmed + step; fallbackStep = null; revisit = null },
+                        onOpenSettings = { intent, pairBeforeOpen, fallbackText ->
+                            openSettings(intent, pairBeforeOpen, fallbackText, step)
+                        },
+                        onNotificationAction = { notificationAction(it) },
+                    )
                 }
-                PairingWizardFlow.Mark.Todo -> Text("${index + 1}. $title", style = MaterialTheme.typography.bodyMedium)
+                PairingWizardFlow.Mark.Todo -> {
+                    Text("${index + 1}. $title", style = MaterialTheme.typography.bodyMedium)
+                    PairingStepBody(
+                        step = step,
+                        view = view,
+                        enabled = enabled,
+                        fallbackStep = fallbackStep,
+                        fallbackConfirmation = fallbackConfirmation,
+                        state = state,
+                        pairing = pairing,
+                        code = code,
+                        port = port,
+                        manualExpanded = manualExpanded,
+                        onCodeChange = { code = it },
+                        onPortChange = { port = it },
+                        onToggleManual = { manualExpanded = !manualExpanded },
+                        onClearFallback = { fallbackStep = null },
+                        onStepConfirm = { confirmed = confirmed + step; revisit = null },
+                        onStepFallbackConfirm = { confirmed = confirmed + step; fallbackStep = null; revisit = null },
+                        onOpenSettings = { intent, pairBeforeOpen, fallbackText ->
+                            openSettings(intent, pairBeforeOpen, fallbackText, step)
+                        },
+                        onNotificationAction = { notificationAction(it) },
+                    )
+                }
             }
         }
 
@@ -345,6 +275,145 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
     }
 }
 
+
+@Composable
+private fun PairingStepBody(
+    step: PairingWizardFlow.Step,
+    view: PairingWizardFlow.View,
+    enabled: Boolean,
+    fallbackStep: PairingWizardFlow.Step?,
+    fallbackConfirmation: String,
+    state: PairingSetupState,
+    pairing: PairingSetupController,
+    code: String,
+    port: String,
+    manualExpanded: Boolean,
+    onCodeChange: (String) -> Unit,
+    onPortChange: (String) -> Unit,
+    onToggleManual: () -> Unit,
+    onClearFallback: () -> Unit,
+    onStepConfirm: () -> Unit,
+    onStepFallbackConfirm: () -> Unit,
+    onOpenSettings: (Intent, Boolean, String) -> Unit,
+    onNotificationAction: (PairingWizardFlow.Step) -> Unit,
+) {
+    when (step) {
+        PairingWizardFlow.Step.Accessibility -> {
+            Text("Turn on \"Faraday screen control\" in Accessibility → Installed apps. Faraday needs that switch on so it can read the pairing code for you — no typing.", style = MaterialTheme.typography.bodySmall)
+            Text("If the switch is greyed out or says 'Restricted setting': open Faraday's App info, tap the ⋮ menu, choose 'Allow restricted settings', then come back here.", style = MaterialTheme.typography.bodySmall)
+            if (fallbackStep == step) {
+                Text("Open Android Settings → Accessibility → Installed apps → Faraday screen control and turn it on.", style = MaterialTheme.typography.bodySmall)
+            } else {
+                Button(enabled = enabled, onClick = { onOpenSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), false, "") }) { Text("Open Accessibility settings") }
+            }
+        }
+        PairingWizardFlow.Step.DeveloperOptions -> {
+            Text("Tap Build number 7 times.", style = MaterialTheme.typography.bodySmall)
+            if (fallbackStep == step) {
+                Button(enabled = enabled, onClick = { onStepFallbackConfirm() }) {
+                    Text("I've turned it on, next")
+                }
+            } else {
+                Button(enabled = enabled, onClick = { onOpenSettings(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS), false, "I've turned it on, next") }) { Text("Open Device info") }
+            }
+            if (fallbackStep != step) confirmButton(enabled) { onStepConfirm() }
+        }
+        PairingWizardFlow.Step.UsbDebugging -> {
+            Text("Turn on USB debugging, then come back.", style = MaterialTheme.typography.bodySmall)
+            if (fallbackStep == step) {
+                Button(enabled = enabled, onClick = { onStepFallbackConfirm() }) {
+                    Text("I've turned it on, next")
+                }
+            } else {
+                Button(enabled = enabled, onClick = { onOpenSettings(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), false, "I've turned it on, next") }) { Text("Open Developer options") }
+            }
+            if (fallbackStep != step) confirmButton(enabled) { onStepConfirm() }
+        }
+        PairingWizardFlow.Step.WirelessDebugging -> {
+            if (view.wifiMissing) {
+                Text("Wireless debugging needs Wi-Fi. Join any Wi-Fi network first (it doesn't need internet).", style = MaterialTheme.typography.bodySmall)
+                if (fallbackStep == step) {
+                    Button(enabled = enabled, onClick = { onStepFallbackConfirm() }) {
+                        Text("I've joined Wi-Fi, next")
+                    }
+                } else {
+                    Button(enabled = enabled, onClick = { onOpenSettings(Intent(Settings.ACTION_WIFI_SETTINGS), false, "I've turned it on, next") }) { Text("Open Wi-Fi settings") }
+                }
+            } else {
+                Text("Turn on Wireless debugging. Tick 'Always allow on this network', then tap Allow.", style = MaterialTheme.typography.bodySmall)
+                if (fallbackStep == step) {
+                    Button(enabled = enabled, onClick = { onStepFallbackConfirm() }) {
+                        Text("I've turned it on, next")
+                    }
+                } else {
+                    Button(enabled = enabled, onClick = { onOpenSettings(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), false, "I've turned it on, next") }) { Text("Open Developer options") }
+                }
+            }
+            if (fallbackStep != step) confirmButton(enabled) { onStepConfirm() }
+        }
+        PairingWizardFlow.Step.PairingCode -> {
+            Text(
+                if (view.autoRead) {
+                    "When the code appears, wait a few seconds — Faraday reads it and finishes pairing by itself. Tap the words 'Wireless debugging', then 'Pair device with pairing code', and leave that dialog open."
+                } else {
+                    "Tap the words 'Wireless debugging', then 'Pair device with pairing code', and leave that dialog open. Faraday's notification will pop up over it — type the 6 digits there. Don't leave the dialog: the code stops working if it closes."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (state.armed) {
+                Text("Waiting for the pairing dialog…", style = MaterialTheme.typography.bodySmall)
+                Button(enabled = enabled, modifier = Modifier.testTag("app_control_pairing_stop"), onClick = pairing::disarm) {
+                    Text("Stop")
+                }
+            } else if (fallbackStep == step) {
+                Button(enabled = enabled, modifier = Modifier.testTag("app_control_pairing_start"), onClick = { onClearFallback() }) {
+                    Text(fallbackConfirmation)
+                }
+            } else if (view.needsNotifications) {
+                Button(enabled = enabled, onClick = { onNotificationAction(step) }) { Text("Turn on notifications") }
+            } else {
+                Button(enabled = enabled, modifier = Modifier.testTag("app_control_pairing_start"), onClick = {
+                    onOpenSettings(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), true, "I've opened Wireless debugging, next")
+                }) { Text("Open Wireless debugging") }
+            }
+            TextButton(
+                enabled = enabled,
+                modifier = Modifier.testTag("app_control_pairing_manual_toggle"),
+                onClick = { onToggleManual() },
+            ) { Text(if (manualExpanded) "Hide code entry" else "No notification? Enter it here") }
+            if (manualExpanded) {
+                Text("Going back to Faraday closes the pairing dialog — use split screen, with the dialog on one side and Faraday on the other.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { raw -> onCodeChange(raw.filter(Char::isDigit).take(6)) },
+                    enabled = enabled,
+                    label = { Text("Pairing code") },
+                    modifier = Modifier.fillMaxWidth().testTag("app_control_pairing_code"),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                )
+                if (!state.dialogFound) {
+                    OutlinedTextField(
+                        value = port,
+                        onValueChange = { raw -> onPortChange(raw.filter(Char::isDigit).take(5)) },
+                        enabled = enabled,
+                        label = { Text("Port (optional)") },
+                        modifier = Modifier.fillMaxWidth().testTag("app_control_pairing_port"),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                    )
+                }
+                Button(
+                    enabled = enabled,
+                    modifier = Modifier.testTag("app_control_pairing_manual"),
+                    onClick = { pairing.submitManualCode(code, if (!state.dialogFound) port.toIntOrNull() else null) },
+                ) { Text("Pair with this code") }
+            }
+        }
+        PairingWizardFlow.Step.Connect -> Text("Connecting…", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 private val switchSteps = setOf(
     PairingWizardFlow.Step.Accessibility,
     PairingWizardFlow.Step.DeveloperOptions,
@@ -369,7 +438,8 @@ private fun stepTitle(step: PairingWizardFlow.Step): String = when (step) {
 private fun helperStatusText(present: Boolean, reason: String?): String = when {
     present -> "Helper status: connected."
     reason?.contains("did not establish") == true -> "Helper status: not connected — Faraday couldn't start the helper."
-    reason?.contains("pairing is absent or revoked") == true -> "Helper status: not connected — pairing was revoked. Pair again to turn app control back on."
+    reason?.contains("pairing was revoked") == true -> "Helper status: not connected — pairing was revoked. Pair again to turn app control back on."
+    reason?.contains("has not been set up") == true -> "Helper status: not connected — app control has not been paired yet. Follow the steps below to pair."
     reason?.contains("requires user consent") == true -> "Helper status: not connected — Faraday needs your permission to reconnect."
     else -> "Helper status: not connected — Faraday couldn't connect."
 }

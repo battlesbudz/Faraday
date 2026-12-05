@@ -136,10 +136,16 @@ class AppControlPairingSectionTest {
         compose.onNodeWithTag("app_control_pairing_status").assertExists().assertTextContains("Helper status: not connected", substring = true)
     }
 
+    @Test fun neverPairedStatusSaysNotPairedYet() {
+        mount()
+        compose.onNodeWithTag("app_control_pairing_status")
+            .assertExists().assertTextContains("has not been paired yet", substring = true)
+    }
+
     @Test fun accessibilityIsFirstAndOffersItsSettingsButton() {
         mount()
         compose.onNodeWithText("1. Accessibility").assertExists()
-        compose.onNodeWithText("Faraday needs its accessibility switch on so it can read the pairing code for you — no typing.").assertExists()
+        compose.onNodeWithText("Turn on \"Faraday screen control\" in Accessibility → Installed apps. Faraday needs that switch on so it can read the pairing code for you — no typing.").assertExists()
         compose.onNodeWithText("Open Accessibility settings").assertExists()
         compose.onNodeWithText("2. Developer options").assertExists()
         compose.onNodeWithText("3. USB debugging").assertExists()
@@ -207,11 +213,11 @@ class AppControlPairingSectionTest {
         // (run 45361671230: supervisor-side proof passed, text stale).
         val revokeDeadline = System.currentTimeMillis() + 5_000
         var revokedStatus = controller.status()
-        while (revokedStatus.reason != "wireless-debugging pairing is absent or revoked" && System.currentTimeMillis() < revokeDeadline) {
+        while (revokedStatus.reason != "wireless-debugging pairing was revoked" && System.currentTimeMillis() < revokeDeadline) {
             Thread.sleep(50)
             revokedStatus = controller.status()
         }
-        assertEquals("wireless-debugging pairing is absent or revoked", revokedStatus.reason)
+        assertEquals("wireless-debugging pairing was revoked", revokedStatus.reason)
         compose.waitUntil(5_000) {
             val node = compose.onNodeWithTag("app_control_pairing_status").fetchSemanticsNode()
             val text = node?.config?.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }
