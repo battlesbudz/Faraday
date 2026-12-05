@@ -16,7 +16,7 @@
 // with scopes transcribed from the fork's core/build.gradle.kts.
 plugins {
     id("com.android.library")
-    id("org.jetbrains.kotlin.multiplatform") version "2.3.21"
+    id("org.jetbrains.kotlin.multiplatform")
     id("org.jetbrains.kotlin.plugin.serialization") version "2.3.21"
 }
 
