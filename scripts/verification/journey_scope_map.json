@@ -3,7 +3,7 @@
   "description": "Fail-safe mapping from repository changes to release journey tests and device profiles.",
   "always_run": [
     "test01_setupRequiresAnInstalledModel",
-    "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel"
+    "test81_smartTurnSettingsHaveNoToggleAndNativeControlMatchesPinnedModel"
   ],
   "all_profiles": [
     "30-phone-normal",

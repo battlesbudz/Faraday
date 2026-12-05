@@ -151,48 +151,14 @@ class VoiceInputSettingsTest {
         assertEquals("communication_noise_filtered", preferences.getString("capture_profile", null))
         assertEquals(AsrEngine.WHISPER, VoiceInputMode.captionEngine(context))
     }
-    @Test fun smartTurnEndpointDefaultsOnAndSettingsExposeNoSmartTurnControls() {
-        // Retired observation-only preferences must not opt out of actual endpoint control.
-        preferences.edit().putBoolean("smart_turn_shadow_enabled", false).commit()
+    @Test fun smartTurnSettingsExposeNoControlsOrDownload() {
         mount()
-        // The 2026-10-22 Settings simplification removed every Smart Turn
-        // control from Settings: no endpoint toggle and no model download.
-        // Endpointing itself stays on by default, and merely opening
-        // Settings must not write the endpoint preference.
         compose.onNodeWithTag("smart_turn_endpoint_toggle").assertDoesNotExist()
         compose.onNodeWithTag("smart_turn_model_download").assertDoesNotExist()
         compose.onNodeWithText("Disable Smart Turn").assertDoesNotExist()
         compose.onNodeWithText("Download Smart Turn (8.7 MB)").assertDoesNotExist()
-        assertTrue(SmartTurnSettings.enabled(context))
-        assertFalse("Reading the enabled default must not write a preference", preferences.contains("smart_turn_endpoint_enabled"))
-        compose.runOnIdle { enabled.value = false }
-        compose.onNodeWithTag("smart_turn_endpoint_toggle").assertDoesNotExist()
-        compose.onNodeWithTag("smart_turn_model_download").assertDoesNotExist()
-        assertTrue(SmartTurnSettings.enabled(context))
-        assertFalse(preferences.getBoolean("smart_turn_shadow_enabled", true))
-        assertEquals(VoiceInputMode.GEMMA_AUDIO, VoiceInputMode.selected(context))
-        assertEquals(AsrEngine.WHISPER, VoiceInputMode.captionEngine(context))
+        assertNull(SmartTurnSettings.store(context).availableFile())
         assertNoSmartTurnDownload()
-    }
-    @Test fun openingSettingsNeverChangesTheSmartTurnPreference() {
-        // With the Settings toggle gone, the stored endpoint preference
-        // belongs to SmartTurnSettings alone; opening Settings must leave
-        // it exactly as it was in both states, and never start a download.
-        SmartTurnSettings.setEnabled(context, true)
-        mount()
-        compose.onNodeWithTag("smart_turn_endpoint_toggle").assertDoesNotExist()
-        assertTrue(preferences.getBoolean("smart_turn_endpoint_enabled", false))
-        assertTrue(SmartTurnSettings.enabled(context))
-        reopenSettings()
-        assertTrue(preferences.getBoolean("smart_turn_endpoint_enabled", false))
-        SmartTurnSettings.setEnabled(context, false)
-        reopenSettings()
-        compose.onNodeWithTag("smart_turn_endpoint_toggle").assertDoesNotExist()
-        assertFalse(preferences.getBoolean("smart_turn_endpoint_enabled", true))
-        assertFalse(SmartTurnSettings.enabled(context))
-        assertNoSmartTurnDownload()
-        assertEquals(VoiceInputMode.GEMMA_AUDIO, VoiceInputMode.selected(context))
-        assertEquals(AsrEngine.WHISPER, VoiceInputMode.captionEngine(context))
     }
 
 }

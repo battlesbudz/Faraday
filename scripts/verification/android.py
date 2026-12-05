@@ -437,7 +437,7 @@ def verify(args):
             raise RuntimeError("Invalid journey scope manifest")
         if scope["mode"] == "scoped":
             candidate = scope.get("tests")
-            required = {"test01_setupRequiresAnInstalledModel", "test81_smartTurnEndpointPersistsAndNativeControlMatchesPinnedModel"}
+            required = {"test01_setupRequiresAnInstalledModel", "test81_smartTurnSettingsHaveNoToggleAndNativeControlMatchesPinnedModel"}
             if (not isinstance(candidate, list) or not candidate or
                     not all(isinstance(name, str) for name in candidate) or
                     len(set(candidate)) != len(candidate) or

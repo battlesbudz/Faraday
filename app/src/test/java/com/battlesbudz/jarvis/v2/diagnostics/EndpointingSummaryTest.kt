@@ -28,6 +28,9 @@ class EndpointingSummaryTest {
         smartTurnState: String? = "COMPLETE",
         smartTurnProbability: Float? = 0.83f,
         endpointDeferrals: List<String> = emptyList(),
+        transcriptCompleteness: String? = null,
+        fusedDecidingFactor: String? = null,
+        fusedBoundApplied: String? = null,
         acoustic: CaptureAcousticMetrics? = acoustic(56_000)
     ) = AsrCaptureMetrics(
         modelLoadMs = 0, captureReadyMs = 0, audioMs = 6_000, decodeMs = 0,
@@ -37,7 +40,8 @@ class EndpointingSummaryTest {
         endpointCue = endpointCue, acoustic = acoustic, finalDecodeMs = 140,
         endpointAuthority = endpointAuthority, silenceWaitedMs = silenceWaitedMs,
         smartTurnState = smartTurnState, smartTurnProbability = smartTurnProbability,
-        endpointDeferrals = endpointDeferrals)
+        endpointDeferrals = endpointDeferrals, transcriptCompleteness = transcriptCompleteness,
+        fusedDecidingFactor = fusedDecidingFactor, fusedBoundApplied = fusedBoundApplied)
 
     @Test fun smartTurnEndedTurnRendersVerdictMechanismAndRecordedValues() {
         val block = EndpointingSummary.from(metrics(),
@@ -195,34 +199,32 @@ class EndpointingSummaryTest {
         assertTrue(unknown.endsWith("  reply interrupted: not recorded"))
     }
 
-    @Test fun deadlineTurnRendersDeadlineMechanismAndContinueVerdictWithProbability() {
-        // The diagnostics correction: a CONTINUE verdict is reported as
-        // CONTINUE with its probability, never as "no verdict".
+    @Test fun fusedCeilingRendersDecisionFactorAndContinueVerdict() {
         val block = EndpointingSummary.from(metrics(
-            endpointCue = "deadline", endpointAuthority = "deadline",
-            targetSilenceMs = 300, silenceWaitedMs = 300,
+            endpointCue = "fused_ceiling", endpointAuthority = "fused_ceiling",
+            targetSilenceMs = 600, silenceWaitedMs = 600,
             smartTurnState = "CONTINUE", smartTurnProbability = 0.34f),
             endpointToFirstTextMs = 480, speechEndToFirstAudioMs = 1_250,
             nativeAudioTurn = false).render()
-        assertTrue(block.contains("turn ended by: deadline — submitted at the 300 ms decision deadline"))
+        assertTrue(block.contains("turn ended by: decision rendered at the 600 ms ceiling"))
         assertTrue(block.contains("smart-turn verdict: CONTINUE, probability 0.34"))
-        assertFalse(block.contains("no verdict"))
-        assertTrue(block.contains("silence waited: 300 ms (target was 300 ms)"))
+        assertTrue(block.contains("silence waited: 600 ms (target was 600 ms)"))
     }
 
-    @Test fun vetoHoldTurnRendersHoldMechanismAndDeferral() {
-        val block = EndpointingSummary.from(metrics(
-            endpointCue = "smart_turn_veto_hold", endpointAuthority = "smart_turn",
-            targetSilenceMs = 600, silenceWaitedMs = 600,
-            smartTurnState = "CONTINUE", smartTurnProbability = 0.01f,
-            endpointDeferrals = listOf("smart_turn_veto_hold")),
-            endpointToFirstTextMs = 480, speechEndToFirstAudioMs = 1_250,
-            nativeAudioTurn = false).render()
-        assertTrue(block.contains("turn ended by: smart-turn veto hold — a high-confidence unfinished verdict " +
-            "extended the deadline once, then it expired (cue: smart_turn_veto_hold)"))
-        assertTrue(block.contains("smart-turn verdict: CONTINUE, probability 0.01"))
-        assertTrue(block.contains("endpoint deferred: 1 time (smart turn held the turn once " +
-            "(high-confidence unfinished verdict))"))
+    @Test fun transcriptLedAndFusedDeferralsRenderPlainLanguage() {
+        val ended = EndpointingSummary.from(metrics(
+            endpointCue = "fused_transcript_complete", endpointAuthority = "smart_turn",
+            targetSilenceMs = 300, silenceWaitedMs = 300,
+            transcriptCompleteness = "complete", fusedDecidingFactor = "transcript",
+            fusedBoundApplied = "floor"), 480, 1250, false).render()
+        assertTrue(ended.contains("turn ended by: transcript-led fused decision"))
+        assertTrue(ended.contains("fused endpoint evidence: completeness=complete, factor=transcript, bound=floor"))
+        val continued = EndpointingSummary.from(metrics(
+            endpointCue = "smart_turn_continue", endpointAuthority = "smart_turn",
+            targetSilenceMs = 3500, silenceWaitedMs = 600,
+            endpointDeferrals = listOf("fused_wait", "fused_continue")), 480, 1250, false).render()
+        assertTrue(continued.contains("fused signals deferred the endpoint to the 600 ms ceiling"))
+        assertTrue(continued.contains("fused signals continued the turn at the ceiling"))
     }
 
     @Test fun blockAppearsInTextExportForARecordedCall() {

@@ -49,10 +49,8 @@ internal class VoiceTurnCaptureFactory(
             maxAudioDurationMs = if (plan.directAudioTurn) GemmaAudioInputPolicy.MAX_CAPTURE_MS else 25_000,
             rejectAtAudioLimit = plan.directAudioTurn,
             captionOnly = plan.directAudioTurn,
-            // This factory builds only the conversation captures (primary and
-            // follow-up). They follow the deadline-first turn-stop pattern:
-            // submission 300ms after the last speech by default, with Smart
-            // Turn holding a turn only on a high-confidence unfinished verdict.
+            // This factory builds only conversation captures (primary and
+            // follow-up), which use fused Smart Turn/transcript endpointing.
             turnStopPolicy = TurnStopPolicy.DEADLINE,
             trailingSilenceMs = if (plan.directAudioTurn && !plan.captionAsrEnabled) 650L else null,
             createDetector = { SileroSpeechDetector.create(context.assets) },

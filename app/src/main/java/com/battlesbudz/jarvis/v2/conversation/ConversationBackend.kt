@@ -60,11 +60,18 @@ internal interface ConversationBackend : LocalModelEngine {
     /** Certified by the session owner before prompt assembly for this turn. */
     suspend fun generateAudio(mode: NativeConversationMode, prompt: String, audioBytes: ByteArray,
                               onToken: (String) -> Unit): GenerationResult = generateAudio(prompt, audioBytes, onToken)
+    suspend fun generateAudioWithImage(mode: NativeConversationMode, prompt: String, audioBytes: ByteArray,
+                                       imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
+        error("Combined audio+image generation is unsupported by this backend")
     suspend fun generateSealedAudio(prompt: String, audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
                                     onToken: (String) -> Unit): GenerationResult = error("Sealed native audio is unsupported by this backend")
     suspend fun generateSealedAudio(mode: NativeConversationMode, prompt: String,
                                     audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
                                     onToken: (String) -> Unit): GenerationResult = generateSealedAudio(prompt, audio, onToken)
+    suspend fun generateSealedAudioWithImage(mode: NativeConversationMode, prompt: String,
+                                             audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+                                             imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
+        error("Combined sealed-audio+image generation is unsupported by this backend")
     suspend fun sendToolResults(results: List<Pair<ToolCall, String>>, onToken: (String) -> Unit): GenerationResult
 }
 
@@ -115,11 +122,18 @@ internal class LiteRtConversationBackend(private val engine: LiteRtLmEngine) : C
         error("Audio generation requires an explicit session-owner mode")
     override suspend fun generateAudio(mode: NativeConversationMode, prompt: String, audioBytes: ByteArray,
                                        onToken: (String) -> Unit) = engine.generateAudio(prompt, audioBytes, mode, onToken)
+    override suspend fun generateAudioWithImage(mode: NativeConversationMode, prompt: String, audioBytes: ByteArray,
+                                                imageBytes: ByteArray, onToken: (String) -> Unit) =
+        engine.generateAudioWithImage(prompt, audioBytes, imageBytes, mode, onToken)
     override suspend fun generateSealedAudio(prompt: String, audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
                                             onToken: (String) -> Unit): GenerationResult =
         error("Sealed-audio generation requires an explicit session-owner mode")
     override suspend fun generateSealedAudio(mode: NativeConversationMode, prompt: String,
                                             audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
                                             onToken: (String) -> Unit) = engine.generateSealedAudio(prompt, audio, onToken, mode)
+    override suspend fun generateSealedAudioWithImage(mode: NativeConversationMode, prompt: String,
+                                                      audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+                                                      imageBytes: ByteArray, onToken: (String) -> Unit) =
+        engine.generateSealedAudioWithImage(prompt, audio, imageBytes, onToken, mode)
     override suspend fun sendToolResults(results: List<Pair<ToolCall, String>>, onToken: (String) -> Unit) = engine.sendToolResults(results, onToken)
 }

@@ -959,11 +959,18 @@ class ConversationGenerationTest {
 
     /** Snapshot synthesis: records which route each generation took. */
     private class SnapshotBackend : ConversationBackend {
+        data class CombinedRequest(val prompt: String, val audioBytes: ByteArray, val imageBytes: ByteArray)
+        data class SealedCombinedRequest(val prompt: String, val audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+                                         val imageBytes: ByteArray)
         val textPrompts = mutableListOf<String>()
         val imageRequests = mutableListOf<Pair<String, ByteArray>>()
         val audioRequests = mutableListOf<String>()
+        val audioImageRequests = mutableListOf<CombinedRequest>()
+        val sealedAudioImageRequests = mutableListOf<SealedCombinedRequest>()
         var failImageGenerate = false
         var failImageGenerateAfterToken = false
+        var failCombinedGenerate = false
+        var failCombinedGenerateAfterToken = false
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
         override var onInferenceProgress: (InferenceProgress) -> Unit = {}
@@ -985,6 +992,27 @@ class ConversationGenerationTest {
         }
         override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
             audioRequests += prompt
+            return result(prompt, onToken)
+        }
+        override suspend fun generateAudioWithImage(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+            prompt: String, audioBytes: ByteArray, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
+            if (failCombinedGenerate) throw IllegalStateException("native combined reject")
+            if (failCombinedGenerateAfterToken) {
+                onToken("Partial combined answer.")
+                throw IllegalStateException("combined inference died mid-stream")
+            }
+            audioImageRequests += CombinedRequest(prompt, audioBytes, imageBytes)
+            return result(prompt, onToken)
+        }
+        override suspend fun generateSealedAudioWithImage(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+            prompt: String, audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+            imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
+            if (failCombinedGenerate) throw IllegalStateException("native combined reject")
+            if (failCombinedGenerateAfterToken) {
+                onToken("Partial combined answer.")
+                throw IllegalStateException("combined inference died mid-stream")
+            }
+            sealedAudioImageRequests += SealedCombinedRequest(prompt, audio, imageBytes)
             return result(prompt, onToken)
         }
         override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
@@ -1032,39 +1060,39 @@ class ConversationGenerationTest {
         })
     }
 
-    @Test fun snapshotDecisionStaysUnattachedOnADirectAudioTurn() = runBlocking {
+    @Test fun snapshotDecisionAttachesItsImageOnADirectAudioTurn() = runBlocking {
         val backend = SnapshotBackend()
         val summaries = mutableListOf<String>()
         val image = byteArrayOf(9, 8, 7)
         generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
             callVisualContext = { snapshotDecision(image) },
             summaryLog = summaries)
+        assertEquals(1, backend.audioImageRequests.size)
+        assertTrue(image.contentEquals(backend.audioImageRequests.single().imageBytes))
+        assertTrue(backend.audioImageRequests.single().prompt.contains("SNAPSHOT BLOCK TEXT"))
         assertTrue(backend.imageRequests.isEmpty())
-        assertEquals(1, backend.audioRequests.size)
-        assertTrue(summaries.any { it == "Call snapshot: attached=false reason=direct_audio_turn submitted=false" })
-        assertTrue(summaries.none { it.startsWith("Call snapshot: attached=true") })
+        assertTrue(backend.audioRequests.isEmpty())
+        assertTrue(summaries.any { it == "Call snapshot: attached=true frameAgeMs=300 frameBytes=3 tracks=2 windowMs=15000 omitted=0 submitted=true" })
+        assertTrue(summaries.none { it.contains("direct_audio_turn") })
     }
 
-    @Test fun directAudioTurnGetsTheSummaryBlockNotTheSnapshotBlock() = runBlocking {
+    @Test fun directAudioTurnGetsTheSnapshotBlockWithItsImage() = runBlocking {
         val backend = SnapshotBackend()
         val summaries = mutableListOf<String>()
         val image = byteArrayOf(9, 8, 7)
+        val consultations = mutableListOf<Boolean>()
         generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
             callVisualContext = { capable ->
+                consultations += capable
                 if (capable) snapshotDecision(image) else CallVisualContext.Decision(
                     "SUMMARY BLOCK TEXT",
                     "Call visual context: injected=true mode=summary chars=18")
             },
             summaryLog = summaries)
-        // The direct-audio submission carries no image, so its prompt
-        // must not carry the snapshot block either: that block tells the
-        // model an image is attached and its boxes mark positions in it.
-        // The summary block describes the same scene with no such claim.
-        assertTrue(backend.imageRequests.isEmpty())
-        assertEquals(1, backend.audioRequests.size)
-        assertTrue(backend.audioRequests.single().contains("SUMMARY BLOCK TEXT"))
-        assertFalse(backend.audioRequests.single().contains("SNAPSHOT BLOCK TEXT"))
-        assertTrue(summaries.any { it == "Call snapshot: attached=false reason=direct_audio_turn submitted=false" })
+        assertEquals(listOf(true), consultations)
+        assertEquals(1, backend.audioImageRequests.size)
+        assertTrue(backend.audioImageRequests.single().prompt.contains("SNAPSHOT BLOCK TEXT"))
+        assertFalse(backend.audioImageRequests.single().prompt.contains("SUMMARY BLOCK TEXT"))
     }
 
     @Test fun snapshotTurnWhoseImageSubmissionFailsEverywhereGetsTheDisclosureNotALabelsAnswer() = runBlocking {
@@ -1104,6 +1132,36 @@ class ConversationGenerationTest {
             error
         }
         assertEquals("inference died mid-stream", thrown?.message)
+        assertTrue(summaries.none { it.contains("disclosure substituted") })
+    }
+
+    @Test fun directAudioSnapshotTurnWhoseCombinedSubmissionFailsGetsTheDisclosure() = runBlocking {
+        val backend = SnapshotBackend().apply { failCombinedGenerate = true }
+        val summaries = mutableListOf<String>()
+        val image = byteArrayOf(9, 8, 7)
+        val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
+            callVisualContext = { snapshotDecision(image) }, summaryLog = summaries)
+        assertEquals(CallVisualContext.SNAPSHOT_DISCLOSURE, draft.generated.text)
+        assertTrue(backend.audioImageRequests.isEmpty())
+        assertTrue(backend.sealedAudioImageRequests.isEmpty())
+        assertTrue(backend.imageRequests.isEmpty())
+        assertTrue(backend.audioRequests.isEmpty())
+        assertTrue(summaries.any {
+            it == "Call snapshot: attached=true frameAgeMs=300 frameBytes=3 tracks=2 windowMs=15000 omitted=0" +
+                " submitted=false submitError=IllegalStateException: native combined reject"
+        })
+    }
+
+    @Test fun directAudioSnapshotFailureAfterOutputPropagatesInsteadOfDisclosure() = runBlocking {
+        val backend = SnapshotBackend().apply { failCombinedGenerateAfterToken = true }
+        val summaries = mutableListOf<String>()
+        val image = byteArrayOf(9, 8, 7)
+        val thrown = try {
+            generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
+                callVisualContext = { snapshotDecision(image) }, summaryLog = summaries)
+            null
+        } catch (error: IllegalStateException) { error }
+        assertEquals("combined inference died mid-stream", thrown?.message)
         assertTrue(summaries.none { it.contains("disclosure substituted") })
     }
 

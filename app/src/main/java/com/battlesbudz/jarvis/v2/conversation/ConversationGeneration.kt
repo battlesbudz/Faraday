@@ -173,14 +173,10 @@ internal class ConversationGeneration(
                 invocation.callOwned || invocation.callIdentity != null)
         ) callVisualContext(engine.imageInputCapable) else CallVisualContext.INACTIVE
         visualDecision.diagnosticsLine?.let { diagnostics.summary(it) }
-        // Snapshot synthesis: the decision's image attaches only on the
-        // normal voice pipeline. A direct-audio turn submits audio, not
-        // text+image, so its snapshot stays unattached — said out loud in
-        // diagnostics rather than silently dropped.
-        val snapshotAttachment = visualDecision.snapshot?.takeUnless { directAudio }
-        if (visualDecision.snapshot != null && directAudio) {
-            diagnostics.summary("Call snapshot: attached=false reason=direct_audio_turn submitted=false")
-        } else if (snapshotAttachment == null) {
+        // Snapshot synthesis: the image now attaches on every turn shape,
+        // via the combined submission on direct-audio turns.
+        val snapshotAttachment = visualDecision.snapshot
+        if (snapshotAttachment == null) {
             // No submission will be attempted on this turn, so the decision
             // line is complete as emitted: attached=false, submitted=false.
             visualDecision.snapshotLine?.let { diagnostics.summary("$it submitted=false") }
@@ -209,24 +205,15 @@ internal class ConversationGeneration(
             "toolFolder=${folder.name.lowercase()} live=${engine.liveConversationModeTag?.name?.lowercase() ?: "uncreated"} " +
             "promptShape=${if (modeChanged) "seed" else if (modelSession.hasContext) "delta" else "seed"} " +
             "resetReason=${modelSession.lastResetReason ?: "none"}")
-        // An attached snapshot's line is deliberately NOT emitted yet: it is
-        // recorded after the native submission attempt, with the outcome
-        // fields that prove whether the model actually received the image
-        // (see recordSnapshotOutcome below). attached= alone was misleading
-        // on build 1624 — it recorded the decision, not the delivery.
-        // Direct audio submits audio only, so a snapshot decision's block
-        // must not be injected on such a turn either: the block tells the
-        // model an image is attached and its boxes mark positions in it,
-        // and with no image submitted the model would narrate detector
-        // labels as sight, owed no disclosure. The same scene decided as
-        // not image-capable yields the summary block, which claims no
-        // attachment; the snapshot decision above still drives the
-        // direct_audio_turn diagnostics line.
-        val visualBlock = if (visualDecision.snapshot != null && directAudio) {
-            callVisualContext(false).block
-        } else {
-            visualDecision.block
-        }
+        // The decision's block and snapshot are one unit: inject the block
+        // exactly when the snapshot bytes are in this turn's input. Every
+        // generation route for such a turn submits those bytes (combined
+        // audio+image on direct-audio turns, image routes elsewhere), so the
+        // model is never told it has a picture it does not have. If a
+        // combined submission fails before output, the undeliverable path
+        // substitutes the disclosure; the block never survives into a
+        // spoken scene description.
+        val visualBlock = visualDecision.block
         val promptContext = listOfNotNull(visionContext, visualBlock)
             .joinToString("\n\n").takeIf { it.isNotBlank() }
         // Persistent voice-call conversation: a direct-audio turn whose
