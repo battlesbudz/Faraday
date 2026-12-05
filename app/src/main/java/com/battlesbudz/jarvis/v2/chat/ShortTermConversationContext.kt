@@ -64,6 +64,25 @@ class ShortTermConversationContext(
         }.take(policy.contextCapChars)
     }
 
+    /** Voice seed: keep the last two exchanges verbatim within entry caps and compact older turns. */
+    fun voiceSeedContext(history: List<Pair<String, String>>, maxChars: Int): String {
+        if (maxChars <= 0) return ""
+        val policy = policyProvider()
+        val older = history.dropLast(4).takeIf { it.isNotEmpty() }
+            ?.let { compactSnapshot(it) }.orEmpty()
+        val recentEntries = history.takeLast(4).map { (role, text) ->
+            val limit = if (role == "You") policy.userEntryChars else policy.assistantEntryChars
+            "$role: ${text.trim().take(limit)}"
+        }
+        val recent = recentEntries.joinToString("\n").let {
+            if (it.isBlank()) "" else "Recent dialogue:\n$it"
+        }
+        if (recent.length >= maxChars) return recent.takeLast(maxChars)
+        val separator = if (older.isNotBlank() && recent.isNotBlank()) "\n\n" else ""
+        return (older.take((maxChars - recent.length - separator.length).coerceAtLeast(0)) +
+            separator + recent).takeLast(maxChars)
+    }
+
     /** Budget newest exchanges first; an old summary must not truncate the last reply. */
     private fun voiceContext(history: List<Pair<String, String>>,
                              policy: HarnessConfig.HistoryPolicyConfig): String {

@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.conversation
 
 import com.battlesbudz.jarvis.v2.actions.ActionRequest
 import com.battlesbudz.jarvis.v2.actions.ActionTurnPlan
+import com.battlesbudz.jarvis.v2.actions.ToolFolders
 import com.battlesbudz.jarvis.v2.ai.ConversationPromptBuilder
 import com.battlesbudz.jarvis.v2.ai.GenerationResult
 import com.battlesbudz.jarvis.v2.ai.InferenceProgress
@@ -26,6 +27,10 @@ import com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview
 import com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation
 import com.battlesbudz.jarvis.v2.voice.WavEncoder
 import com.battlesbudz.jarvis.v2.voice.pcmHash
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.NativeAudioTimingPhase
+import com.google.ai.edge.litertlm.NativeAudioTimingReceipt
+import com.google.ai.edge.litertlm.NativeNanoInterval
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -37,11 +42,16 @@ import org.junit.Test
 class ConversationGenerationTest {
     private class Backend(private val events: MutableList<String> = mutableListOf(),
                           private val emitToolCallWhenDisabled: Boolean = true,
-                          private val scriptedResults: List<GenerationResult>? = null) : ConversationBackend {
+                          private val scriptedResults: List<GenerationResult>? = null,
+                          private val continuable: Boolean = false,
+                          private val blockReason: String = "confirmed_history_rebuild_required",
+                          private val failContinuationBeforeOutput: Boolean = false) : ConversationBackend {
         data class Request(val prompt: String, val audio: ByteArray?, val purpose: PipelineBenchmarkPurpose)
         val requests = mutableListOf<Request>()
         val tools = mutableListOf<Boolean>()
         val nativeHistory = mutableListOf<String>()
+        val continuationPrompts = mutableListOf<String>()
+        val continuationModes = mutableListOf<com.battlesbudz.jarvis.v2.ai.NativeConversationMode>()
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
         override var onInferenceProgress: (InferenceProgress) -> Unit = {}
@@ -51,6 +61,9 @@ class ConversationGenerationTest {
         // Real flip semantics: a transition returns true, a no-op returns false.
         override var toolsEnabled = false
         override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
+        override var liveToolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder? = null
+        override val canContinueCurrentConversation get() = continuable
+        override val continuationBlockReason get() = blockReason
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             events.add("tools:$enabled")
@@ -58,11 +71,15 @@ class ConversationGenerationTest {
             toolsEnabled = enabled
             return changed
         }
-        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode): Boolean {
-            if (liveConversationModeTag == mode) return false
-            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
-                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
+            val desiredTools = mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO &&
+                toolFolder != com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+            if (liveConversationModeTag == mode && liveToolFolder == toolFolder) return false
+            setToolsEnabled(desiredTools)
             liveConversationModeTag = mode
+            liveToolFolder = toolFolder
             return true
         }
         private fun result(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
@@ -76,7 +93,17 @@ class ConversationGenerationTest {
             return result
         }
         override suspend fun generate(prompt: String, onToken: (String) -> Unit) = result(prompt, null, onToken)
+        override suspend fun continueWithUserMessage(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                                     prompt: String, onToken: (String) -> Unit): GenerationResult {
+            continuationPrompts += prompt
+            continuationModes += mode
+            if (failContinuationBeforeOutput) error("continuation_submit_failed")
+            return result(prompt, null, onToken)
+        }
         override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit) = result(prompt, audioBytes, onToken)
+        override suspend fun generateSealedAudio(prompt: String, audio: Content.SealedAudioEmbeddings,
+                                                 onToken: (String) -> Unit) =
+            result(prompt, ByteArray(audio.pcmSampleCount * 2), onToken)
         override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult = error("Unexpected image input")
         override suspend fun sendToolResults(results: List<Pair<ToolCall, String>>, onToken: (String) -> Unit): GenerationResult = error("Unrequested tools must not execute")
     }
@@ -92,17 +119,22 @@ class ConversationGenerationTest {
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
         override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
+        override var liveToolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
         }
-        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode): Boolean {
-            if (liveConversationModeTag == mode) return false
-            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
-                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
+            val desiredTools = mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO &&
+                toolFolder != com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+            if (liveConversationModeTag == mode && liveToolFolder == toolFolder) return false
+            setToolsEnabled(desiredTools)
             liveConversationModeTag = mode
+            liveToolFolder = toolFolder
             return true
         }
         private fun result(prompt: String, emit: (String) -> Unit): GenerationResult {
@@ -121,11 +153,17 @@ class ConversationGenerationTest {
                              backend: Backend = Backend(),
                              supportsTools: Boolean = true,
                              asrTranscript: String? = null,
-                             frontDoor: FrontDoorVerdict? = null): Pair<ConversationDraft, Backend> {
-        val diagnostics = ConversationDiagnostics({}, {}, {}, {})
+                             frontDoor: FrontDoorVerdict? = null,
+                             sealedAudio: Content.SealedAudioEmbeddings? = null,
+                             nativeAudioTiming: NativeAudioCaptureTiming? = null,
+                             callIdentity: String? = null,
+                             textTtftBaseline: Long? = null,
+                             summaryLog: MutableList<String> = mutableListOf()): Pair<ConversationDraft, Backend> {
+        val diagnostics = ConversationDiagnostics({}, {}, summaryLog::add, {})
         val memory = MemoryDeliveryFence()
         val input = ConversationInvocation("Hello", emptyList(), voiceAudio = audio, directVoiceAudio = audio != null,
-            asrTranscript = asrTranscript, nativeSpeculation = nativeSpeculation)
+            asrTranscript = asrTranscript, nativeSpeculation = nativeSpeculation, callIdentity = callIdentity,
+            sealedVoiceAudio = sealedAudio, nativeAudioTiming = nativeAudioTiming)
         val callbacks = ConversationCallbacks({}, {})
         val reply = ConversationReply("generation", PipelineBenchmarkCapture("generation", "text", 0,
             PipelineBenchmarkProvenance("test", 1)), true, memory, { it() }, {}, {}, {}, {}, { _, _, _ -> })
@@ -150,7 +188,8 @@ class ConversationGenerationTest {
             RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), ActionTurnPlan.NotAction, null, frontDoor),
             PreparedConversation(emptyList(), null, null, null, false, false, null), emptyList(),
             ConversationPrompt(builder, audio != null, { null }, { null }), backend, reply, actions,
-            ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
+            ConversationInferenceTelemetry(input, callbacks, reply, diagnostics,
+                callTextTtft = { id -> if (id == callIdentity) textTtftBaseline else null }))
         return draft to backend
     }
 
@@ -200,6 +239,48 @@ class ConversationGenerationTest {
             ConversationPrompt(builder, audio != null, { null }, { null }), backend, reply, actions,
             ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
     }
+
+    @Test fun sealedInferenceInputReportsMeasuredEncoderSpanAndSealDuration() = runBlocking {
+        val audio = Content.SealedAudioEmbeddings.fromSealedAudio(FloatArray(1536), 160, 1536,
+            "diagnostics-test", "d5c50b140ace235717e6713d287e73ccfa4f32d0090e1cceb9d00714da850a1b")
+        val timing = NativeAudioCaptureTiming(
+            receipt = NativeAudioTimingReceipt(NativeAudioTimingPhase.SEALED, 1, 49_221, 7, 77,
+                true, true, true, interval(1000), interval(1500), interval(4000), interval(5000), 100),
+            sealCalledAtNs = 4_600_000_000, sealReturnedAtNs = 5_200_000_000,
+            checkedCloseCalledAtNs = 5_200_000_000, checkedCloseAtNs = 5_400_000_000,
+            endpointDecisionAtNs = 4_500_000_000)
+        val summaries = mutableListOf<String>()
+        generate(audio = byteArrayOf(1, 0), backend = Backend(scriptedResults = listOf(
+            GenerationResult("Answer", 10, null))), sealedAudio = audio, nativeAudioTiming = timing,
+            summaryLog = summaries)
+
+        val line = summaries.single { it.startsWith("Inference input:") }
+        assertTrue(line.contains("nativeAudioEncodeMs=3100.0"))
+        assertTrue(line.contains("audioEncodeStepsMs=2500.0"))
+        assertTrue(line.contains("audioSealMs=600.0"))
+    }
+
+    @Test fun rawInferenceInputLabelsNativeCostUnavailableAndProxyNeedsSameSessionTextBaseline() = runBlocking {
+        val summaries = mutableListOf<String>()
+        val raw = GenerationResult("Answer", 40, null, firstCallbackMs = 400)
+        generate(audio = byteArrayOf(1, 0), backend = Backend(scriptedResults = listOf(raw)),
+            callIdentity = "call-1", summaryLog = summaries)
+        assertTrue(summaries.single { it.startsWith("Inference input:") }
+            .contains("nativeAudioEncodeMs=unavailable_in_engine"))
+        val noBaseline = summaries.single { it.startsWith("Inference\nstage=answer") }
+        assertTrue(noBaseline.contains("audioEncodeProxyMs=unavailable"))
+        assertTrue(noBaseline.contains("audioEncodeProxyReason=no_same_session_text_ttft"))
+        assertFalse(noBaseline.contains("audioEncodeProxyBasis="))
+
+        val matched = mutableListOf<String>()
+        generate(audio = byteArrayOf(1, 0), backend = Backend(scriptedResults = listOf(raw)),
+            callIdentity = "call-1", textTtftBaseline = 125, summaryLog = matched)
+        val proxy = matched.single { it.startsWith("Inference\nstage=answer") }
+        assertTrue(proxy.contains("audioEncodeProxyMs=275"))
+        assertTrue(proxy.contains("audioEncodeProxyBasis=text_ttft_same_session"))
+    }
+
+    private fun interval(ms: Long) = NativeNanoInterval(ms * 1_000_000 - 100, ms * 1_000_000 + 100)
 
     /**
      * Models the real lifecycle contract after a failed generation: the
@@ -313,7 +394,7 @@ class ConversationGenerationTest {
         cold: Boolean = false,
     ) = FrontDoorVerdict(
         FrontDoorDecision(if (cold) "cold" else "ACT", if (cold) 0.0 else .7,
-            if (cold) 0.0 else .1, if (cold) 0.0 else .2, toolsOffered, actIntended,
+            if (cold) 0.0 else .1, if (cold) 0.0 else .2, toolsOffered, if (cold) false else actIntended,
             false, vetoConfident, false), cold, if (cold) "cold_fail_open" else "classifier")
 
     private fun fakeActions(dispatched: MutableList<ActionRequest>) = ConversationActions(
@@ -557,7 +638,50 @@ class ConversationGenerationTest {
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
     }
 
-    @Test fun directAudioChatVerdictKeepsUnifiedNativeToolsButBlocksPerTurnToolAuthorization() = runBlocking {
+    @Test fun rejectedDirectAudioToolContinuesOnSameSessionWithCorrectionOnly() = runBlocking {
+        val audio = byteArrayOf(1, 2, 3)
+        val backend = Backend(continuable = true)
+        val diagnostics = mutableListOf<String>()
+        val draft = generateWithBackend(backend, audio, summaryLog = diagnostics)
+        assertEquals(2, backend.requests.size)
+        assertEquals(1, backend.continuationPrompts.size)
+        val correction = backend.continuationPrompts.single()
+        assertTrue(correction.startsWith("\nThe previous output contained an invalid tool call."))
+        assertEquals(listOf(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO),
+            backend.continuationModes)
+        assertFalse(correction.contains(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
+        assertSame(audio, backend.requests.first().audio)
+        assertEquals(correction, backend.requests.last().prompt)
+        assertTrue(diagnostics.contains("Rejected tool retry path=continuation"))
+        assertEquals("A fresh answer.", draft.generated.text)
+    }
+
+    @Test fun nonContinuableRejectedToolRetryRecordsReasonAndReseedsCertifiedMode() = runBlocking {
+        val diagnostics = mutableListOf<String>()
+        val backend = Backend(continuable = false, blockReason = "confirmed_history_rebuild_required")
+        val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3), summaryLog = diagnostics)
+        assertTrue(diagnostics.any { it ==
+            "Rejected tool retry path=reset_reseed reason=confirmed_history_rebuild_required" })
+        assertTrue(backend.continuationPrompts.isEmpty())
+        assertTrue(backend.requests.last().prompt.contains("The previous output contained an invalid tool call."))
+        assertTrue(backend.requests.last().audio?.contentEquals(byteArrayOf(1, 2, 3)) == true)
+        assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+            backend.liveConversationModeTag)
+        assertEquals("A fresh answer.", draft.generated.text)
+    }
+
+    @Test fun continuationFailureBeforeOutputFallsBackToVisibleResetAndReseed() = runBlocking {
+        val diagnostics = mutableListOf<String>()
+        val backend = Backend(continuable = true, failContinuationBeforeOutput = true)
+        val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3), summaryLog = diagnostics)
+        assertTrue(diagnostics.contains("Rejected tool retry path=continuation"))
+        assertTrue(diagnostics.any { it ==
+            "Rejected tool retry path=reset_reseed reason=continuation_failed_before_output:IllegalStateException" })
+        assertTrue(backend.requests.last().prompt.contains("invalid tool call"))
+        assertEquals("A fresh answer.", draft.generated.text)
+    }
+
+    @Test fun directAudioReadTurnUsesChatFolderAndDoesNotSubmitTheSupersededNoToolsSentence() = runBlocking {
         val events = mutableListOf<String>()
         val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
             backend = Backend(events, emitToolCallWhenDisabled = false,
@@ -566,22 +690,39 @@ class ConversationGenerationTest {
                 actIntended = false))
         assertEquals("A fresh answer.", draft.generated.text)
         assertEquals(1, backend.requests.size)
-        assertEquals(listOf(true), backend.tools)
+        assertEquals(listOf(false), backend.tools)
         assertFalse(draft.answer.toolCallsAllowed)
-        assertEquals(listOf("tools:true", "generate"), events)
+        assertFalse(backend.requests.single().prompt.contains("Answer the user's current message directly as normal text. Do not call a tool."))
+        assertEquals(listOf("tools:false", "generate"), events)
     }
 
     @Test fun directAudioColdVerdictDoesNotAuthorizeTools() = runBlocking {
         val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
             asrTranscript = "What time is it?", frontDoor = frontDoorVerdict(cold = true))
-        assertTrue(backend.tools.first())
+        assertFalse(backend.tools.first())
         assertFalse(draft.answer.toolCallsAllowed)
+        assertFalse(backend.requests.first().prompt.contains("Answer the user's current message directly as normal text. Do not call a tool."))
+    }
+
+    @Test fun directAudioFolderReplacesTheSupersededNoToolsInstructionPolicy() {
+        val read = frontDoorVerdict(toolsOffered = false, actIntended = false)
+        val chatFolder = ToolFolders.pick(true, read.label, read.actIntended, read.toolsOffered,
+            null, false, "Tell me about Saturn")
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT, chatFolder)
+        assertTrue(ToolFolders.declaredNames(chatFolder).isEmpty())
+        val ready = ActionTurnPlan.Ready(listOf(
+            ActionTurnPlan.Step(ActionRequest("open_app", mapOf("app" to "Maps")), "Open Maps")))
+        val actionFolder = ToolFolders.pick(true, read.label, read.actIntended, read.toolsOffered,
+            ready.steps.first().request.name, false, "Open Maps")
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.PHONE, actionFolder)
+        assertTrue("open_app" in ToolFolders.declaredNames(actionFolder))
     }
 
     @Test fun directAudioSubmissionDoesNotCarryTheRequestBoilerplateAsUserPromptText() = runBlocking {
         val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3), asrTranscript = null)
         assertFalse(backend.requests.first().prompt.contains(
             com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
+        assertFalse(backend.requests.first().prompt.contains("Answer the user's current message directly as normal text. Do not call a tool."))
         assertTrue(draft.answer.invocation.userText is ConversationUserText.AudioOnly)
     }
 

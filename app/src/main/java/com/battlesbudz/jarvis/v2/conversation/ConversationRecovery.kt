@@ -19,6 +19,12 @@ internal class ConversationRecovery(
     private val automaticFallbackQuery: (String) -> String,
     private val diagnostics: ConversationDiagnostics
 ) {
+    private suspend fun resetForRecovery(answer: ConversationAnswer, reason: String) {
+        resetNative(reason)
+        if (answer.directAudio) answer.engine.certifyAfterOwnerReset(
+            answer.certifiedNativeMode, answer.certifiedToolFolder)
+    }
+
     suspend fun recover(draft: ConversationDraft) {
         // M7 turn guard: every stage below can reset the shared native
         // conversation (resetNative) or regenerate into it. Each stage
@@ -65,7 +71,7 @@ internal class ConversationRecovery(
             // This pass is internal and never reaches the user. It
             // catches confident-looking entity or historical errors
             // that phrase matching cannot detect.
-            resetNative("recovery_factuality_before")
+            resetForRecovery(answer, "recovery_factuality_before")
             engine.benchmarkPurpose = PipelineBenchmarkPurpose.DRAFT
             val verdict = engine.generate(answer.certifiedNativeMode,
                 prompt = factualityVerifier.buildPrompt(prompt, localAnswer),
@@ -75,7 +81,7 @@ internal class ConversationRecovery(
             verifierRequestsLookup = factualityVerifier.requestsLookup(verdict.text)
             // The verifier is an isolated internal pass. Do not leave
             // its prompt in the user conversation.
-            resetNative("recovery_factuality_cleanup")
+            resetForRecovery(answer, "recovery_factuality_cleanup")
             draft.containsCurrentTurn = false
         }
         val shouldUseAutomaticFallback =
@@ -88,7 +94,7 @@ internal class ConversationRecovery(
             val fallbackContext = references.fetch(fallbackQuery)
             reply.lookupMs += (System.nanoTime() - fallbackStarted) / 1_000_000
             if (!fallbackContext.isNullOrBlank()) {
-                resetNative("recovery_reference_fallback")
+                resetForRecovery(answer, "recovery_reference_fallback")
                 val fallbackPrompt = buildSeedPrompt(answer, prompt) + "\n\n" + fallbackContext
                 engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
                 draft.generated = if (directAudio) {
@@ -125,7 +131,7 @@ internal class ConversationRecovery(
             ToolCallMarkup.contains(draft.generated.text)
         if (draft.rawControlOutput) {
             // Do not carry protocol text into the next turn.
-            resetNative("recovery_discard_control_context")
+            resetForRecovery(draft.answer, "recovery_discard_control_context")
             draft.containsCurrentTurn = false
         }
     }
@@ -164,7 +170,7 @@ internal class ConversationRecovery(
                         "user=${prompt.take(1_000)}\n" +
                         "lookupQuery=${retryQuery.take(1_000)}"
                 )
-                resetNative("recovery_reference_retry")
+                resetForRecovery(answer, "recovery_reference_retry")
                 voiceRepetitionGuard?.discardPending()
                 val retryPrompt = buildSeedPrompt(answer, prompt) + "\n\n" + retryContext + "\n\n" +
                     "The previous draft was not acceptable. Answer from the reference evidence above. Do not mention your knowledge base or ask whether to search."
@@ -205,7 +211,7 @@ internal class ConversationRecovery(
                 "Reference evidence unavailable; regenerating from local knowledge\\n" +
                     "user=${prompt.take(1_000)}"
             )
-            resetNative("recovery_knowledge_fallback")
+            resetForRecovery(answer, "recovery_knowledge_fallback")
             voiceRepetitionGuard?.discardPending()
             val knowledgePrompt = buildSeedPrompt(answer, prompt) + "\n\n" +
                 "The previous draft was not acceptable because it declined to answer. " +
@@ -275,7 +281,7 @@ internal class ConversationRecovery(
                 diagnostics.important("Voice repetition blocked: sentences=${voiceRepetitionGuard.suppressedSentences}; streaming one bounded read-only repair.")
                 val repairStarted = System.nanoTime()
                 val beforeRepair = voiceRepetitionGuard.text.length
-                resetNative("recovery_repetition_guard")
+                resetForRecovery(answer, "recovery_repetition_guard")
                 draft.containsCurrentTurn = false
                 try {
                     val repairPrompt = buildSeedPrompt(answer, prompt) +
@@ -284,9 +290,9 @@ internal class ConversationRecovery(
                         "Give a NEW direct answer to the CURRENT question in one or two sentences. " +
                         "Already delivered opening: ${voiceRepetitionGuard.text.take(600)}. Continue without repeating it. " +
                         "Do not recap, apologize, quote earlier sentences, or call tools. " +
-                        "Resolve follow-ups using the dialogue above. " + AnswerQualityPolicy.repairInstruction("repetition_or_unhelpful_draft")
-                    // Disable native tool production as well as keeping repair outside dispatch.
-                    engine.ensureMode(if (directAudioComparison) com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+                        "Resolve follow-ups using the dialogue above. " + AnswerQualityPolicy.repairInstruction("repetition_or_unhelpful_draft"))
+                    // Re-certify the exact mode and folder after the reset.
+                    engine.ensureMode(answer.certifiedNativeMode, answer.certifiedToolFolder)
                     engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
                     val repair = VoiceRepetitionRepair.run(voiceRepetitionGuard) { emit ->
                         if (directAudioComparison) engine.generateAudio(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
@@ -300,7 +306,7 @@ internal class ConversationRecovery(
                 catch (error: Exception) {
                     diagnostics.record("Voice repetition repair failed: ${error.message}")
                 } finally {
-                    resetNative("recovery_repetition_retry")
+                    resetForRecovery(answer, "recovery_repetition_retry")
                     draft.containsCurrentTurn = false
                 }
                 if (voiceRepetitionGuard.text.length == beforeRepair) {
@@ -337,7 +343,7 @@ internal class ConversationRecovery(
         if (!AudioAccessRefusal.isRefusal(draft.cleanedResponse)) return
         if ((answer.repetitionGuard?.acceptedSentences ?: 0) > 0) return
         val engine = answer.engine
-        resetNative("recovery_audio_access_refusal")
+        resetForRecovery(answer, "recovery_audio_access_refusal")
         answer.repetitionGuard?.discardPending()
         val prompt = buildSeedPrompt(answer, if (answer.directAudio) "" else answer.invocation.prompt) +
             AudioAccessRefusal.CORRECTION
@@ -345,7 +351,7 @@ internal class ConversationRecovery(
         // native mode. Preserve that exact mode across the reset rather than
         // reconstructing it from the audio flag and silently dropping an
         // enabled tool configuration on a non-direct-audio turn.
-        engine.ensureMode(answer.certifiedNativeMode)
+        engine.ensureMode(answer.certifiedNativeMode, answer.certifiedToolFolder)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         // Resubmit the retained audio itself, as the original generation's
         // retry does, instead of asking for an answer about audio the model
@@ -423,14 +429,14 @@ internal class ConversationRecovery(
             return
         }
         val engine = answer.engine
-        resetNative("recovery_vision_perception_claim")
+        resetForRecovery(answer, "recovery_vision_perception_claim")
         answer.repetitionGuard?.discardPending()
         val prompt = buildSeedPrompt(answer, if (answer.directAudio) "" else answer.invocation.prompt) +
             VisionPerceptionClaim.CORRECTION
         // Keep the exact turn mode across the recovery reset. This backstop
         // changes answer text only; it must not silently reshape a session
         // certified by the generation owner.
-        engine.ensureMode(answer.certifiedNativeMode)
+        engine.ensureMode(answer.certifiedNativeMode, answer.certifiedToolFolder)
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val voiceAudio = answer.invocation.voiceAudio
         val regenerated = if (answer.directAudio && voiceAudio != null) {

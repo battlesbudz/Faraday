@@ -39,7 +39,9 @@ internal data class ConversationInvocation(
      * tool-intent gate can check a model-emitted plan against. Null or
      * blank when no transcript exists for the turn.
      */
-    val asrTranscript: String? = null
+    val asrTranscript: String? = null,
+    /** Final sealed-capture timing belongs to this accepted turn, not process-global state. */
+    val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null
 ) {
     val userText: ConversationUserText
         get() = if (directVoiceAudio) ConversationUserText.AudioOnly(replyIdentity ?: "unknown_capture")

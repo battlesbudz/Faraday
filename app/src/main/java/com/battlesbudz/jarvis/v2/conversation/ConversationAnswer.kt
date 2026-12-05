@@ -42,7 +42,10 @@ internal data class ConversationAnswer(
     /** Certified by the session owner before the turn prompt is assembled. */
     var certifiedNativeMode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode =
         com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
-    /** The certified per-turn verdict; direct audio's native config keeps tools available across the call. */
+    /** Folder is turn-scoped and must survive every recovery reset/retry. */
+    var certifiedToolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder =
+        com.battlesbudz.jarvis.v2.actions.ToolFolder.FAILOPEN_ALL
+    /** The certified per-turn verdict. */
     var toolCallsAllowed: Boolean = false
     /** Audio refusal quarantine is created with the stream before this answer is assembled. */
     var audioRefusalStreamGate: AudioRefusalStreamGate? = null

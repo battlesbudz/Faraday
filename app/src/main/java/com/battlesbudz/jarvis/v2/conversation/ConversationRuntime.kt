@@ -171,7 +171,8 @@ internal class ConversationCoordinator(
                 progress("Preparing the local model", 2)
                 val backend = modelSession.prepare(input.imageUri != null, input.audioUri != null, input.voiceAudio != null, reply)
                 ownedBackend = backend
-                val timings = ConversationInferenceTelemetry(input, callbacks, reply, diagnostics)
+                val timings = ConversationInferenceTelemetry(input, callbacks, reply, diagnostics,
+                    modelSession::callTextTtft, modelSession::rememberCallTextTtft)
                 telemetry = timings
                 progress(when {
                     input.imageUri != null -> "Working with your attached image"

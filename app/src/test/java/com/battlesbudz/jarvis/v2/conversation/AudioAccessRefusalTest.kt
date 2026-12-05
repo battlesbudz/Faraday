@@ -107,7 +107,8 @@ class AudioAccessRefusalTest {
             toolsEnabled = enabled
             return changed
         }
-        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode): Boolean {
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
             if (liveConversationModeTag == mode) return false
             setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
                 mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)

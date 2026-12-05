@@ -7615,3 +7615,18 @@ sets its refresh-loop flag on `ON_CREATE` even when the injected owner is only
 seeds `MediaStore.Downloads` through insert/write, but Robolectric does not
 provide the inserted bytes to `ModelStore.importModel`'s subsequent
 `openInputStream` copy. No alternate import route is substituted.
+
+## Direct-audio shape and rejected-draft continuation — 5 December 2026
+
+Native speculation now certifies `DIRECT_AUDIO` before submitting its sealed
+candidate, keeping the fixed voice system instruction and tool declarations
+aligned with the authoritative answer pass. Explicit no-tools front-door
+verdicts place the existing no-tool correction on the first user submission.
+Generation guard retries continue on the live native conversation with only
+their correction when the backend reports a healthy, non-quarantined session;
+otherwise diagnostics name the reset-and-reseed path and its reason, and the
+retry restores the certified mode before submitting the full input. Recovery
+resets likewise restore the direct-audio certificate. Added/changed JVM
+coverage is listed in the Workstream 2 handoff; this snapshot was not built or
+tested per the task constraint. Real-model, physical-audio and device-session
+continuity evidence remains unverified.
