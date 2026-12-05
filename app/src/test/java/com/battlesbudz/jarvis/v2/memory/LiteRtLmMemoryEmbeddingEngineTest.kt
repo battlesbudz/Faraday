@@ -1,8 +1,10 @@
 package com.battlesbudz.jarvis.v2.memory
 
+import com.battlesbudz.jarvis.v2.diagnostics.EngineBackendLog
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -72,7 +74,7 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         }
     }
 
-    private fun harness(runtime: FakeRuntime = FakeRuntime(), failCreate: Boolean = false): Harness {
+    private fun harness(runtime: FakeRuntime = FakeRuntime(), createError: Exception? = null): Harness {
         val h = Harness(runtime)
         h.spec = testSpec
         h.engine = LiteRtLmMemoryEmbeddingEngine(
@@ -80,14 +82,20 @@ class LiteRtLmMemoryEmbeddingEngineTest {
             testSpec,
             EmbeddingRuntimeFactory { _, _ ->
                 h.createCalls++
-                if (failCreate) throw IllegalStateException("no native lib")
+                createError?.let { throw it }
                 runtime
             },
         )
         return h
     }
 
+    private fun backendRecordsForModel(): List<JSONObject> = EngineBackendLog.json().let { array ->
+        (0 until array.length()).map { array.getJSONObject(it) }
+            .filter { it.getString("modelId") == testSpec.id }
+    }
+
     @Test fun missingModelReportsUnavailableWithReasonAndEmbedThrows() {
+        val recordsBefore = backendRecordsForModel().size
         val h = harness()
         assertFalse(h.engine.available)
         assertEquals("Embedding model is not installed.", h.engine.unavailableReason)
@@ -95,9 +103,11 @@ class LiteRtLmMemoryEmbeddingEngineTest {
             h.engine.embed("title: none | text: x", EmbeddingRole.DOCUMENT)
         }
         assertEquals(0, h.createCalls)
+        assertEquals(recordsBefore, backendRecordsForModel().size)
     }
 
     @Test fun wrongLengthFileIsNotInstalledAndRuntimeIsNeverCreated() {
+        val recordsBefore = backendRecordsForModel().size
         val h = harness()
         h.install(ByteArray(64) { 1 })
         assertFalse(h.engine.available)
@@ -105,9 +115,11 @@ class LiteRtLmMemoryEmbeddingEngineTest {
             h.engine.embed("x", EmbeddingRole.DOCUMENT)
         }
         assertEquals(0, h.createCalls)
+        assertEquals(recordsBefore, backendRecordsForModel().size)
     }
 
     @Test fun corruptModelFailsIntegrityBeforeAnyRuntimeCreation() {
+        val recordsBefore = backendRecordsForModel().size
         val h = harness()
         h.install(ByteArray(modelBytes.size) { 9 })
         // Presence (length) passes, so the cheap availability check is optimistic;
@@ -118,12 +130,14 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         }
         assertTrue(error.message!!.contains("integrity"))
         assertEquals(0, h.createCalls)
+        assertEquals(recordsBefore, backendRecordsForModel().size)
         // Not latched: replacing the file with the pinned bytes recovers the engine.
         h.install(modelBytes)
         assertEquals(768, h.engine.embed("x", EmbeddingRole.DOCUMENT).size)
     }
 
     @Test fun installedModelEmbedsAtModelWidthAndReusesOneRuntime() {
+        val recordsBefore = backendRecordsForModel().size
         val h = harness()
         h.install(modelBytes)
         assertTrue(h.engine.available)
@@ -133,16 +147,44 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         h.engine.embed("task: search result | query: where do I live", EmbeddingRole.QUERY)
         assertEquals(1, h.createCalls)
         assertEquals(2, h.runtime.embedCalls)
+        val recordsAfter = backendRecordsForModel()
+        assertEquals(recordsBefore + 1, recordsAfter.size)
+        val created = recordsAfter.last()
+        assertEquals("GPU", created.getString("requestedTextBackend"))
+        assertEquals("NONE", created.getString("requestedVisionBackend"))
+        assertEquals("NONE", created.getString("requestedAudioBackend"))
+        assertEquals("INITIALIZED", created.getString("outcome"))
+        val matchingLines = EngineBackendLog.lines().filter { it.contains("model=${testSpec.id} ") }
+        assertEquals(recordsAfter.size, matchingLines.size)
+        assertTrue(matchingLines.last().contains("text=GPU vision=NONE audio=NONE"))
+        assertTrue(matchingLines.last().endsWith("result=INITIALIZED"))
     }
 
     @Test fun runtimeStartFailureLatchesAndStopsRetrying() {
-        val h = harness(failCreate = true)
+        val recordsBefore = backendRecordsForModel().size
+        val creationError = IllegalArgumentException("distinctive GPU creation failure")
+        val h = harness(createError = creationError)
         h.install(modelBytes)
-        assertThrows(EmbeddingEngineUnavailable::class.java) { h.engine.embed("x", EmbeddingRole.DOCUMENT) }
+        val unavailable = assertThrows(EmbeddingEngineUnavailable::class.java) {
+            h.engine.embed("x", EmbeddingRole.DOCUMENT)
+        }
         assertFalse(h.engine.available)
-        assertNotNull(h.engine.unavailableReason)
+        assertEquals("Embedding runtime failed to start (IllegalArgumentException).", unavailable.message)
+        assertEquals(unavailable.message, h.engine.unavailableReason)
         assertThrows(EmbeddingEngineUnavailable::class.java) { h.engine.embed("x", EmbeddingRole.DOCUMENT) }
         assertEquals(1, h.createCalls)
+        val recordsAfter = backendRecordsForModel()
+        assertEquals(recordsBefore + 1, recordsAfter.size)
+        val failed = recordsAfter.last()
+        assertEquals("GPU", failed.getString("requestedTextBackend"))
+        assertEquals("NONE", failed.getString("requestedVisionBackend"))
+        assertEquals("NONE", failed.getString("requestedAudioBackend"))
+        assertEquals("FAILED", failed.getString("outcome"))
+        assertEquals("IllegalArgumentException", failed.getString("errorClass"))
+        assertEquals("distinctive GPU creation failure", failed.getString("errorMessage"))
+        val failureLine = EngineBackendLog.lines().last { it.contains("model=${testSpec.id} ") }
+        assertTrue(failureLine.contains("text=GPU vision=NONE audio=NONE"))
+        assertTrue(failureLine.endsWith("result=FAILED error=IllegalArgumentException: distinctive GPU creation failure"))
     }
 
     @Test fun wrongWidthOutputFailsTheEngineInsteadOfFlowingDownstream() {

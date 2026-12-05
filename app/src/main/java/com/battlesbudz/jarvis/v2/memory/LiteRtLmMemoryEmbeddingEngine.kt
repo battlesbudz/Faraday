@@ -5,6 +5,7 @@ import com.google.ai.edge.litertlm.EmbeddingEngine
 import com.google.ai.edge.litertlm.EmbeddingEngineConfig
 import com.google.ai.edge.litertlm.EmbeddingOptions
 import com.google.ai.edge.litertlm.InputData
+import com.battlesbudz.jarvis.v2.diagnostics.EngineBackendLog
 import java.io.File
 
 /**
@@ -24,12 +25,12 @@ internal interface EmbeddingRuntime {
     fun close()
 }
 
-/** Production runtime: the LiteRT-LM [EmbeddingEngine] on the CPU backend. */
+/** LiteRT-LM [EmbeddingEngine] on GPU (GPU-or-fail): initialize() failures are recorded and surfaced; no CPU retry. */
 internal class LiteRtEmbeddingRuntime(modelFile: File, maxInputLength: Int) : EmbeddingRuntime {
     private val engine = EmbeddingEngine(
         EmbeddingEngineConfig(
             modelPath = modelFile.absolutePath,
-            backend = Backend.CPU(),
+            backend = Backend.GPU(),
             maxInputLength = maxInputLength,
         ),
     )
@@ -48,8 +49,9 @@ internal class LiteRtEmbeddingRuntime(modelFile: File, maxInputLength: Int) : Em
 
 /**
  * Production [MemoryEmbeddingEngine] over the LiteRT-LM embedding runtime
- * (EmbeddingGemma 2 text tower). CPU backend only: the chip-specific NPU artifact
- * stays unpinned, per the Unit 1.5 spike.
+ * (EmbeddingGemma 2 text tower). GPU-or-fail: GPU is requested, the bundle declares
+ * no backend constraint, and creation failure is recorded and latches the engine
+ * unavailable, with no CPU retry.
  *
  * Honesty rules mirror the rest of the memory stack: nothing is fabricated. The
  * engine reports unavailable until the pinned model file is installed; integrity
@@ -129,10 +131,18 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
         val created = try {
             runtimeFactory.create(file, MAX_INPUT_LENGTH)
         } catch (error: Exception) {
+            recordCreation(EngineBackendLog.Outcome.FAILED, error)
             throw fail("Embedding runtime failed to start (${error.javaClass.simpleName}).")
         }
+        recordCreation(EngineBackendLog.Outcome.INITIALIZED)
         runtime = created
         return created
+    }
+
+    private fun recordCreation(outcome: EngineBackendLog.Outcome, error: Throwable? = null) {
+        runCatching {
+            EngineBackendLog.record(spec.id, "GPU", "NONE", "NONE", outcome, error)
+        }
     }
 
     private fun fail(reason: String): EmbeddingEngineUnavailable {
