@@ -157,14 +157,14 @@ class SmartTurnCaptureObserverTest {
         val owner = SmartTurnCallOwner {
             SmartTurnShadow({ if (created.incrementAndGet() == 1) first else second }, true, TimeUnit.SECONDS.toNanos(2))
         }
-        fun begin(call: String, enabled: Boolean = true) = owner.beginCapture(call, "turn-$call", 1,
-            enabled, File("synthetic-model"), telemetry, { true }, { null })
+        fun begin(call: String) = owner.beginCapture(call, "turn-$call", 1,
+            File("synthetic-model"), telemetry, { true }, { null })
         try {
             val observer = requireNotNull(begin("first"))
             observer.onPcm(ByteArray(3200), 1600); observer.onFrame(frame(System.nanoTime()))
             assertTrue(first.entered.await(1, TimeUnit.SECONDS))
             owner.closeCall("first")
-            assertNull(begin("second")); assertNull(begin("second", false)); assertNull(begin("second"))
+            assertNull(begin("second")); assertNull(begin("second")); assertNull(begin("second"))
             assertEquals(1, created.get())
             first.release.countDown(); assertTrue(first.closed.await(1, TimeUnit.SECONDS))
             var replacement: com.battlesbudz.jarvis.v2.voice.CaptureShadowObserver? = null
@@ -175,20 +175,19 @@ class SmartTurnCaptureObserverTest {
             assertEquals(2, created.get())
         } finally { first.release.countDown(); owner.close() }
     }
-    @Test fun disabledMissingModelAndDisposedRuntimeNeverCreateWorker() {
+    @Test fun missingModelAndDisposedRuntimeNeverCreateWorker() {
         val telemetry = Telemetry(); val owner = SmartTurnCallOwner { error("must not create worker") }
-        assertNull(owner.beginCapture("call", "turn", 1, false, File("fixture"), telemetry, { true }, { null }))
-        assertNull(owner.beginCapture("call", "turn", 1, true, null, telemetry, { true }, { null }))
+        assertNull(owner.beginCapture("call", "turn", 1, null, telemetry, { true }, { null }))
         owner.close()
-        assertNull(owner.beginCapture("call", "turn", 1, true, File("fixture"), telemetry, { true }, { null }))
+        assertNull(owner.beginCapture("call", "turn", 1, File("fixture"), telemetry, { true }, { null }))
         assertEquals("runtime_disposed", telemetry.strings["smart_turn_mode"])
     }
     @Test fun oldCaptureCloseCannotInvalidateReplacementWithinSameCall() {
         val backend = Backend(); val telemetry = Telemetry()
         val owner = SmartTurnCallOwner { SmartTurnShadow({ backend }, true, TimeUnit.SECONDS.toNanos(2)) }
         try {
-            val old = owner.beginCapture("call", "old", 1, true, File("fixture"), telemetry, { true }, { null })!!
-            val fresh = owner.beginCapture("call", "fresh", 2, true, File("fixture"), telemetry, { true }, { null })!!
+            val old = owner.beginCapture("call", "old", 1, File("fixture"), telemetry, { true }, { null })!!
+            val fresh = owner.beginCapture("call", "fresh", 2, File("fixture"), telemetry, { true }, { null })!!
             old.close(); old.onInvalidated("late_finalizer")
             fresh.onPcm(ByteArray(3200), 1600); fresh.onFrame(frame(System.nanoTime()))
             assertTrue(backend.entered.await(1, TimeUnit.SECONDS))
@@ -198,8 +197,8 @@ class SmartTurnCaptureObserverTest {
         val backend = Backend(); val telemetry = Telemetry()
         val owner = SmartTurnCallOwner { SmartTurnShadow({ backend }, true, TimeUnit.SECONDS.toNanos(2)) }
         try {
-            val current = owner.beginCapture("new", "new-turn", 2, true, File("fixture"), telemetry, { true }, { null })!!
-            assertNull(owner.beginCapture("old", "old-turn", 1, true, File("fixture"), telemetry, { false }, { null }))
+            val current = owner.beginCapture("new", "new-turn", 2, File("fixture"), telemetry, { true }, { null })!!
+            assertNull(owner.beginCapture("old", "old-turn", 1, File("fixture"), telemetry, { false }, { null }))
             current.onPcm(ByteArray(3200), 1600); current.onFrame(frame(System.nanoTime()))
             assertTrue(backend.entered.await(1, TimeUnit.SECONDS))
         } finally { owner.close() }
@@ -239,34 +238,34 @@ class SmartTurnCaptureObserverTest {
     @Test fun optionalWorkerConstructionFailureLeavesVoiceAvailable() {
         val telemetry = Telemetry()
         val owner = SmartTurnCallOwner { throw IllegalStateException("fixture") }
-        assertNull(owner.beginCapture("call", "turn", 1, true, File("fixture"), telemetry, { true }, { null }))
+        assertNull(owner.beginCapture("call", "turn", 1, File("fixture"), telemetry, { true }, { null }))
         assertEquals("unavailable_optional_setup", telemetry.strings["smart_turn_mode"])
         owner.close()
     }
 
-    @Test fun sealedFollowupRetainsBackendButDisableMissingModelAndChangedCallStillRevoke() {
-        for (reason in listOf("disabled", "model_missing", "new_call")) {
+    @Test fun sealedFollowupRetainsBackendButMissingModelAndChangedCallStillRevoke() {
+        for (reason in listOf("model_missing", "new_call")) {
             val backend = Backend(); val created = AtomicInteger(); val telemetry = Telemetry()
             val owner = SmartTurnCallOwner {
                 created.incrementAndGet()
                 SmartTurnShadow({ backend }, true)
             }
             try {
-                val first = owner.beginCapture("call", "first", 1, true, File("fixture"), telemetry, { true }, { null })!!
+                val first = owner.beginCapture("call", "first", 1, File("fixture"), telemetry, { true }, { null })!!
                 first.onPcm(ByteArray(3200), 1600); first.onFrame(frame(System.nanoTime()))
                 assertTrue(backend.entered.await(1, TimeUnit.SECONDS))
                 waitFor { telemetry.numbers["smart_turn_0_actual_worker_wall_ms"] != null }
-                assertNull(owner.beginCapture("call", "sealed", 0, true, File("fixture"), telemetry,
+                assertNull(owner.beginCapture("call", "sealed", 0, File("fixture"), telemetry,
                     { true }, { null }, observeCapture = false))
                 assertEquals("ineligible_sealed_capture", telemetry.strings["smart_turn_mode"])
                 assertEquals(1L, backend.closed.count)
-                val next = owner.beginCapture("call", "followup", 0, true, File("fixture"), telemetry, { true }, { null })!!
+                val next = owner.beginCapture("call", "followup", 0, File("fixture"), telemetry, { true }, { null })!!
                 waitFor { backend.calls.get() == 1 }
                 next.onPcm(ByteArray(3200), 1600); next.onFrame(frame(System.nanoTime()))
                 waitFor { backend.calls.get() == 2 }
                 assertEquals(1, created.get())
                 owner.beginCapture(if (reason == "new_call") "other" else "call", "sealed-2", 0,
-                    reason != "disabled", if (reason == "model_missing") null else File("fixture"), telemetry,
+                    if (reason == "model_missing") null else File("fixture"), telemetry,
                     { true }, { null }, observeCapture = false)
                 assertTrue("$reason must close the retained worker", backend.closed.await(1, TimeUnit.SECONDS))
                 assertEquals(1, created.get())
