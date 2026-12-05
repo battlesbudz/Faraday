@@ -781,7 +781,7 @@ class ConversationGenerationTest {
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
         val wav = WavEncoder.pcm16Mono(full, 16000)
-        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
+        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver(resets = { resets++ }),
             NativeVoicePromptPreview(promotionText) { true }, { true }, { true })
         val proposal = NativePauseProposal("turn", 1, 1, 2, 300, pcm)
         assertTrue(candidate.onProposal(proposal))
@@ -799,7 +799,7 @@ class ConversationGenerationTest {
     @Test fun toolPhaseSettlesOutstandingSpeculationBeforeMutation() = runBlocking {
         var resets = 0
         val pcm = byteArrayOf(1, 0, 2, 0)
-        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
+        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver(resets = { resets++ }),
             NativeVoicePromptPreview("unused") { true }, { true }, { true })
         assertTrue(candidate.onProposal(NativePauseProposal("turn", 1, 1, 2, 300, pcm)))
         // Never confirmed or promoted: the speculation is still outstanding
