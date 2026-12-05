@@ -46,7 +46,7 @@ android {
 
 dependencies {
     // core/src/commonMain (fork core/build.gradle.kts, commonMain block)
-    implementation("org.jetbrains.kotlinx:kotlinx-atomicfu:0.33.0")
+    implementation("org.jetbrains.kotlinx:atomicfu:0.33.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     api("com.google.genai:google-genai-kotlin:2.4.0")
@@ -60,6 +60,16 @@ dependencies {
     implementation("org.reactivestreams:reactive-streams:1.0.4")
     // core/src/androidMain
     implementation("com.google.auth:google-auth-library-oauth2-http:1.48.0")
+    // Fork core/build.gradle.kts commonJvmAndroidMain: ktor client is an
+    // implementation dependency there. Declaring it at the fork's 3.4.3
+    // also lifts google-genai-kotlin's transitive ktor 3.0.3 to 3.4.3 by
+    // newest-wins — the same resolution the fork's own build produces —
+    // and keeps the compileOnly ktor-http 3.4.3 above consistent with the
+    // runtime classpath (AGP consistent resolution made 3.0.3 strict when
+    // these were missing; first spike build failed on exactly that).
+    implementation("io.ktor:ktor-client-core:3.4.3")
+    implementation("io.ktor:ktor-client-java:3.4.3")
+    implementation("io.ktor:ktor-client-okhttp:3.4.3")
     implementation("androidx.room:room-runtime:2.8.4")
     implementation("androidx.room:room-ktx:2.8.4")
     implementation("androidx.appsearch:appsearch:1.1.0")
@@ -68,5 +78,4 @@ dependencies {
     // compileOnly upstream, mirrored: consumers are not forced onto these.
     compileOnly("androidx.appfunctions:appfunctions:1.0.0-beta01")
     compileOnly("io.modelcontextprotocol:kotlin-sdk-client:0.15.0")
-    compileOnly("io.ktor:ktor-client-okhttp:3.4.3")
 }
