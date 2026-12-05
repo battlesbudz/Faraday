@@ -290,7 +290,7 @@ internal class ConversationRecovery(
                         "Give a NEW direct answer to the CURRENT question in one or two sentences. " +
                         "Already delivered opening: ${voiceRepetitionGuard.text.take(600)}. Continue without repeating it. " +
                         "Do not recap, apologize, quote earlier sentences, or call tools. " +
-                        "Resolve follow-ups using the dialogue above. " + AnswerQualityPolicy.repairInstruction("repetition_or_unhelpful_draft"))
+                        "Resolve follow-ups using the dialogue above. " + AnswerQualityPolicy.repairInstruction("repetition_or_unhelpful_draft")
                     // Re-certify the exact mode and folder after the reset.
                     engine.ensureMode(answer.certifiedNativeMode, answer.certifiedToolFolder)
                     engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
