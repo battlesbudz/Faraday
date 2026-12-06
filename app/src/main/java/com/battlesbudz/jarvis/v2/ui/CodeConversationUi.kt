@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -298,13 +299,7 @@ private fun CodeActiveProjectBar(
     }
     Row {
         TextButton(onClick = onOpenPicker, modifier = Modifier.testTag("code_switch_project")) { Text("Projects") }
-        Text(
-            project.name,
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(top = 10.dp),
-        )
+        CodeProjectTitle(project.name)
         TextButton(
             onClick = onOpenPreview,
             modifier = Modifier.testTag("code_preview_open"),
@@ -396,6 +391,15 @@ private fun CodeLiveBuildView(progress: CodeRoundProgress?, elapsedSeconds: Int)
         }
     }
 }
+
+@Composable
+private fun RowScope.CodeProjectTitle(name: String) = Text(
+    name,
+    style = MaterialTheme.typography.titleMedium,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+    modifier = Modifier.weight(1f).padding(top = 10.dp),
+)
 
 /** How much of the streaming file body the live view keeps on screen. */
 private const val LIVE_CONTENT_TAIL_CHARS = 12_000
@@ -662,13 +666,7 @@ fun CodePreviewViewer(
             } else {
                 Column(Modifier.fillMaxSize().padding(8.dp)) {
                     Row {
-                        Text(
-                            project.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(top = 10.dp),
-                        )
+                        CodeProjectTitle(project.name)
                         TextButton(
                             onClick = {
                                 scope.launch {
