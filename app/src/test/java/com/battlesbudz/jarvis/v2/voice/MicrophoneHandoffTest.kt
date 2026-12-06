@@ -110,4 +110,33 @@ class MicrophoneHandoffTest {
             assertFalse(MicrophoneHandoff.consumeRequest())
         } finally { MicrophoneHandoff.unregisterRecorder(recorder) }
     }
+    @Test fun ownSessionRegistryRetainsRecentlyReleasedSessions() {
+        MicrophoneHandoff.registerOwnSession(41)
+        assertTrue(MicrophoneHandoff.ownSessionIds().contains(41))
+        MicrophoneHandoff.unregisterOwnSession(41)
+        assertTrue(MicrophoneHandoff.ownSessionIds().contains(41))
+        MicrophoneHandoff.registerOwnSession(0)
+        MicrophoneHandoff.registerOwnSession(-3)
+        assertFalse(MicrophoneHandoff.ownSessionIds().contains(0))
+        assertFalse(MicrophoneHandoff.ownSessionIds().contains(-3))
+    }
+    @Test fun boundedAwaitTimesOutNamingHolder() = runBlocking {
+        MicrophoneHandoff.setHolderDescription("com.example.recorder")
+        MicrophoneHandoff.interrupted.value = true
+        try {
+            val error = try {
+                MicrophoneHandoff.awaitAvailable(300)
+                fail("Expected microphone wait to time out")
+                null
+            } catch (error: MicrophoneUnavailableException) { error }
+            assertTrue(error!!.message!!.contains("com.example.recorder"))
+        } finally {
+            MicrophoneHandoff.interrupted.value = false
+            MicrophoneHandoff.setHolderDescription(null)
+        }
+    }
+    @Test fun boundedAwaitReturnsWhenClear() = runBlocking {
+        MicrophoneHandoff.interrupted.value = false
+        MicrophoneHandoff.awaitAvailable(300)
+    }
 }
