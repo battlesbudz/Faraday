@@ -95,7 +95,8 @@ internal class VoiceTurnPreparation(
             call.status("Paused — microphone off. Tap Resume microphone to listen again.")
             kotlinx.coroutines.delay(250)
         }
-        com.battlesbudz.jarvis.v2.voice.MicrophoneInterruptionMonitor.awaitAvailable()
+        com.battlesbudz.jarvis.v2.voice.MicrophoneHandoff.awaitAvailable(
+            com.battlesbudz.jarvis.v2.voice.MicrophoneInterruptionMonitor.CALL_START_TIMEOUT_MS)
         check(lifetime.modelLease.acquireWhenIdle(ConversationWork.activeJobs.get() == 0)) {
             "Another model operation is still finishing. Please try again in a moment."
         }

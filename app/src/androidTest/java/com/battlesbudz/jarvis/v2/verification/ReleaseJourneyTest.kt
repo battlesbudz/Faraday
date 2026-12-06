@@ -2184,7 +2184,14 @@ class ReleaseJourneyTest {
 
     private fun benchmarkClickEnabled(selector: BySelector, towardTop: Boolean = false, inDialog: Boolean = false,
         holdDiscovery: Boolean = false, sparseHeldDiscovery: Boolean = false) {
-        val deadline = SystemClock.uptimeMillis() + 15_000
+        // The 15 s budget was marginal by construction, same as the text-reveal
+        // budget before the pass-16 fix: on the 36-foldable-compact merge-back
+        // gate (run 47607034771) the copy_text search found its target ready at
+        // gesture 7 but the budget expired 112 ms before the ready observation
+        // (remainingMs=-112), after steady progress every gesture. 30 s admits
+        // ~14 gestures; the 48-swipe cap and one-reversal rule still bound it,
+        // and the assertion and visibility rules are unchanged.
+        val deadline = SystemClock.uptimeMillis() + 30_000
         val swipes = AtomicInteger()
         while (SystemClock.uptimeMillis() < deadline) {
             val ready = observeBenchmarkNavigation {
