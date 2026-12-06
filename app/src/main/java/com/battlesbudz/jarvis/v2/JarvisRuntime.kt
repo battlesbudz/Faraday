@@ -1223,9 +1223,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         conversationCharacters = 0
     }
 
-    internal fun cleanSpeechText(text: String) = com.battlesbudz.jarvis.v2.chat.AssistantText.forSpeech(text)
-    internal fun cleanAssistantText(text: String) = com.battlesbudz.jarvis.v2.chat.AssistantText.forDisplay(text)
-
     companion object {
         @Volatile private var instance: JarvisRuntime? = null
         fun get(context: android.content.Context): JarvisRuntime = instance ?: synchronized(this) {

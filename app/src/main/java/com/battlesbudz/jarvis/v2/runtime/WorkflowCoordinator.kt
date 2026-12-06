@@ -241,13 +241,6 @@ internal class WorkflowCoordinator(
 
     fun runWorkflowOccurrence(occurrence: WorkflowOccurrence) = launchRunOrResume(occurrence, resume = false)
 
-    /**
-     * Finding 4 (timer continuation resume): continue a run from its saved
-     * position with its saved progress. Completed steps are never re-run and
-     * their outputs stay available for argument bindings.
-     */
-    fun resumeWorkflowOccurrence(occurrence: WorkflowOccurrence) = launchRunOrResume(occurrence, resume = true)
-
     private fun launchRunOrResume(occurrence: WorkflowOccurrence, resume: Boolean) {
         scope.launch {
             // Blocking verification on IO through runInterruptible: scope
