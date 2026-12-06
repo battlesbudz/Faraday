@@ -836,7 +836,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         if (interrupted) {
             if (voiceSessionController.currentCallId() == null) returnToWakeCuePending.set(true)
             else resumeCommandCue.set(true)
-            com.battlesbudz.jarvis.v2.voice.VoiceCallService.updateStatus("Paused — another app has microphone priority; session retained.")
+            com.battlesbudz.jarvis.v2.voice.VoiceCallService.updateStatus("Paused — microphone held by ${com.battlesbudz.jarvis.v2.voice.MicrophoneHandoff.holderText()}; session retained.")
         } else if (!com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.paused.value) {
             com.battlesbudz.jarvis.v2.voice.VoiceCallService.updateStatus(latestStatus)
         }

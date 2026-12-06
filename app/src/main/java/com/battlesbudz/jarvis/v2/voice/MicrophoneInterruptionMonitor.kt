@@ -19,6 +19,7 @@ class MicrophoneInterruptionMonitor(context: Context, private val changed: (Bool
     @Volatile private var active = true
     private var lastDetails = ""
     private var lastReported = false
+    private var lastForeignKey: String? = null
     private val callback = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) { inspect() }
     }
@@ -38,10 +39,19 @@ class MicrophoneInterruptionMonitor(context: Context, private val changed: (Bool
         if (!active) return
         MicrophoneHandoff.withRecorderLock {
             if (!active) return@withRecorderLock
-            // Lifecycle changes cannot race subtraction (including stop-before-release).
-            val recordings = audio.activeRecordingConfigurations.size
+            val configs = runCatching { audio.activeRecordingConfigurations.map { it.toSnapshot() } }.getOrDefault(emptyList())
+            val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds())
             val own = MicrophoneHandoff.recordingCount()
-            val external = (recordings - own).coerceAtLeast(0)
+            val external = foreign.size
+            val foreignKey = foreign.joinToString(",") { it.sessionId.toString() }
+            if (foreignKey != lastForeignKey) {
+                if (foreign.isNotEmpty()) {
+                    val text = MicrophoneArbitration.describeHolder(foreign)
+                    MicrophoneHandoff.setHolderDescription(text)
+                    MicrophoneHandoff.record("recording_holder $text")
+                } else MicrophoneHandoff.setHolderDescription(null)
+                lastForeignKey = foreignKey
+            }
             val communication = MicrophonePolicy.externalCommunication(audio.mode, CommunicationAudioSession.ownsMode())
             val muted = audio.isMicrophoneMute
             val requested = MicrophoneHandoff.consumeRequest()
@@ -71,6 +81,7 @@ class MicrophoneInterruptionMonitor(context: Context, private val changed: (Bool
         thread.quitSafely()
     }
     companion object {
+        const val CALL_START_TIMEOUT_MS = 12_000L
         suspend fun awaitAvailable() { MicrophoneHandoff.interrupted.first { !it } }
     }
 }
