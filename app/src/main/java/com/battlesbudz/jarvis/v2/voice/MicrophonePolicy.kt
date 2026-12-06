@@ -14,16 +14,19 @@ class MicrophoneBusyException : IllegalStateException("Another app is using the 
 
 class MicrophoneYieldCancellation : kotlinx.coroutines.CancellationException("Microphone yielded to another app")
 
-data class RecordingConfigSnapshot(val sessionId: Int, val uid: Int, val packageName: String?, val audioSource: Int, val silenced: Boolean)
+data class RecordingConfigSnapshot(val sessionId: Int, val audioSource: Int, val silenced: Boolean)
 
 object MicrophoneArbitration {
-    fun foreignConfigs(configs: List<RecordingConfigSnapshot>, ownSessionIds: Set<Int>, ownUid: Int): List<RecordingConfigSnapshot> =
-        configs.filterNot { it.sessionId in ownSessionIds || (it.uid != -1 && it.uid == ownUid) }
+    // Android exposes no uid or package for another app's recording configuration
+    // (those accessors are not public API), so identity is the audio session id:
+    // every recorder Faraday creates registers its session id in MicrophoneHandoff.
+    fun foreignConfigs(configs: List<RecordingConfigSnapshot>, ownSessionIds: Set<Int>): List<RecordingConfigSnapshot> =
+        configs.filterNot { it.sessionId in ownSessionIds }
 
     fun describeHolder(foreign: List<RecordingConfigSnapshot>): String {
         if (foreign.isEmpty()) return "no other app"
         val descriptions = foreign.map { config ->
-            config.packageName ?: "an app Android does not identify (uid=${config.uid}, source=${config.audioSource}, session=${config.sessionId})"
+            "an app Android does not identify (source=${config.audioSource}, session=${config.sessionId})"
         }
         return if (descriptions.size == 1) descriptions.single() else "${descriptions.size} recordings: ${descriptions.joinToString("; ")}"
     }
@@ -33,8 +36,6 @@ class MicrophoneUnavailableException(message: String) : IllegalStateException(me
 
 fun AudioRecordingConfiguration.toSnapshot(): RecordingConfigSnapshot = RecordingConfigSnapshot(
     sessionId = clientAudioSessionId,
-    uid = runCatching { clientUid }.getOrDefault(-1),
-    packageName = if (android.os.Build.VERSION.SDK_INT >= 31) runCatching { clientPackageName }.getOrNull() else null,
     audioSource = runCatching { clientAudioSource }.getOrDefault(-1),
     silenced = runCatching { isClientSilenced }.getOrDefault(false)
 )

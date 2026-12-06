@@ -40,7 +40,7 @@ class MicrophoneInterruptionMonitor(context: Context, private val changed: (Bool
         MicrophoneHandoff.withRecorderLock {
             if (!active) return@withRecorderLock
             val configs = runCatching { audio.activeRecordingConfigurations.map { it.toSnapshot() } }.getOrDefault(emptyList())
-            val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds(), android.os.Process.myUid())
+            val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds())
             val own = MicrophoneHandoff.recordingCount()
             val external = foreign.size
             val foreignKey = foreign.joinToString(",") { it.sessionId.toString() }

@@ -255,7 +255,7 @@ class AndroidAudioInput(
         if (!dictation && (priorityLost.get() || MicrophoneHandoff.shouldYield)) return@withRecorderLock true
         val manager = audioManager ?: return@withRecorderLock false
         val configs = runCatching { manager.activeRecordingConfigurations.map { it.toSnapshot() } }.getOrDefault(emptyList())
-        val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds(), android.os.Process.myUid())
+        val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds())
         val silenced = record?.activeRecordingConfiguration?.isClientSilenced == true
         val externalComm = MicrophonePolicy.externalCommunication(manager.mode, CommunicationAudioSession.ownsMode()) || manager.isMicrophoneMute
         val occupied = foreign.isNotEmpty() || silenced || externalComm
