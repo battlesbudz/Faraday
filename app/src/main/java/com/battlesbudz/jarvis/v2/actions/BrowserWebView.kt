@@ -582,24 +582,7 @@ class WebViewBrowserBridge(
         js: String,
         timeoutMs: Long,
         beforeEval: (WebView) -> Unit = {}
-    ): Boolean? {
-        val latch = CountDownLatch(1)
-        val result = AtomicReference<Boolean?>(null)
-        activity.runOnUiThread {
-            val view = activity.webViewRef()
-            if (view == null) {
-                latch.countDown()
-                return@runOnUiThread
-            }
-            beforeEval(view)
-            view.evaluateJavascript(js, ValueCallback { value ->
-                result.set(value?.trim() == "true")
-                latch.countDown()
-            })
-        }
-        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-        return result.get()
-    }
+    ): Boolean? = evalJs(activity, js, timeoutMs, beforeEval) { value -> value?.trim() == "true" }
 
     /**
      * Evaluate [js] (expected to return a string) on the browser thread and
@@ -611,17 +594,31 @@ class WebViewBrowserBridge(
         activity: BrowserActivity,
         js: String,
         timeoutMs: Long
-    ): String? {
+    ): String? = evalJs(activity, js, timeoutMs) { value -> value?.trim()?.let(::unquoteJsString) }
+
+    /**
+     * Evaluate [js] on the browser thread and synchronously return [map] of
+     * the raw result, or null on timeout or when the WebView is dead.
+     * [beforeEval] runs on the UI thread just before the evaluation.
+     */
+    private fun <T> evalJs(
+        activity: BrowserActivity,
+        js: String,
+        timeoutMs: Long,
+        beforeEval: (WebView) -> Unit = {},
+        map: (String?) -> T?
+    ): T? {
         val latch = CountDownLatch(1)
-        val result = AtomicReference<String?>(null)
+        val result = AtomicReference<T?>(null)
         activity.runOnUiThread {
             val view = activity.webViewRef()
             if (view == null) {
                 latch.countDown()
                 return@runOnUiThread
             }
+            beforeEval(view)
             view.evaluateJavascript(js, ValueCallback { value ->
-                result.set(value?.trim()?.let(::unquoteJsString))
+                result.set(map(value))
                 latch.countDown()
             })
         }
