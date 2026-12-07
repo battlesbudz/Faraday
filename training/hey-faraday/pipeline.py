@@ -38,6 +38,12 @@ EVAL_POS_DIR = WORK / "eval_pos_raw"
 EVAL_VOICE_DIR = WORK / "eval_pos_voices"
 OUT_DIR = Path(__file__).resolve().parent / "out"
 
+REAL_SRC = Path(os.environ.get(
+    "WW_REAL_VOICES",
+    str(Path(__file__).resolve().parent / "real-voices")))
+REAL_TRAIN_DIR = WORK / "real_train_raw"
+REAL_EVAL_DIR = WORK / "real_eval_raw"
+
 TARGET_TEXT = "hey faraday"
 SPELLING_CANDIDATES = ["hey faraday", "hey fairaday", "hey farraday", "hey faruhday"]
 HARD_NEGATIVE_PHRASES = [
@@ -98,6 +104,10 @@ def _fetch(url, dest):
 def generate_samples(phrase, count, batch, output_dir):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    existing = sorted(output_dir.glob("*.wav"))
+    if len(existing) >= count * 0.9:
+        log(f"reusing {len(existing)} existing clips for {phrase!r} in {output_dir}")
+        return existing
     run(
         [
             sys.executable,
@@ -179,10 +189,13 @@ def stage_generate(args):
     wavs = generate_samples(spelling, args.samples, 100, SAMPLES_DIR)
     # Deterministic held-out eval set: every 10th clip, capped at 200.
     EVAL_POS_DIR.mkdir(parents=True, exist_ok=True)
-    held_out = wavs[9::10][:200]
-    for wav in held_out:
-        shutil.move(str(wav), EVAL_POS_DIR / wav.name)
-    log(f"held out {len(held_out)} eval positives; {len(wavs) - len(held_out)} remain for training")
+    if len(list(EVAL_POS_DIR.glob("*.wav"))) >= 200:
+        log("held-out eval set already populated; skipping the move")
+    else:
+        held_out = wavs[9::10][:200]
+        for wav in held_out:
+            shutil.move(str(wav), EVAL_POS_DIR / wav.name)
+        log(f"held out {len(held_out)} eval positives; {len(wavs) - len(held_out)} remain for training")
 
     if os.environ.get("WW_VARIANTS") == "1":
         variant_count = max(250, args.samples // 8)
@@ -211,6 +224,51 @@ def stage_generate(args):
     _generate_cross_voice_eval()
     _generate_piper_training_positives()
     _add_rate_perturbed_positives()
+    _add_real_voices()
+
+
+def _add_real_voices():
+    """Round 3: mix in real recorded 'hey faraday' clips (Battles + Andrea).
+
+    Deterministic per-speaker split: clips sorted by take number, every
+    4th clip (index % 4 == 3) is held out for evaluation and never
+    trained on; the rest are copied flat into REAL_TRAIN_DIR with a
+    speaker prefix. Held-out clips land in REAL_EVAL_DIR/<speaker>/.
+    """
+    import re
+
+    if not REAL_SRC.exists():
+        log(f"real voices SKIPPED: {REAL_SRC} not found")
+        return
+    REAL_TRAIN_DIR.mkdir(parents=True, exist_ok=True)
+    total_train = total_eval = 0
+    for speaker_dir in sorted(REAL_SRC.iterdir()):
+        if not speaker_dir.is_dir():
+            continue
+        speaker = speaker_dir.name
+
+        def take_key(p):
+            m = re.search(r"take(\d+)", p.name)
+            return int(m.group(1)) if m else 0
+
+        wavs = sorted(speaker_dir.glob("*.wav"), key=take_key)
+        eval_dir = REAL_EVAL_DIR / speaker
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        n_train = n_eval = 0
+        for i, wav in enumerate(wavs):
+            if i % 4 == 3:
+                shutil.copy(str(wav), eval_dir / wav.name)
+                n_eval += 1
+            else:
+                shutil.copy(str(wav), REAL_TRAIN_DIR / f"{speaker}_{wav.name}")
+                n_train += 1
+        log(f"real voices[{speaker}]: {n_train} train, {n_eval} held out "
+            f"(of {len(wavs)})")
+        total_train += n_train
+        total_eval += n_eval
+    log(f"real voices: {total_train} training clips, {total_eval} held out")
+    if total_train == 0:
+        raise SystemExit("real voices: no training clips found")
 
 
 def _add_rate_perturbed_positives():
@@ -301,6 +359,12 @@ def _generate_piper_training_positives():
     total_clips = 0
 
     for name in single_speaker_voices + multi_speaker_voices:
+        expected = 128 if name in multi_speaker_voices else 48
+        if len(list(SAMPLES_DIR.glob(f"piper_{name}_*.wav"))) >= expected:
+            succeeded += 1
+            total_clips += expected
+            log(f"piper training voice {name}: reusing existing clips")
+            continue
         locale, speaker_quality = name.split("-", 1)
         speaker, quality = speaker_quality.rsplit("-", 1)
         base = (
@@ -461,7 +525,17 @@ def stage_backgrounds(args):
             if counters["train"] >= 3000 and counters["eval"] >= 1500:
                 return
             shard = WORK / f"audioset_shard_{index}.parquet"
-            _fetch(shard_url, shard)
+            if shard.exists():
+                try:
+                    import pyarrow.parquet as _pq
+
+                    _pq.read_metadata(shard)
+                    log(f"AudioSet shard {index}: reusing validated download")
+                except Exception:
+                    shard.unlink()
+                    _fetch(shard_url, shard)
+            else:
+                _fetch(shard_url, shard)
             table = pq.read_table(shard, columns=["audio"])
             shard.unlink()
             saved = 0
@@ -485,8 +559,10 @@ def stage_backgrounds(args):
             log(f"AudioSet shard {index}: {saved} clips "
                 f"(pools: {counters['train']} train, {counters['eval']} eval)")
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(process_shard, enumerate(shard_urls)))
+        for index_url in enumerate(shard_urls):
+            if counters["train"] >= 3000 and counters["eval"] >= 1500:
+                break
+            process_shard(index_url)
         log(f"AudioSet 16k clips saved: {counters['train']} train pool, "
             f"{counters['eval']} eval pool")
 
@@ -642,6 +718,17 @@ def stage_features(args):
         (WORK / "mined_negatives_included.txt").write_text("no")
         log("mined negative set SKIPPED: no committed WAV clips found")
 
+    # Round 3: real recorded positives as their own feature set (same
+    # notebook augmenter), so stage_train can weight them like the
+    # mined-negative set is weighted.
+    if REAL_TRAIN_DIR.exists() and any(REAL_TRAIN_DIR.glob("*.wav")):
+        _make_feature_set(REAL_TRAIN_DIR, WORK / "real_positive_features", augmenter)
+        (WORK / "real_positives_included.txt").write_text("yes")
+        log("real positive set included")
+    else:
+        (WORK / "real_positives_included.txt").write_text("no")
+        log("real positive set SKIPPED: no real training clips found")
+
     # Pre-generated negative spectrogram sets (upstream HF dataset).
     neg_root = WORK / "negative_datasets"
     if not neg_root.exists():
@@ -755,6 +842,19 @@ def stage_train(args):
                 "type": "mmap",
             }
         )
+    if (WORK / "real_positives_included.txt").exists() and (
+        WORK / "real_positives_included.txt"
+    ).read_text().strip() == "yes":
+        features.append(
+            {
+                "features_dir": "real_positive_features",
+                "sampling_weight": 10.0,
+                "penalty_weight": 1.0,
+                "truth": True,
+                "truncation_strategy": "truncate_start",
+                "type": "mmap",
+            }
+        )
     config = {
         "window_step_ms": 10,
         "train_dir": "trained_models/wakeword",
@@ -768,7 +868,7 @@ def stage_train(args):
         "time_mask_count": [0],
         "freq_mask_max_size": [0],
         "freq_mask_count": [0],
-        "eval_step_interval": 500,
+        "eval_step_interval": 100,
         "clip_duration_ms": 1500,
         # Battles's priority: false accepts are the worse failure. First
         # minimize ambient false accepts per hour toward the target, then
@@ -1094,6 +1194,21 @@ def stage_evaluate(args):
     control, n_control = _recall(jarvis_model, jarvis_clips, "control-hey-jarvis")
     log(f"control: hey_jarvis model on {n_control} PSG 'hey jarvis' clips")
 
+    # --- positives: held-out REAL voices (round 3; dry, as recorded) --------
+    recall_real, n_real = {}, 0
+    recall_real_by_speaker = {}
+    if REAL_EVAL_DIR.exists():
+        all_real = [_load_wav_16k(p) for p in sorted(REAL_EVAL_DIR.rglob("*.wav"))]
+        if all_real:
+            recall_real, n_real = _recall(model, all_real, "real-heldout")
+        for speaker_dir in sorted(REAL_EVAL_DIR.iterdir()):
+            if not speaker_dir.is_dir():
+                continue
+            clips = [_load_wav_16k(p) for p in sorted(speaker_dir.glob("*.wav"))]
+            if clips:
+                recall_real_by_speaker[speaker_dir.name], _ = _recall(
+                    model, clips, f"real-heldout-{speaker_dir.name}")
+
     # --- long-form negatives -------------------------------------------------
     streams = _build_negative_stream()
     neg_audio = streams["combined"]
@@ -1147,6 +1262,9 @@ def stage_evaluate(args):
         "recall_heldout_augmented": recall_noisy,
         "recall_cross_voice": recall_voice,
         "recall_cross_voice_by_voice": recall_voice_by_voice,
+        "recall_real_heldout": recall_real,
+        "recall_real_heldout_by_speaker": recall_real_by_speaker,
+        "n_real_heldout": n_real,
         "recall_sanity_train_split": sanity,
         "control_hey_jarvis_recall": control,
         "n_control": n_control,
