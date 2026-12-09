@@ -72,6 +72,94 @@ def run(cmd, cwd=None):
     subprocess.run([str(c) for c in cmd], cwd=cwd, check=True)
 
 
+def run_capture(cmd, cwd=None, log_path=None):
+    """Like run(), but tees merged stdout/stderr to log_path and returns it."""
+    log("$ " + " ".join(str(c) for c in cmd) + (f"  (cwd={cwd})" if cwd else ""))
+    proc = subprocess.Popen(
+        [str(c) for c in cmd], cwd=cwd,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        errors="replace")
+    chunks = []
+    fh = open(log_path, "w") if log_path else None
+    for line in proc.stdout:
+        chunks.append(line)
+        if fh:
+            fh.write(line)
+            fh.flush()
+        sys.stdout.write(line)
+        sys.stdout.flush()
+    if fh:
+        fh.close()
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
+    return "".join(chunks)
+
+
+# ------------------------------------------------------- round 3c selection
+import re as _re_mod
+
+_TRAJ_RE = _re_mod.compile(
+    r"Step (\d+) \(nonstreaming\): Validation: .*?"
+    r"estimated false positives per hour = ([0-9.eE+-]+), .*?"
+    r"average viable recall = ([0-9.eE+-]+)")
+
+
+def _parse_trajectory(text):
+    """[(step, ambient_faph, average_viable_recall)] in eval order."""
+    out = []
+    for m in _TRAJ_RE.finditer(text):
+        out.append((int(m.group(1)), float(m.group(2)), float(m.group(3))))
+    return out
+
+
+def _upstream_best_step(traj, target=1.0):
+    """Replay upstream train.py's two-step best-weights selection."""
+    best_min, best_max, best_step = 10000.0, 0.0, None
+    for step, faph, viable in traj:
+        if (
+            (faph <= target and (viable > best_max or best_min > target))
+            or (faph > target and faph < best_min)
+            or (faph == best_min and viable > best_max)
+        ):
+            best_min, best_max, best_step = faph, viable, step
+    return best_step
+
+
+def _select_candidates(traj):
+    """Deterministic candidate checkpoints from one training trajectory.
+
+    primary        = max average viable recall (the Round 3c export rule)
+    quiet_viable   = lowest ambient FAPH among steps within 90% of peak
+    low_faph       = max viable recall among steps at/below the 1.0 FAPH
+                     target (the gate-region candidate), if any
+    upstream_best  = the step upstream best_weights would have exported
+    last           = final step (the Round 3b export rule)
+    """
+    if not traj:
+        return [], None
+    peak_step, _, peak_viable = max(traj, key=lambda r: r[2])
+    picks = [("primary_max_viable_recall", peak_step)]
+    quiet = min((r for r in traj if r[2] >= 0.9 * peak_viable),
+                key=lambda r: r[1], default=None)
+    if quiet:
+        picks.append(("quiet_viable", quiet[0]))
+    low = max((r for r in traj if r[1] <= 1.0), key=lambda r: r[2],
+              default=None)
+    if low:
+        picks.append(("low_faph_max_viable", low[0]))
+    ub = _upstream_best_step(traj)
+    if ub is not None:
+        picks.append(("upstream_best_weights", ub))
+    picks.append(("last_weights", traj[-1][0]))
+    seen, out = set(), []
+    for role, step in picks:
+        if step not in seen:
+            seen.add(step)
+            out.append((role, step))
+    return out, peak_step
+
+
 def _fetch(url, dest):
     """Stream a URL to disk with a per-read socket timeout and progress logs.
 
@@ -767,6 +855,101 @@ def _training_override(name, default, convert):
     return default if value is None or not value.strip() else convert(value)
 
 
+def _export_candidate_checkpoints(config_path, train_text):
+    """Round 3c: export the max-average-viable-recall checkpoint.
+
+    Upstream train.py saves a weights snapshot at every eval step under
+    trained_models/wakeword/train/*_weights_<step>.weights.h5, and logs
+    each eval's ambient FAPH + average viable recall. Parse that
+    trajectory, pick the candidate checkpoints (see _select_candidates),
+    convert each via model_train_eval --train 0, stash the .tflite per
+    candidate under candidate_models/, and convert the PRIMARY
+    (max viable recall) LAST so the canonical model on disk — the one
+    stage_evaluate measures and ships in the artifact — is the primary.
+    """
+    import glob as glob_mod
+
+    train_dir = WORK / "trained_models/wakeword"
+    traj = _parse_trajectory(train_text)
+    if not traj:
+        log("ROUND 3C: no trajectory lines parsed from training log; "
+            "keeping the last_weights export")
+        (WORK / "checkpoint_selection.json").write_text(json.dumps(
+            {"selection": "fallback_last_weights_no_trajectory"}, indent=2))
+        return
+    by_step = {s: (f, v) for s, f, v in traj}
+    picks, peak_step = _select_candidates(traj)
+    log("ROUND 3C trajectory: " + " ".join(
+        f"{s}:faph={f:.3f},viable={v:.4f}" for s, f, v in traj[-5:]))
+    log(f"ROUND 3C candidates: {picks} (peak viable "
+        f"{by_step[peak_step][1]:.4f} at step {peak_step})")
+    cand_dir = WORK / "candidate_models"
+    cand_dir.mkdir(parents=True, exist_ok=True)
+    converted = {}
+    # Convert non-primary candidates first; primary last.
+    ordered = [p for p in picks if p[1] != peak_step] + \
+              [p for p in picks if p[1] == peak_step]
+    for role, step in ordered:
+        snaps = sorted(glob_mod.glob(
+            str(train_dir / "train" / f"*_weights_{step}.weights.h5")))
+        if not snaps:
+            log(f"ROUND 3C: no snapshot found for step {step}; skipping")
+            continue
+        tag = f"cand_{step}_weights"
+        shutil.copy(snaps[0], train_dir / f"{tag}.weights.h5")
+        run(
+            [
+                sys.executable, "-m", "microwakeword.model_train_eval",
+                "--training_config", config_path,
+                "--train", "0",
+                "--test_tf_nonstreaming", "0",
+                "--test_tflite_nonstreaming", "0",
+                "--test_tflite_nonstreaming_quantized", "0",
+                "--test_tflite_streaming", "0",
+                "--test_tflite_streaming_quantized", "1",
+                "--use_weights", tag,
+                "mixednet",
+                "--pointwise_filters", "64,64,64,64",
+                "--repeat_in_block", "1, 1, 1, 1",
+                "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]",
+                "--residual_connection", "0,0,0,0",
+                "--first_conv_filters", "32",
+                "--first_conv_kernel_size", "5",
+                "--stride", "3",
+            ],
+            cwd=WORK,
+        )
+        model = train_dir / ("tflite_stream_state_internal_quant/"
+                             "stream_state_internal_quant.tflite")
+        dest = cand_dir / f"step{step}.tflite"
+        shutil.copy(str(model), dest)
+        converted[str(step)] = {
+            "role": role,
+            "snapshot": Path(snaps[0]).name,
+            "ambient_faph_nonstreaming": by_step[step][0],
+            "average_viable_recall": by_step[step][1],
+            "model_bytes": dest.stat().st_size,
+            "model_sha256": __import__("hashlib").sha256(
+                dest.read_bytes()).hexdigest(),
+        }
+        log(f"ROUND 3C converted step {step} ({role}): "
+            f"viable={by_step[step][1]:.4f} faph={by_step[step][0]:.3f}")
+    selection = {
+        "selection_rule": "max_average_viable_recall",
+        "primary_step": peak_step,
+        "primary_average_viable_recall": by_step[peak_step][1],
+        "primary_ambient_faph_nonstreaming": by_step[peak_step][0],
+        "candidates": converted,
+        "trajectory": [
+            {"step": s, "ambient_faph": f, "average_viable_recall": v}
+            for s, f, v in traj],
+    }
+    (WORK / "checkpoint_selection.json").write_text(
+        json.dumps(selection, indent=2))
+    log(f"ROUND 3C exported primary checkpoint: step {peak_step}, "
+        f"average viable recall {by_step[peak_step][1]:.4f}")
+
+
 def stage_train(args):
     import yaml
 
@@ -881,7 +1064,7 @@ def stage_train(args):
     with open(config_path, "w") as fh:
         yaml.dump(config, fh)
     log(f"training config written: steps={args.steps}, feature sets={len(features)}")
-    run(
+    train_text = run_capture(
         [
             sys.executable, "-m", "microwakeword.model_train_eval",
             "--training_config", config_path,
@@ -902,12 +1085,13 @@ def stage_train(args):
             "--first_conv_kernel_size", "5",
             "--stride", "3",
         ],
-        cwd=WORK,
+        cwd=WORK, log_path=WORK / "train_log.txt",
     )
     model = WORK / "trained_models/wakeword/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
     if not model.exists():
         raise SystemExit(f"trained model not found at {model}")
     log(f"trained model: {model} ({model.stat().st_size} bytes)")
+    _export_candidate_checkpoints(config_path, train_text)
 
     # Phase 2 (attempt 3): harden against real-speech false accepts. Scan
     # LibriSpeech train-clean-100 — a split never used for evaluation —
@@ -1286,6 +1470,54 @@ def stage_evaluate(args):
         if (WORK / "spelling.txt").exists()
         else args.spelling,
     }
+    # --- round 3c: evaluate every candidate checkpoint the same way -----
+    cand_dir = WORK / "candidate_models"
+    if cand_dir.exists():
+        import re as _re
+
+        candidates = {}
+        for cand in sorted(cand_dir.glob("step*.tflite")):
+            step = int(_re.search(r"step(\d+)", cand.name).group(1))
+            c_clean, _ = _recall(cand, clean_clips, f"cand{step}-clean")
+            c_noisy, _ = _recall(cand, noisy_clips, f"cand{step}-aug")
+            c_voice, _ = _recall(cand, voice_clips, f"cand{step}-voice")
+            cands_entry = {
+                "recall_heldout_clean": c_clean,
+                "recall_heldout_augmented": c_noisy,
+                "recall_cross_voice": c_voice,
+            }
+            if n_real:
+                c_real, _ = _recall(
+                    cand, [_load_wav_16k(p) for p in
+                           sorted(REAL_EVAL_DIR.rglob("*.wav"))],
+                    f"cand{step}-real")
+                cands_entry["recall_real_heldout"] = c_real
+            c_probs = StreamingRunner(cand).probabilities(neg_audio)
+            cands_entry["false_accepts"] = {
+                str(t): {"detections": len(StreamingRunner.detections(c_probs, t)),
+                         "per_hour": len(StreamingRunner.detections(c_probs, t)) / hours}
+                for t in THRESHOLDS}
+            candidates[str(step)] = cands_entry
+            log(f"cand[{step}]: clean@0.5={c_clean['0.5']:.3f} "
+                f"voice@0.5={c_voice['0.5']:.3f} "
+                f"FA/h@0.99={cands_entry['false_accepts']['0.99']['per_hour']:.2f}")
+        report["checkpoint_candidates"] = candidates
+        shutil.copytree(cand_dir, OUT_DIR / "candidate_models",
+                        dirs_exist_ok=True)
+    if (WORK / "checkpoint_selection.json").exists():
+        sel = json.loads((WORK / "checkpoint_selection.json").read_text())
+        report["exported_checkpoint"] = {
+            "selection_rule": sel.get("selection_rule"),
+            "primary_step": sel.get("primary_step"),
+            "primary_average_viable_recall":
+                sel.get("primary_average_viable_recall"),
+            "primary_ambient_faph_nonstreaming":
+                sel.get("primary_ambient_faph_nonstreaming"),
+            "candidates": sel.get("candidates"),
+        }
+        shutil.copy(str(WORK / "checkpoint_selection.json"),
+                    OUT_DIR / "checkpoint_selection.json")
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "eval_report.json").write_text(json.dumps(report, indent=2))
     shutil.copy(str(model), OUT_DIR / "hey_faraday.tflite")
