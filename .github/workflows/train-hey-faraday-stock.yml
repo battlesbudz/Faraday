@@ -1,0 +1,101 @@
+name: Train Hey Faraday wake word (STOCK recipe control)
+
+# Controlled experiment (Battles, 2026-12-09): train "hey faraday" with
+# the upstream microWakeWord basic training notebook EXACTLY as
+# published (ohf-voice/micro-wake-word @ 4665173), changing only the
+# target phrase. Manual dispatch only -- no push trigger, so this can
+# never fire accidentally or interfere with the main training workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  train:
+    name: Train and evaluate Hey Faraday model (stock recipe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      TF_CPP_MIN_LOG_LEVEL: '2'
+      # The piper-sample-generator v2.0.0 loader predates PyTorch's
+      # weights-only default; the checkpoint is the official rhasspy
+      # release artifact downloaded in this job.
+      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set work directory
+        run: |
+          echo "WW_WORK=${{ runner.temp }}/ww-work" >> "$GITHUB_ENV"
+          # The microwakeword wheel built from setup.py misses its audio/
+          # and layers/ subpackages (no __init__.py, find_packages skips
+          # them); the source clone fetched below must shadow the wheel.
+          echo "PYTHONPATH=${{ runner.temp }}/ww-work/micro-wake-word" >> "$GITHUB_ENV"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/google/chrome || true
+          df -h /
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install 'git+https://github.com/whatsnowplaying/audio-metadata@d4ebb238e6a401bb1a5aaaac60c9e2b3cb30929f'
+          pip install 'git+https://github.com/ohf-voice/micro-wake-word@4665173cd35f1cff9a61e06fc427f124766c488e'
+          pip install piper-phonemize-cross==1.2.1 piper-tts faster-whisper 'av==12.3.0' 'datasets<4' soundfile scipy pyyaml tensorboard
+
+      - name: Fetch piper-sample-generator and LibriTTS-R voice
+        run: |
+          mkdir -p "$WW_WORK"
+          cd "$WW_WORK"
+          git clone --depth 1 --branch v2.0.0 https://github.com/rhasspy/piper-sample-generator
+          wget -q -O piper-sample-generator/models/en_US-libritts_r-medium.pt \
+            'https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt'
+          ls -la piper-sample-generator/models/
+          git clone https://github.com/ohf-voice/micro-wake-word micro-wake-word
+          cd micro-wake-word && git checkout 4665173cd35f1cff9a61e06fc427f124766c488e && cd ..
+          ls micro-wake-word/microwakeword/audio/
+
+      - name: Generate samples (stock positives + measurement-only eval sets)
+        run: python training/hey-faraday-stock/pipeline.py generate
+
+      - name: Download background and evaluation data
+        run: python training/hey-faraday-stock/pipeline.py backgrounds
+
+      - name: Generate augmented features
+        run: python training/hey-faraday-stock/pipeline.py features
+
+      - name: Train MixedNet model (stock recipe)
+        run: python training/hey-faraday-stock/pipeline.py train
+
+      - name: Evaluate streaming model (project gate harness)
+        run: python training/hey-faraday-stock/pipeline.py evaluate
+
+      - name: Collect run evidence
+        if: always()
+        run: |
+          mkdir -p training/hey-faraday-stock/out
+          cp "$WW_WORK/training_parameters.yaml" training/hey-faraday-stock/out/ 2>/dev/null || true
+          cp "$WW_WORK/stock_recipe.json" training/hey-faraday-stock/out/ 2>/dev/null || true
+          cp "$WW_WORK/spelling.txt" training/hey-faraday-stock/out/ 2>/dev/null || true
+          cp "$WW_WORK/train_log.txt" training/hey-faraday-stock/out/ 2>/dev/null || true
+          find "$WW_WORK/trained_models" -name '*.txt' -exec cp {} training/hey-faraday-stock/out/ \; 2>/dev/null || true
+          ls "$WW_WORK/generated_samples" | head -5 | while read f; do cp "$WW_WORK/generated_samples/$f" training/hey-faraday-stock/out/sample_$f; done
+          cat training/hey-faraday-stock/out/eval_report.json >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+
+      - name: Upload model and evaluation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hey-faraday-stock-model
+          path: training/hey-faraday-stock/out/
+          if-no-files-found: warn
+          retention-days: 30
