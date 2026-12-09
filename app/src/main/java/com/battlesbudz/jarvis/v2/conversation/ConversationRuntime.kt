@@ -162,7 +162,7 @@ internal class ConversationCoordinator(
                 val request = ConversationTurnRequest(input.prompt, input.asrTranscript, input.history, conversationId,
                     input.imageUri != null, input.audioUri != null, input.voiceAudio != null,
                     input.directVoiceAudio, input.incrementalVoice,
-                    input.frozenActionPlan, input.frozenVoiceFinal)
+                    input.frozenActionPlan, input.frozenVoiceFinal, input.earlyPrep)
                 val routed = routing.route(request, reply, actions, callbacks.onPhonePlanFinished) ?: return@launch
                 progress("Preparing context for your reply", 1)
                 val prepared = contexts.prepare(request, routed, reply, prompt, contextLimit, callbacks.onMemoryBound) ?: return@launch

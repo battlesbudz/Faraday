@@ -22,6 +22,7 @@ import com.battlesbudz.jarvis.v2.code.CodeStatsStore
 import com.battlesbudz.jarvis.v2.conversation.ConversationActions
 import com.battlesbudz.jarvis.v2.conversation.ConversationCallbacks
 import com.battlesbudz.jarvis.v2.conversation.ConversationContextPreparation
+import com.battlesbudz.jarvis.v2.conversation.ConversationPrompt
 import com.battlesbudz.jarvis.v2.conversation.ConversationCoordinator
 import com.battlesbudz.jarvis.v2.conversation.ConversationDiagnostics
 import com.battlesbudz.jarvis.v2.conversation.ConversationGeneration
@@ -871,15 +872,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         pipelineBenchmarks.create(turnId, channel, asr, tts)
     internal fun finishPipelineResources(capture: PipelineBenchmarkCapture) = pipelineBenchmarks.finishResources(capture)
 
-    private val conversationCoordinator by lazy {
-        val diagnostics = ConversationDiagnostics(diagnosticRecorder::record, diagnosticRecorder::recordImportant,
-            diagnosticRecorder::recordSummary, diagnosticRecorder::recordInferencePrompt)
-        val models = ConversationModelSession(nativeSessionState, modelStore::selectedModel,
-            modelStore::tryBeginModelOperation, modelStore::endModelOperation, modelStore::verifyIntegrity,
-            { modelStore.fileFor(it).path }, modelStore.engineCacheRoot().path, shortTermContext,
-            { sessionPreferences.edit().putString(ConversationPolicy.SHORT_TERM_SUMMARY_KEY, it).apply() })
-        models.recordResetDiagnostic = diagnostics.summary
-        val memory = object : ConversationMemoryAccess {
+    private val conversationMemoryAccess: ConversationMemoryAccess by lazy {
+        object : ConversationMemoryAccess {
             override val deliveryFence get() = memoryDeliveryFence
             override fun approvedSnapshot(query: String, maxChars: Int) = freshMemoryTurnContext(query, maxChars)
             override fun approvedSnapshotCapped(query: String, maxChars: Int, maxEntryChars: Int) =
@@ -890,6 +884,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             override fun consumeHistoryCutoff() = consumeMemoryHistoryCutoff()
             override fun takeCaptureReceipt(prompt: String) = takeMemoryCaptureReceipt(prompt)
         }
+    }
+    private val conversationCoordinator by lazy {
+        val diagnostics = ConversationDiagnostics(diagnosticRecorder::record, diagnosticRecorder::recordImportant,
+            diagnosticRecorder::recordSummary, diagnosticRecorder::recordInferencePrompt)
+        val models = ConversationModelSession(nativeSessionState, modelStore::selectedModel,
+            modelStore::tryBeginModelOperation, modelStore::endModelOperation, modelStore::verifyIntegrity,
+            { modelStore.fileFor(it).path }, modelStore.engineCacheRoot().path, shortTermContext,
+            { sessionPreferences.edit().putString(ConversationPolicy.SHORT_TERM_SUMMARY_KEY, it).apply() })
+        models.recordResetDiagnostic = diagnostics.summary
+        val memory = conversationMemoryAccess
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String) = referenceGrounding.fetchIfRequested(query)?.context
             override fun isInsufficientAnswer(answer: String) = referenceGrounding.isInsufficientAnswer(answer)
@@ -987,7 +991,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             preparation = VoiceTurnPreparation(applicationContext, call, nativeSessionState, conversation, modelStore,
                 ttsModels, runtimeVoiceResources, conversationHistory,
                 VoiceDialogueContext(shortTermContext, turnOrchestrator, sessionPreferences, diagnosticRecorder::recordImportant),
-                promptBuilder, memory, diagnosticRecorder)::prepare,
+                promptBuilder, memory, diagnosticRecorder,
+                earlyPrepFactory = { scope, admit ->
+                    com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepper(
+                        scope, conversationMemoryAccess,
+                        frontDoor = { current, previous -> frontDoorClassifier.classify(current, previous) },
+                        contextLimit = { ConversationPrompt.contextLimit(modelStore.selectedModel().contextTokens, false) },
+                        admit = admit,
+                        log = diagnosticRecorder::recordSummary
+                    )
+                })::prepare,
             recognition = VoiceTurnRecognition(call, conversation, runtimeVoiceResources, conversationHistory, memory,
                 turnOrchestrator, diagnosticRecorder, asrComparisonStore),
             acceptedReplies = AcceptedVoiceFollowupStage(call, runtimeScope, acceptedActionCoordinator,

@@ -249,7 +249,11 @@ internal class ConversationGeneration(
         // A call turn never carries a chat attachment, so the image slot
         // is free for the snapshot; an explicit chat image always wins.
         val input = ConversationInput(invocation.voiceAudio, directAudio, prepared.textInput,
-            attachments.image ?: snapshotAttachment?.bytes, attachments.audio, invocation.sealedVoiceAudio, invocation.nativeSpeculation)
+            attachments.image ?: snapshotAttachment?.bytes, attachments.audio, invocation.sealedVoiceAudio, invocation.nativeSpeculation,
+            invocation.provisionalAudioSession, invocation.provisionalAudioPrompt,
+            invocation.provisionalAudioRowsFed, invocation.provisionalAudioChunks,
+            invocation.provisionalAudioReason, invocation.provisionalAudioPreviewIsCurrent,
+            invocation.provisionalAudioOutcomeSink)
         input.certificate = nativeCertificate
         var snapshotOutcomeRecorded = false
         fun recordSnapshotOutcome() {
@@ -301,12 +305,14 @@ internal class ConversationGeneration(
             // the owner has drained is the native policy transition safe.
             // The fallback then runs with the full ordinary audio input and
             // the correct tool policy, never tool-disabled by a spent draft.
-            // Promotion is eligible only when this turn will NOT run the
-            // tools-enabled authoritative pass: speculative drafts are
-            // tool-free by construction, so promoting one on a tools-enabled
-            // turn would publish prose and skip the only pass that can emit
-            // the tool calls a spoken action needs. A rejected promote still
-            // drains the owner, so the fallback below is safe.
+            // KEEP tools-enabled promotion exclusion: allowTools is derived
+            // from a Ready action plan or the final FrontDoor verdict's
+            // fail-open/toolsOffered policy. A tool-free draft cannot replace
+            // that authoritative pass; accepting it would skip the only pass
+            // that can emit required tool calls. The proposed NotAction plus
+            // no-offer/no-act case is already a subset of !allowTools, so it
+            // cannot safely widen this acceptance predicate. A rejected
+            // promote still drains and rolls back before the fallback.
             val onToken: (String) -> Unit = { token -> telemetry.token(token); stream.accept(token) }
             val promoted = if (directAudio) input.tryPromote(submission.text, onToken,
                 ordinaryReplyAccepted = !allowTools) else null

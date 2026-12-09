@@ -1,5 +1,67 @@
 # Feature and acceptance map
 
+## Native pause speculation admission widening — 9 December 2026
+
+Fresh direct-audio Gemma E2B pause speculation now admits ASR input backlog
+through 200 ms, matching `VoiceWorkScheduler.admitPrefill`; the backlog is a
+contention signal, while frozen-candidate completeness remains certified by
+the unchanged capture PCM identity check. Per-turn diagnostics record the
+observed backlog, limit, thermal state and kept eligibility restrictions.
+Persistent call turns remain excluded because draft rollback resets their
+resident conversation. Tools-enabled promotion remains excluded because the
+tool-free draft cannot replace the authoritative pass selected by the final
+action plan/FrontDoor route. The streaming artifact remains E2B-only, and
+correction/typed turns have no fresh spoken candidate to seal.
+
+Acceptance checks:
+
+- JVM logic: `VoiceTurnPreparationTest.speculationBacklogAdmissionMatchesPrefillBoundary`
+  covers backlog at 0, 200 and 201 ms, thermal 4/5, and the direct-audio,
+  correction and early-prefill gates.
+- Verification: no Gradle tasks or builds were run per the implementation
+  brief; this test was added but not executed. Release JVM/native checks and
+  Android sandbox evidence are pending. Real-model, physical audio and device
+  performance coverage are not established.
+
+## Provisional audio prefill on fresh direct-audio turns — 9 December 2026
+
+`GemmaStreamingAudioCapture` forwards only current-candidate provisional rows to
+`ProvisionalAudioPrefill`. The feeder starts a dedicated guest voice-prefill
+session with the exact preview user text, checks row order and embedding width,
+and appends rows without an end marker. After capture joins, the sealed
+`Content.SealedAudioEmbeddings.projectedRows()` copy supplies the exact full
+row matrix; the feeder appends its un-fed tail and the end marker. The immutable
+sealed content remains authoritative and the ordinary sealed route remains the
+fallback. The guest session is used for decode only when its final row count
+and embedding width match the sealed content metadata and the final direct-audio
+user text equals the preview exactly. The encoder contract certifies that
+completed provisional steps are the same rows the seal publishes for that
+candidate.
+Prompt mismatch, shape/native failures, unavailable final rows, an unplaceable
+end marker, image turns, speculation, or cancellation discard it with a named
+reason.
+
+Eligibility is limited to a fresh non-persistent Gemma E2B direct-audio turn
+with no correction and a current native prompt preview, admitted below thermal
+status 5. Persistent calls have no preview; typed/correction turns do not
+construct the native capture path. A live feeder owns the capture lane, so the
+speculation observer is not constructed for that turn; whenever speculation is
+constructed, any feeder is disabled before a proposal can be accepted. Turns
+without a live feeder keep the sealed path.
+
+Acceptance checks:
+
+- JVM logic: `ProvisionalAudioPrefillTest` covers preview text start, ordered
+  chunks and marker placement, final-tail completion, sealed-matrix-only
+  completion, malformed order/width, session failures, and end-marker/dead
+  feeder fallbacks. Existing `RetainedPcmEncoderWorkerTest` covers candidate
+  fencing and provisional row identity. A new capture-level native test was
+  not added; capture wiring uses the existing worker contract.
+- Verification: Gradle and all builds were not run per the implementation
+  brief. The new JVM tests were added but not executed. Release JVM/native
+  checks and Android sandbox evidence are pending. Real-model, physical audio
+  and device-performance coverage are not established.
+
 ## Fused Smart Turn endpointing — 5 December 2026
 
 Conversation and reply captures now fuse sane Smart Turn probability with
