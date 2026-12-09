@@ -7,6 +7,11 @@ name: Train Hey Faraday wake word (STOCK recipe control)
 # never fire accidentally or interfere with the main training workflow.
 on:
   workflow_dispatch:
+  push:
+    branches: [feature/hey-faraday-wake-word]
+    paths:
+      - 'training/hey-faraday-stock/**'
+      - '.github/workflows/train-hey-faraday-stock.yml'
 
 permissions:
   contents: read
