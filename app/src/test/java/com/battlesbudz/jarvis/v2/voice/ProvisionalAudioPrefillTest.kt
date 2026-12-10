@@ -30,21 +30,31 @@ class ProvisionalAudioPrefillTest {
         feeder.start()
         val first = FloatArray(4) { it.toFloat() }
         feeder.onRows(RetainedPcmEncoderWorker.ProvisionalRows(0, 2, first))
-        val second = FloatArray(2) { (it + 4).toFloat() }
-        feeder.onRows(RetainedPcmEncoderWorker.ProvisionalRows(2, 3, second))
 
         assertEquals(listOf("preview"), session.text)
-        assertEquals(listOf(true, false), session.audio.map { it.begin })
+        assertEquals(listOf(true), session.audio.map { it.begin })
         assertTrue(session.audio.all { !it.end })
-        assertTrue(first.all { it == 0f } && second.all { it == 0f })
+        assertTrue(first.all { it == 0f })
         val finalRows = FloatArray(6) { it.toFloat() }
         assertSame(session, feeder.complete(finalRows, 3, 2))
-        assertEquals(3, feeder.rowsFed)
-        assertEquals(2, feeder.chunksFed)
+        assertEquals(2, feeder.rowsFed)
+        assertEquals(1, feeder.chunksFed)
         assertEquals(false, session.audio.last().begin)
         assertEquals(true, session.audio.last().end)
         assertArrayEquals(floatArrayOf(4f, 5f), session.audio.last().rows, 0f)
         assertTrue(finalRows.all { it == 0f })
+    }
+
+    @Test fun allRowsFedBeforeCompletionCannotPlaceEndMarker() {
+        val session = FakeSession()
+        val feeder = ProvisionalAudioPrefill("preview", { session })
+        feeder.start()
+        feeder.onRows(RetainedPcmEncoderWorker.ProvisionalRows(0, 2, FloatArray(4)))
+        feeder.onRows(RetainedPcmEncoderWorker.ProvisionalRows(2, 3, FloatArray(2)))
+
+        assertNull(feeder.complete(FloatArray(6), 3, 2))
+        assertEquals("provisional_end_marker_unplaceable", feeder.deadReason)
+        assertTrue(session.closed)
     }
 
     @Test fun sealedMatrixCanSupplyEntirePayloadWhenNoRowsArrivedDuringCapture() {
