@@ -46,20 +46,23 @@ REAL_EVAL_DIR = WORK / "real_eval_raw"
 
 TARGET_TEXT = "hey faraday"
 SPELLING_CANDIDATES = ["hey faraday", "hey fairaday", "hey farraday", "hey faruhday"]
+# Accepted-risk ruling (Battles 2026-12-09): phrases containing the ACTUAL
+# word "Faraday" ("faraday", "michael faraday", "faraday cage",
+# "okay faraday" -- all used in rounds <=3c) are NOT hard negatives and
+# detections on them are not false accepts. Only sound-alikes WITHOUT the
+# word stay in the negative set.
 HARD_NEGATIVE_PHRASES = [
     "hey jarvis",
     "hey faraway",
     "hey fair day",
     "hey friday",
-    "okay faraday",
     "hey farad",
     "hey sarah day",
-    # Attempt 3: the bare name and its common real-speech contexts must not
-    # fire the detector (attempt 2's false accepts were real-speech driven).
-    "faraday",
-    "michael faraday",
-    "faraday cage",
     "a fair day",
+    "friday",
+    "hey fair today",
+    "hey holiday",
+    "hey saturday",
 ]
 
 
@@ -313,6 +316,24 @@ def stage_generate(args):
     _generate_piper_training_positives()
     _add_rate_perturbed_positives()
     _add_real_voices()
+    # Round 4 (data scale, Battles 2026-12-10): speaker-identity
+    # augmentation. Sources are TRAINING-side clips only -- held-out eval
+    # clips (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR) are never read
+    # here, so no augmentation of an eval clip can enter training.
+    pseudo_counts = _add_pseudo_speaker_positives()
+    real_aug_counts = _add_real_voice_augmentation()
+    report = {
+        "round": 4,
+        "hard_negative_phrases": HARD_NEGATIVE_PHRASES,
+        "pseudo_speaker_variants": pseudo_counts,
+        "real_voice_augmented_variants": real_aug_counts,
+        "training_positive_clips_total": len(list(SAMPLES_DIR.glob("*.wav"))),
+        "real_training_clips_total": len(list(REAL_TRAIN_DIR.glob("*.wav")))
+        if REAL_TRAIN_DIR.exists() else 0,
+    }
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "round4_data_report.json").write_text(json.dumps(report, indent=2))
+    log(f"round4 data report: {json.dumps(report)}")
 
 
 def _add_real_voices():
@@ -402,6 +423,209 @@ def _add_rate_perturbed_positives():
     log(f"rate-perturbed positives: added {added} ({per_factor})")
 
 
+# ------------------------------------------------- round 4: identity augmentation
+# Battles suggested altering voices ~1%; that is far below one semitone
+# (~6% pitch) and would be invisible to mel features. Meaningful speaker
+# identity change needs semitone-scale pitch/formant movement, so the
+# transforms below use +/-2..5 semitones. Condition robustness (background
+# noise at -5..10 dB SNR, RIR reverb, EQ, gain) is already applied by the
+# notebook augmenter at feature-generation time (_notebook_augmenter), so
+# clip-level augmentation here targets IDENTITY only: pitch shift
+# (phase vocoder, duration preserved), resample shift (pitch + formants +
+# tempo together, vocal-tract-length style), and spectral-tilt EQ.
+
+def _pv_pitch_shift(data, semitones):
+    """Phase-vocoder pitch shift, duration preserved (numpy only)."""
+    import numpy as np
+
+    n_fft, hop = 1024, 256
+    win = np.hanning(n_fft)
+    x = np.pad(data.astype(np.float64), n_fft // 2, mode="reflect")
+    frames = [np.fft.rfft(x[s:s + n_fft] * win)
+              for s in range(0, len(x) - n_fft + 1, hop)]
+    D = np.array(frames).T  # freq x time
+    r = 2.0 ** (semitones / 12.0)
+    # Time-stretch by r (pitch preserved), then resample back: pitch x r.
+    n_freq, n_time = D.shape
+    steps = np.arange(0, n_time, 1.0 / r)
+    out = np.zeros((n_freq, len(steps)), dtype=complex)
+    expected = 2 * np.pi * hop * np.arange(n_freq) / n_fft
+    phase_acc = np.angle(D[:, 0])
+    prev_phase = np.angle(D[:, 0])
+    for i, step in enumerate(steps):
+        idx = int(np.floor(step))
+        frac = step - idx
+        idx2 = min(idx + 1, n_time - 1)
+        mag = (1 - frac) * np.abs(D[:, idx]) + frac * np.abs(D[:, idx2])
+        delta = np.angle(D[:, idx]) - prev_phase - expected
+        delta -= 2 * np.pi * np.round(delta / (2 * np.pi))
+        if i > 0:
+            phase_acc = phase_acc + (expected + delta) * (steps[i] - steps[i - 1])
+        prev_phase = np.angle(D[:, idx])
+        out[:, i] = mag * np.exp(1j * phase_acc)
+    frames_y = np.fft.irfft(out, axis=0).T
+    y = np.zeros(n_fft + hop * (frames_y.shape[0] - 1))
+    norm = np.zeros_like(y)
+    for i, frame in enumerate(frames_y):
+        s = i * hop
+        y[s:s + n_fft] += frame * win
+        norm[s:s + n_fft] += win ** 2
+    nz = norm > 1e-8
+    y[nz] /= norm[nz]
+    y = y[n_fft // 2:]
+    idx = np.clip(np.arange(len(data)) * r, 0, len(y) - 1)
+    lo = np.floor(idx).astype(int)
+    hi = np.minimum(lo + 1, len(y) - 1)
+    frac = idx - lo
+    return ((1 - frac) * y[lo] + frac * y[hi]).astype(np.float32)
+
+
+def _eq_tilt(data, sample_rate, tilt_db):
+    """Spectral tilt: +/- tilt_db from low to high frequencies (FFT)."""
+    import numpy as np
+
+    spec = np.fft.rfft(data)
+    freqs = np.fft.rfftfreq(len(data), 1.0 / sample_rate)
+    # Log-frequency ramp anchored at 1 kHz, clamped to +/- tilt_db.
+    ramp = np.clip(np.log2(np.maximum(freqs, 20.0) / 1000.0), -1.0, 1.0)
+    gain = 10 ** ((tilt_db * ramp) / 20.0)
+    return np.fft.irfft(spec * gain, n=len(data)).astype(np.float32)
+
+
+def _identity_variant(data, sample_rate, kind, rng):
+    """One pseudo-speaker transform; RMS renormalized to the source."""
+    import numpy as np
+    from scipy.signal import resample_poly
+    from fractions import Fraction
+
+    src_rms = float(np.sqrt((data ** 2).mean())) or 1.0
+    if kind == "pitch":
+        st = float(rng.choice([-5, -4, -3, -2, 2, 3, 4, 5]))
+        out = _pv_pitch_shift(data, st)
+        tag = f"pitch{st:+.0f}"
+    elif kind == "formant":
+        factor = float(rng.choice([0.84, 0.89, 1.12, 1.19]))
+        frac = Fraction(factor).limit_denominator(50)
+        out = resample_poly(data, frac.denominator, frac.numerator).astype(np.float32)
+        tag = f"formant{factor}"
+    elif kind == "pitch_eq":
+        st = float(rng.choice([-4, -3, 3, 4]))
+        tilt = float(rng.choice([-6.0, 6.0]))
+        out = _eq_tilt(_pv_pitch_shift(data, st), sample_rate, tilt)
+        tag = f"pitch{st:+.0f}eq{tilt:+.0f}"
+    else:
+        raise ValueError(kind)
+    out_rms = float(np.sqrt((out ** 2).mean())) or 1.0
+    out = out * (src_rms / out_rms)
+    peak = float(np.abs(out).max())
+    if peak > 0.99:
+        out = out * (0.99 / peak)
+    return np.clip(out, -1.0, 1.0), tag
+
+
+def _add_pseudo_speaker_positives(target_variants=7000):
+    """Pseudo-speaker variants of training-side synthetic positives.
+
+    Every Piper training clip gets one variant (identity diversity where
+    speaker count is smallest); the rest of the budget is drawn
+    deterministically from piper-sample-generator clips. rate_/variant_/
+    pseudo_ clips are never sources. Held-out eval clips live in other
+    directories and are never touched.
+    """
+    import numpy as np
+    import scipy.io.wavfile
+    import soundfile as sf
+
+    rng = np.random.default_rng(20261210)
+    sources = [p for p in sorted(SAMPLES_DIR.glob("*.wav"))
+               if not p.name.startswith(("rate_", "variant_", "pseudo_"))]
+    piper_src = [p for p in sources if p.name.startswith("piper_")]
+    psg_src = [p for p in sources if not p.name.startswith("piper_")]
+    rng.shuffle(psg_src)
+    chosen = piper_src + psg_src[:max(0, target_variants - len(piper_src))]
+    counts = {"pitch": 0, "formant": 0, "pitch_eq": 0,
+              "from_piper": 0, "from_psg": 0, "failed": 0}
+    for source in chosen:
+        draw = rng.random()
+        kind = "pitch" if draw < 0.5 else ("formant" if draw < 0.8 else "pitch_eq")
+        try:
+            data, sample_rate = sf.read(str(source), dtype="float32",
+                                        always_2d=False)
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            out, tag = _identity_variant(data, sample_rate, kind, rng)
+            dest = SAMPLES_DIR / f"pseudo_{tag}_{source.name}"
+            scipy.io.wavfile.write(
+                str(dest), sample_rate,
+                (out * 32767).astype(np.int16))
+            counts[kind] += 1
+            counts["from_piper" if source.name.startswith("piper_")
+                   else "from_psg"] += 1
+        except Exception as exc:
+            counts["failed"] += 1
+            log(f"pseudo-speaker variant failed for {source.name}: {exc!r}")
+    log(f"pseudo-speaker positives: {counts}")
+    if counts["pitch"] + counts["formant"] + counts["pitch_eq"] < 1000:
+        raise SystemExit("pseudo-speaker augmentation produced too few clips")
+    return counts
+
+
+def _add_real_voice_augmentation():
+    """Identity variants of the real TRAINING clips only (never held-out).
+
+    Six variants per clip: pitch -3/-1.5/+1.5/+3 semitones and formant
+    resample x0.90/x1.10. With only 2 real speakers, this widens each
+    voice into a small family; cross-voice eval remains the honest
+    generalization metric (real held-out is same-speaker).
+    """
+    import numpy as np
+    import scipy.io.wavfile
+    import soundfile as sf
+
+    if not REAL_TRAIN_DIR.exists():
+        return {"skipped": "no real training dir"}
+    rng = np.random.default_rng(20261211)
+    sources = [p for p in sorted(REAL_TRAIN_DIR.glob("*.wav"))
+               if not p.name.startswith("realaug_")]
+    counts = {"pitch": 0, "formant": 0, "failed": 0, "sources": len(sources)}
+    for source in sources:
+        try:
+            data, sample_rate = sf.read(str(source), dtype="float32",
+                                        always_2d=False)
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+        except Exception as exc:
+            counts["failed"] += 1
+            log(f"real augmentation read failed for {source.name}: {exc!r}")
+            continue
+        variants = []
+        for st in (-3.0, -1.5, 1.5, 3.0):
+            variants.append(("pitch", _pv_pitch_shift(data, st),
+                             f"pitch{st:+.1f}"))
+        from fractions import Fraction
+        from scipy.signal import resample_poly
+        for factor in (0.90, 1.10):
+            frac = Fraction(factor).limit_denominator(50)
+            variants.append(("formant",
+                             resample_poly(data, frac.denominator,
+                                           frac.numerator).astype(np.float32),
+                             f"formant{factor}"))
+        src_rms = float(np.sqrt((data ** 2).mean())) or 1.0
+        for kind, out, tag in variants:
+            out_rms = float(np.sqrt((out ** 2).mean())) or 1.0
+            out = out * (src_rms / out_rms)
+            peak = float(np.abs(out).max())
+            if peak > 0.99:
+                out = out * (0.99 / peak)
+            dest = REAL_TRAIN_DIR / f"realaug_{tag}_{source.name}"
+            scipy.io.wavfile.write(
+                str(dest), sample_rate,
+                (np.clip(out, -1, 1) * 32767).astype(np.int16))
+            counts[kind] += 1
+    log(f"real-voice augmented positives: {counts}")
+    return counts
+
+
 def _generate_piper_training_positives():
     """Add diverse piper-tts positives from voices excluded from evaluation."""
     import urllib.request
@@ -435,11 +659,23 @@ def _generate_piper_training_positives():
         "en_GB-southern_english_female-low",
         "en_GB-southern_english_male-medium",
     ]
+    # Round 4 (data scale): expand REAL speaker identities from the
+    # multi-speaker Piper voices. en_US-libritts-high has 904 speakers and
+    # en_GB-vctk-medium 109 (verified from their .onnx.json num_speakers);
+    # rounds <=3c used only ids 0-15 of each. en_US-vctk-medium does not
+    # exist upstream (404 -- it silently failed every prior round) and is
+    # replaced by en_GB-semaine-medium (4 speakers). Eval voices
+    # (amy/ryan/alan) remain excluded from training.
     multi_speaker_voices = [
         "en_US-libritts-high",
-        "en_US-vctk-medium",
         "en_GB-vctk-medium",
+        "en_GB-semaine-medium",
     ]
+    multi_speaker_ids = {
+        "en_US-libritts-high": [i * 14 for i in range(64)],   # 64 of 904
+        "en_GB-vctk-medium": [i * 2 for i in range(48)],      # 48 of 109
+        "en_GB-semaine-medium": [0, 1, 2, 3],
+    }
     voice_dir = WORK / "piper_voices"
     voice_dir.mkdir(parents=True, exist_ok=True)
     SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
@@ -447,7 +683,8 @@ def _generate_piper_training_positives():
     total_clips = 0
 
     for name in single_speaker_voices + multi_speaker_voices:
-        expected = 128 if name in multi_speaker_voices else 48
+        expected = (len(multi_speaker_ids[name]) * 4
+                    if name in multi_speaker_voices else 48)
         if len(list(SAMPLES_DIR.glob(f"piper_{name}_*.wav"))) >= expected:
             succeeded += 1
             total_clips += expected
@@ -471,9 +708,9 @@ def _generate_piper_training_positives():
             if name in multi_speaker_voices:
                 render_jobs = (
                     (speaker_id, scale, i)
-                    for speaker_id in range(16)
+                    for speaker_id in multi_speaker_ids[name]
                     for scale in ("0.95", "1.05")
-                    for i in range(4)
+                    for i in range(2)
                 )
             else:
                 render_jobs = (
@@ -1486,6 +1723,25 @@ def stage_evaluate(args):
                 "recall_heldout_augmented": c_noisy,
                 "recall_cross_voice": c_voice,
             }
+            # Round 4: per-voice candidate breakdown (extra reporting
+            # only; same clips/thresholds as prior rounds).
+            c_by_voice = {}
+            for voice in ("en_US-amy-medium", "en_US-ryan-high",
+                          "en_GB-alan-medium"):
+                clips = []
+                for wav in sorted(EVAL_VOICE_DIR.glob(f"{voice}_*.wav")):
+                    import soundfile as sf
+                    data, rate = sf.read(str(wav), dtype="float32",
+                                         always_2d=False)
+                    if data.ndim > 1:
+                        data = data.mean(axis=1)
+                    data = _resample(data, rate, 16000)
+                    clips.append(np.clip(data * 32767, -32768,
+                                         32767).astype(np.int16))
+                if clips:
+                    c_by_voice[voice], _ = _recall(
+                        cand, clips, f"cand{step}-voice-{voice}")
+            cands_entry["recall_cross_voice_by_voice"] = c_by_voice
             if n_real:
                 c_real, _ = _recall(
                     cand, [_load_wav_16k(p) for p in
