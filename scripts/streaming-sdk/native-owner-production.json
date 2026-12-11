@@ -283,6 +283,8 @@
   },
   "sdk_jni_exports": [
     "Java_com_google_ai_edge_litertlm_LiteRtLmJni_nativeCancelProcess",
+    "Java_com_google_ai_edge_litertlm_LiteRtLmJni_nativeCloneConversation",
+    "Java_com_google_ai_edge_litertlm_LiteRtLmJni_nativeCloneSession",
     "Java_com_google_ai_edge_litertlm_LiteRtLmJni_nativeComputeEmbedding",
     "Java_com_google_ai_edge_litertlm_LiteRtLmJni_nativeComputeEmbeddingBatch",
     "Java_com_google_ai_edge_litertlm_LiteRtLmJni_nativeConversationAwaitIdle",
@@ -346,8 +348,8 @@
     "total_allowlisted_external_fun_count": 67,
     "method": "Descriptors parsed from every external fun in patched LiteRtLmJni.kt using JVM method descriptor rules: non-null primitives use JVM primitive codes, nullable primitives use boxed java.lang types, arrays use JVM array descriptors, and SDK objects use fully qualified descriptors. Overlapping methods were checked against official AAR LiteRtLmJni.class bytecode; patch-added declarations use source-derived descriptors.",
     "descriptor_cross_check": "Official AAR overlap confirmed. Patched additions include 13 checked lifecycle/projected-input methods; SDK JNI export list includes these plus existing native names.",
-    "sdk_litertlm_jni_export_count": 56,
-    "sdk_jni_export_count_including_loader": 57,
-    "sdk_jni_export_derivation": "Enumerated Java_* LiteRtLmJni definitions from patched kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc, excluding the JNI_METHOD macro definition and call sites; separately included the directly named NativeLibraryLoader_nativeCheckLoaded definition from the same source. Two Kotlin external declarations (nativeCloneSession and nativeCloneConversation) have no definition in the patched JNI source and therefore are not included as exports."
+    "sdk_litertlm_jni_export_count": 58,
+    "sdk_jni_export_count_including_loader": 59,
+    "sdk_jni_export_derivation": "Enumerated Java_* LiteRtLmJni definitions from patched kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc, excluding the JNI_METHOD macro definition and call sites; separately included the directly named NativeLibraryLoader_nativeCheckLoaded definition from the same source. The pinned 0.20.1 JNI source defines nativeCloneSession and nativeCloneConversation, and both exports are included."
   }
 }
