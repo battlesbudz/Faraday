@@ -66,8 +66,8 @@
       "sha256": "69676347558db961bd51b78ff10766fd7d3c678e073755bf51a8f9f2973611a7"
     },
     "host-prebuilts.json": {
-      "bytes": 1724,
-      "sha256": "f85efe4726e48d86121cecee6990da012fabed61b63a5228c8ebecf6ed02af29"
+      "bytes": 697,
+      "sha256": "f2057560e96de83747549620f5dfc0c2e081abfe857924b3880ecf27f4d19dd6"
     },
     "hosted-steps.yml.example": {
       "bytes": 2959,
