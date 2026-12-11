@@ -14,11 +14,11 @@
     "experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc": "286a48d717fbaf907a40180f859fa047d29f0f3295542f8d65250a60bd94a419",
     "experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt": "7cdd89e6e9ecada0c2f5cd832e61092255f2a6981ead741ae04222f39995890a",
     "experimental/native_audio_owner_jni_20261006/BUILD": "bba731936a74867e0e38b0d35438ab8b4465e15829634989c73e020b3695b495",
-    "kotlin/java/com/google/ai/edge/litertlm/Session.kt": "4b448af457dfdb91b8b4a3baba18a000d9417190b802c4e063e019446a00abad",
-    "kotlin/java/com/google/ai/edge/litertlm/Conversation.kt": "79eb458040168c6f64d4a9fe3f4e364e118415c968125e26ca840479e257f3f0",
-    "kotlin/java/com/google/ai/edge/litertlm/Engine.kt": "55d2d86eea9107452c753f64add6868d7d3731b344661f8247c72826feab359c",
+    "kotlin/java/com/google/ai/edge/litertlm/Session.kt": "eeaee1370664a4686d25245fb7d4ac1f475a7252a1a4f76d9683e7d21e5374ae",
+    "kotlin/java/com/google/ai/edge/litertlm/Conversation.kt": "e3ae352c084fcc6af6c184161b25bdb909c893bf2ad57d02c676c62ff35c6d6d",
+    "kotlin/java/com/google/ai/edge/litertlm/Engine.kt": "e07624ce7c58aebf21ac73ead163484421cf6781fc33bc73db31af6c2da9c8e4",
     "kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt": "0e6583be4318c6cc25a2471fdda59e059357f2a227b1c59d3c1134fee5507ca4",
-    "kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc": "07f456b3c932f8250311afc37c89d3c65f13a8ad7e60bb09232fed8569ce7daf",
+    "kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc": "b7a91c753f2699e4edbd1781b52c9c28588667b1d640728024c32b4475b43aa6",
     "experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt": "8c63317a814410b6a26fc87a31f203b57b52c60112272674f1c01663c62afbdf"
   },
   "kotlin_sources": [
