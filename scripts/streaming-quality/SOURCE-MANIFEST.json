@@ -2,8 +2,8 @@
   "schema_version": 1,
   "files": {
     "README.md": {
-      "bytes": 17129,
-      "sha256": "0a68f8ac47959ea238e4327b8f0f134f8faecb008fc06e464fe4c733f83e4414"
+      "bytes": 17274,
+      "sha256": "c0fe866847e7889d11b8308483a4bdf357809b2aa706372db50438088a5e779c"
     },
     "bounded_exec.py": {
       "bytes": 16104,
@@ -14,8 +14,8 @@
       "sha256": "3f7a12fe577ec37b1eda87e47b76a9263c77f0cc663707e7b1cb3b9f48f2cd13"
     },
     "common.py": {
-      "bytes": 4991,
-      "sha256": "76f226afde0c8cfaa1fd67977fa44d402776c98484abe85c1cf91e526245122d"
+      "bytes": 5667,
+      "sha256": "b3c2a405f03a95abac26e55110f4f805a55531c6f0fe05372de14ee6ec4480c9"
     },
     "compare_native_pair.py": {
       "bytes": 4707,
@@ -35,7 +35,7 @@
     },
     "encoder-replay/hosted_capture.py": {
       "bytes": 21256,
-      "sha256": "2384a746d739d9157bd1f78b8d7f8e85b1d018f9cac092b9f441decd40372783"
+      "sha256": "894a6391dc3512b3edc36f33fa635427745e2e19477a2bab4e6474eb95b630b4"
     },
     "encoder-replay/replay_artifact_inventory.py": {
       "bytes": 10702,
@@ -71,7 +71,7 @@
     },
     "hosted-steps.yml.example": {
       "bytes": 2959,
-      "sha256": "f3c7edf5e98dad9448bc3a57d6b2de0c539085075ffd30e67d9340da47045344"
+      "sha256": "92c31005f2b6012add3f070f6ac1375e58fad921fee7509418d9c40935c253ce"
     },
     "model-structure.json": {
       "bytes": 12506,
@@ -83,7 +83,7 @@
     },
     "native/native_conversation_quality_probe.cc": {
       "bytes": 14098,
-      "sha256": "107b1fae276bf921f67fcb8d5ac4bee23bd2b0da0b82de0081c27ec27489ebc2"
+      "sha256": "568f9a17541b1c812a5272737a1c05d44d8fe3491dd6cdb25bed600e5bc87475"
     },
     "native/native_frontend_quality_probe.cc": {
       "bytes": 4165,
@@ -91,7 +91,7 @@
     },
     "native/pinned_encoder_probe.cc": {
       "bytes": 10218,
-      "sha256": "2171e62ff030761e95ed998d43ff62062ef0316e0ce8ea7228fbf9bbba6d1870"
+      "sha256": "ffa3d53a37f45a5e23634eed0ea004bc943bbba92cceb19dee9456a352dcb030"
     },
     "prepare_inputs.py": {
       "bytes": 10194,
@@ -178,5 +178,11 @@
       "sha256": "b4a1d313fa767df326af886a819d3204a72e1d5e3cc7ddaafdcd4d349f0de3fb"
     }
   },
-  "scope": "Source, verified weightless structural recipe assets and metadata only; no model/audio/activation payload"
+  "scope": "Source, verified weightless structural recipe assets and metadata only; no model/audio/activation payload",
+  "sdk_source": {
+    "sdk_commit": "e88157cd09316fbc8d55956c9e46a05c61c31f42",
+    "litert_commit": "28e1e805d5abc7ecd1951f8cf0fbde739cd6f709",
+    "patch_sha256": "c61ccfd39350ab188ad22454b8ea9fcc4e479ac3ec5a33deebdbbe5098e045c8",
+    "reviewed_source_sha256": "225b16065c99b05967a5b8a04dd8988f29b7ee042928988bee79a0695ab2e1cf"
+  }
 }

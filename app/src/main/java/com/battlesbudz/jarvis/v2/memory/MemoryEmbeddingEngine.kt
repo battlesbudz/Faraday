@@ -28,8 +28,8 @@ interface MemoryEmbeddingEngine {
 
 /**
  * Honest stand-in engine: reports unavailable and refuses to embed. Retained for
- * tests and for any surface that must run without the native runtime; production
- * binds [LiteRtLmMemoryEmbeddingEngine] instead.
+ * tests and for any surface that must run without the native runtime. Production
+ * uses the LiteRT-LM GPU runtime in-process.
  */
 object UnavailableMemoryEmbeddingEngine : MemoryEmbeddingEngine {
     override val modelId: String = EmbeddingModelCatalog.default.id

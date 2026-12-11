@@ -24,9 +24,13 @@ internal class VoiceTurnLifetime(
 ) {
     val promotionLease = CallPromotionLease()
     var preparation: IncrementalVoiceInput? = null
+    var earlyPrep: com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepper? = null
     var capture: AudioTurnCapture? = null
     var nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null
     var nativeAudioCapture: com.battlesbudz.jarvis.v2.voice.GemmaStreamingAudioCapture? = null
+    var provisionalAudio: com.battlesbudz.jarvis.v2.voice.ProvisionalAudioPrefill? = null
+    var provisionalAudioAdmissionReason: String? = null
+    val provisionalAudioSummaryRecorded = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile var nativeAudioArtifact: com.battlesbudz.jarvis.v2.ai.audio.GemmaStreamingArtifactStore.Lease? = null
     var microphone: AudioInput? = null
     var expectedResourceCall: String? = null

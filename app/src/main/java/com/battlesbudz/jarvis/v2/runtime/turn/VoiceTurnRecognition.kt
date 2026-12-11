@@ -254,15 +254,62 @@ internal class VoiceTurnRecognition(
         val initialActionPlan = if (!prepared.directAudioTurn && recognitionIssue == null)
             turnOrchestrator.plan(transcript, prepared.voiceHistory.map { it.role to it.text }).actionPlan
             else ActionTurnPlan.NotAction
+        var provisionalSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null
+        val provisional = lifetime.provisionalAudio
+        val captureForAudio = lifetime.nativeAudioCapture
+        val canFinalizeProvisional = prepared.directAudioTurn && recognitionIssue == null &&
+            lifetime.nativeSpeculation?.consumedEncoder != true
+        if (provisional != null && lifetime.nativeSpeculation?.consumedEncoder == true) {
+            provisional.disable("disabled_speculation")
+        }
         val sealedNativeAudio = if (prepared.directAudioTurn && recognitionIssue == null &&
             lifetime.nativeSpeculation?.consumedEncoder != true) {
-            lifetime.nativeAudioCapture?.sealAfterCaptureJoined(audioBytes,
+            captureForAudio?.sealAfterCaptureJoined(audioBytes,
                 prepared.activeCapture.endpointDecisionAtNs, prepared.activeCapture.retainedPreRollSampleCount)
         } else null
+        if (provisional != null && canFinalizeProvisional && provisional.isAlive && sealedNativeAudio != null) {
+            try {
+                val sealed = sealedNativeAudio.content
+                provisionalSession = provisional.complete(sealed.projectedRows(),
+                    sealed.audioTokenCount, sealed.embeddingWidth)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Throwable) {
+                provisional.disable("sealed_rows_unavailable:${error.javaClass.simpleName}")
+            }
+        }
+        if (provisionalSession != null) {
+            val sealed = sealedNativeAudio?.content
+            if (sealed == null || provisional?.matchesSealedShape(sealed.audioTokenCount, sealed.embeddingWidth) != true) {
+                runCatching { provisionalSession?.close() }
+                provisional?.disable("sealed_identity_mismatch")
+                provisionalSession = null
+            }
+        }
+        if (provisional != null && provisionalSession == null && provisional.deadReason == null)
+            provisional.disable("provisional_session_unavailable")
+        if (captureForAudio != null && provisionalSession == null) {
+            val reason = provisional?.deadReason ?: when {
+                lifetime.provisionalAudioAdmissionReason != null -> lifetime.provisionalAudioAdmissionReason!!
+                lifetime.nativeSpeculation?.consumedEncoder == true -> "disabled_speculation"
+                prepared.correction != null -> "correction_turn"
+                prepared.callSessionReusable -> "persistent_call"
+                else -> "no_preview"
+            }
+            val outcome = if (provisional == null) "not_offered" else "discarded"
+            if (lifetime.provisionalAudioSummaryRecorded.compareAndSet(false, true))
+                diagnosticRecorder.recordSummary("provisional_audio outcome=$outcome reason=$reason " +
+                    "rowsFed=${provisional?.rowsFed ?: 0} chunks=${provisional?.chunksFed ?: 0}")
+        }
         kotlin.coroutines.coroutineContext.ensureActive()
+        val earlyPrep = lifetime.earlyPrep?.resultIfReady()
+        diagnosticRecorder.recordSummary("early_prep offered=${earlyPrep != null} partialChars=${earlyPrep?.partialText?.length ?: 0}")
         return VoiceStageResult.Ready(FinalizedVoiceTurn(transcript, asrTranscript, audioBytes, audioIsComplete,
             recognitionIssue, preparedText, endpointAt, initialActionPlan, sealedNativeAudio?.content,
             sealedNativeAudio?.timing,
-            lifetime.nativeSpeculation?.takeIf { it.consumedEncoder }))
+            lifetime.nativeSpeculation?.takeIf { it.consumedEncoder }, earlyPrep,
+            provisionalSession, provisional?.expectedPrompt,
+            provisional?.rowsFed ?: 0, provisional?.chunksFed ?: 0,
+            provisional?.deadReason ?: if (provisionalSession == null && provisional != null) "provisional_session_unavailable" else null,
+            provisional?.let { it::previewIsStillCurrent } ?: { false }))
     }
 }

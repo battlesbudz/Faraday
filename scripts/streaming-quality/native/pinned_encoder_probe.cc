@@ -23,7 +23,7 @@
 
 namespace {
 namespace fs = std::filesystem;
-constexpr char kPin[] = "26895c9fbcc25c43faa8c1a98cd1fd28951602c3";
+constexpr char kPin[] = "28e1e805d5abc7ecd1951f8cf0fbde739cd6f709";
 constexpr size_t kMaxTensorBytes = 16 * 1024 * 1024;
 
 [[noreturn]] void Fail(const std::string& message) {

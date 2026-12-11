@@ -15,7 +15,7 @@ import java.io.File
  * only [LiteRtEmbeddingRuntime] touches the bridge classes.
  */
 internal fun interface EmbeddingRuntimeFactory {
-    fun create(modelFile: File, maxInputLength: Int): EmbeddingRuntime
+    fun create(modelFile: File, cacheDir: File, maxInputLength: Int): EmbeddingRuntime
 }
 
 internal interface EmbeddingRuntime {
@@ -26,11 +26,12 @@ internal interface EmbeddingRuntime {
 }
 
 /** LiteRT-LM [EmbeddingEngine] on GPU (GPU-or-fail): initialize() failures are recorded and surfaced; no CPU retry. */
-internal class LiteRtEmbeddingRuntime(modelFile: File, maxInputLength: Int) : EmbeddingRuntime {
+internal class LiteRtEmbeddingRuntime(modelFile: File, cacheDir: File, maxInputLength: Int) : EmbeddingRuntime {
     private val engine = EmbeddingEngine(
         EmbeddingEngineConfig(
             modelPath = modelFile.absolutePath,
             backend = Backend.GPU(),
+            cacheDir = cacheDir.absolutePath,
             maxInputLength = maxInputLength,
         ),
     )
@@ -70,7 +71,7 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
     private val store: EmbeddingModelStore,
     private val spec: EmbeddingModelSpec = EmbeddingModelCatalog.default,
     private val runtimeFactory: EmbeddingRuntimeFactory =
-        EmbeddingRuntimeFactory { file, maxInputLength -> LiteRtEmbeddingRuntime(file, maxInputLength) },
+        EmbeddingRuntimeFactory { file, cacheDir, maxInputLength -> LiteRtEmbeddingRuntime(file, cacheDir, maxInputLength) },
 ) : MemoryEmbeddingEngine {
     override val modelId: String = spec.id
 
@@ -129,7 +130,11 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
             integrityVerified = true
         }
         val created = try {
-            runtimeFactory.create(file, MAX_INPUT_LENGTH)
+            val cacheDir = File(store.modelDirectory, "embedding-cache")
+            if (!cacheDir.isDirectory && !cacheDir.mkdirs()) {
+                throw IllegalStateException("Embedding cache directory unavailable")
+            }
+            runtimeFactory.create(file, cacheDir, MAX_INPUT_LENGTH)
         } catch (error: Exception) {
             recordCreation(EngineBackendLog.Outcome.FAILED, error)
             throw fail("Embedding runtime failed to start (${error.javaClass.simpleName}).")
@@ -160,7 +165,12 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
     private companion object {
         const val MODEL_NOT_INSTALLED = "Embedding model is not installed."
 
-        /** EmbeddingGemma 2's published context window; memory records are capped far below it. */
+        /**
+         * Keep 8192: MemoryPolicy caps records at 2000 characters, while 1024 can
+         * truncate max-size records. Creation is lazy/background. Device proof on
+         * build 2272 with LiteRT-LM 0.20.1 survived GPU initialize at this length
+         * (10.07 s cold); persistent cache is configured for production.
+         */
         const val MAX_INPUT_LENGTH = 8192
     }
 }

@@ -163,9 +163,22 @@ internal class ConversationContextPreparation(
             else (contextLimit / 5).coerceIn(240, 1_200)
             val memoryStarted = System.nanoTime()
             benchmark.mark("memory_retrieval_started")
-            memoryTurnContext = if (request.directVoiceAudio)
-                memory.approvedSnapshotCapped(memoryQuery, memoryBudget, VOICE_MEMORY_ENTRY_MAX_CHARS)
-            else memory.approvedSnapshot(memoryQuery, memoryBudget)
+            val earlyPrep = request.earlyPrep
+            val earlyMemoryMatches = !request.directVoiceAudio && earlyPrep?.memoryContext != null &&
+                EarlyPrepMatch.matches(earlyPrep.partialText, memoryQuery)
+            memoryTurnContext = if (earlyMemoryMatches) {
+                benchmark.metric("early_prep_retrieval_ms", earlyPrep!!.retrievalMs)
+                benchmark.configuration("early_prep_memory", "used")
+                earlyPrep.memoryContext
+            } else {
+                if (!request.directVoiceAudio && earlyPrep != null &&
+                    !EarlyPrepMatch.matches(earlyPrep.partialText, memoryQuery)) {
+                    benchmark.configuration("early_prep_memory", "discarded_diverged")
+                }
+                if (request.directVoiceAudio)
+                    memory.approvedSnapshotCapped(memoryQuery, memoryBudget, VOICE_MEMORY_ENTRY_MAX_CHARS)
+                else memory.approvedSnapshot(memoryQuery, memoryBudget)
+            }
             benchmark.mark("memory_retrieval_finished")
             benchmark.metric("memory_retrieval_ms", (System.nanoTime() - memoryStarted) / 1_000_000)
             if (memoryTurnContext == null) {

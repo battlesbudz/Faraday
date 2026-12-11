@@ -27,6 +27,13 @@ internal class ConversationInput(
     val attachedAudio: ByteArray?,
     private val sealedVoiceAudio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings? = null,
     private val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
+    private val provisionalAudioSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null,
+    private val provisionalAudioPrompt: String? = null,
+    private val provisionalAudioRowsFed: Int = 0,
+    private val provisionalAudioChunks: Int = 0,
+    private val provisionalAudioReason: String? = null,
+    private val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
+    private val onProvisionalAudioOutcome: (String) -> Unit = {},
 ) {
     /** Certified by ConversationGeneration after the session owner has ensured the native mode. */
     var certificate = com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(
@@ -58,6 +65,7 @@ internal class ConversationInput(
     var snapshotImageSubmitError: String? = null
         private set
     private var speculativeResultUsed = false
+    private var provisionalAudioOutcomeRecorded = false
     val nativeConversationContainsTurn: Boolean get() = !speculativeResultUsed && (textInput == null || incrementalFallbackUsed)
 
     /**
@@ -109,8 +117,12 @@ internal class ConversationInput(
                          onIncrementalFallback: (Throwable) -> Unit): GenerationResult = when {
         directAudio -> {
             val directAudioText = GemmaVoicePreface.directAudioUserText(prompt)
-            if (imageBytes != null) generateDirectAudioWithImage(engine, directAudioText, imageBytes, onToken)
-            else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, directAudioText, sealedVoiceAudio, onToken)
+            if (imageBytes != null) {
+                provisionalAudioSession?.close()
+                if (provisionalAudioSession != null) recordProvisionalAudio("discarded", "snapshot_image_turn")
+                generateDirectAudioWithImage(engine, directAudioText, imageBytes, onToken)
+            }
+            else if (sealedVoiceAudio != null) generateDirectAudio(engine, directAudioText, onToken)
             else engine.generateAudio(certifiedMode, directAudioText, requireNotNull(voiceAudio), onToken)
         }
         textInput != null -> {
@@ -136,6 +148,49 @@ internal class ConversationInput(
         voiceAudio != null -> if (imageBytes != null) generateWithImage(engine, prompt, imageBytes, onToken)
             else engine.generate(certifiedMode, prompt, onToken)
         else -> retry(engine, prompt, onToken)
+    }
+
+    private suspend fun generateDirectAudio(engine: ConversationBackend, prompt: String,
+                                            onToken: (String) -> Unit): GenerationResult {
+        val native = provisionalAudioSession
+        val previewCurrent = runCatching { provisionalAudioPreviewIsCurrent() }.getOrDefault(false)
+        val eligible = native != null && previewCurrent && provisionalAudioPrompt == prompt &&
+            nativeSpeculation?.consumedEncoder != true
+        if (!eligible) {
+            native?.close()
+            if (native != null) recordProvisionalAudio("discarded", when {
+                !previewCurrent -> "preview_context_stale"
+                provisionalAudioPrompt != prompt -> "preview_prompt_mismatch"
+                else -> provisionalAudioReason ?: "disabled_speculation"
+            })
+            return engine.generateSealedAudio(certifiedMode, prompt, requireNotNull(sealedVoiceAudio), onToken)
+        }
+        var tokenEmitted = false
+        return try {
+            native!!.decode { token ->
+                if (token.isNotEmpty()) tokenEmitted = true
+                onToken(token)
+            }.also { recordProvisionalAudio("decoded_on_prefill", "none") }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            recordProvisionalAudio("discarded", "decode_cancelled")
+            throw cancelled
+        } catch (error: Throwable) {
+            if (tokenEmitted) {
+                recordProvisionalAudio("discarded", "decode_failed_after_tokens")
+                throw error
+            }
+            recordProvisionalAudio("discarded", "decode_failed_before_tokens")
+            engine.generateSealedAudio(certifiedMode, prompt, requireNotNull(sealedVoiceAudio), onToken)
+        } finally {
+            runCatching { native?.close() }
+        }
+    }
+
+    private fun recordProvisionalAudio(outcome: String, reason: String) {
+        if (provisionalAudioOutcomeRecorded) return
+        provisionalAudioOutcomeRecorded = true
+        runCatching { onProvisionalAudioOutcome("provisional_audio outcome=$outcome reason=$reason " +
+            "rowsFed=$provisionalAudioRowsFed chunks=$provisionalAudioChunks") }
     }
 
     /**

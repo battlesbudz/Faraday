@@ -27,7 +27,8 @@ internal data class ConversationTurnRequest(
     val directVoiceAudio: Boolean,
     val incrementalVoice: IncrementalVoiceInput?,
     val frozenActionPlan: ActionTurnPlan.Ready?,
-    val frozenVoiceFinal: Boolean
+    val frozenVoiceFinal: Boolean,
+    val earlyPrep: EarlyTurnPrepResult? = null
 )
 
 internal data class RoutedConversation(
@@ -198,9 +199,21 @@ internal class ConversationRouting(
             (request.directVoiceAudio && request.asrTranscript != null || classifierText != null) &&
             !request.imageAttached && !request.audioAttached) {
             val previousUser = safeHistory.lastOrNull { it.role == "You" }?.text
-            val verdict = if (request.directVoiceAudio) directAudioCaptionVerdict(request.asrTranscript) { text ->
-                frontDoor(text, previousUser)
-            } else frontDoor(requireNotNull(classifierText), previousUser)
+            val earlyPrep = request.earlyPrep
+            val earlyMatches = !request.directVoiceAudio && earlyPrep != null && classifierText != null &&
+                EarlyPrepMatch.matches(earlyPrep.partialText, classifierText)
+            if (!request.directVoiceAudio && earlyPrep != null) {
+                when {
+                    earlyMatches && earlyPrep.frontDoor != null -> diagnostics.summary(
+                        "early_prep frontdoor=used partialChars=${earlyPrep.partialText.length} savedClassifierMs=${earlyPrep.classifierMs}")
+                    earlyMatches -> diagnostics.summary("early_prep frontdoor=discarded reason=no_verdict")
+                    else -> diagnostics.summary("early_prep frontdoor=discarded reason=diverged")
+                }
+            }
+            val verdict = if (earlyMatches && earlyPrep?.frontDoor != null) earlyPrep.frontDoor
+                else if (request.directVoiceAudio) directAudioCaptionVerdict(request.asrTranscript) { text ->
+                    frontDoor(text, previousUser)
+                } else frontDoor(requireNotNull(classifierText), previousUser)
             verdict?.also { value ->
                 val effectiveToolsOffered = if (request.directVoiceAudio)
                     directAudioAllowsTools(value) else value.toolsOffered

@@ -23,6 +23,13 @@ internal class VoiceTurnFinalizer(
     private val recorder: DiagnosticRecorder
 ) {
     suspend fun close(request: VoiceTurnRequest, lifetime: VoiceTurnLifetime, cancelled: Boolean) = withContext(NonCancellable) {
+        if (lifetime.nativeAudioCapture != null && lifetime.provisionalAudioSummaryRecorded.compareAndSet(false, true)) {
+            val feeder = lifetime.provisionalAudio
+            val outcome = if (feeder == null) "not_offered" else "discarded"
+            val reason = feeder?.deadReason ?: lifetime.provisionalAudioAdmissionReason ?: "turn_ended_before_prefill_decode"
+            runCatching { recorder.recordSummary("provisional_audio outcome=$outcome reason=$reason " +
+                "rowsFed=${feeder?.rowsFed ?: 0} chunks=${feeder?.chunksFed ?: 0}") }
+        }
         val callEnded = !call.state.armed || call.controller.currentCallId() == null ||
             (lifetime.expectedResourceCall != null && call.controller.currentCallId() != lifetime.expectedResourceCall) ||
             lifetime.finalMessage.contains("turn failed", true)
@@ -42,6 +49,7 @@ internal class VoiceTurnFinalizer(
             val captureDrained = runCatching { lifetime.nativeAudioCapture?.closeAndDrain(releaseArtifact = speculationDrained) ?: true }.getOrDefault(false)
             encoderDrained = speculationDrained && captureDrained && !lifetime.captionNativeReleaseFailed
             if (encoderDrained) lifetime.nativeAudioArtifact?.close()
+            runCatching { lifetime.provisionalAudio?.close() }
             lifetime.preparation?.close()
             if (!actions.queue.hasUnfinished()) nativeState.engine?.onPromptSubmitted = { _, _ -> }
         } finally {

@@ -20,7 +20,13 @@ from repair_sampler_dependencies import TARGETS as SAMPLERS, PROVIDER, repair
 
 HERE = Path(__file__).resolve().parent
 OWNER = json.loads((HERE / 'native-owner-production.json').read_text())
-ROOTS = ['liblitertlm_jni.so', OWNER['normal_library']] + [Path(x['path']).name for x in json.loads((HERE / 'android-prebuilts.json').read_text())]
+ROOTS = (['liblitertlm_jni.so', OWNER['normal_library']]
+         + [Path(x['path']).name for x in json.loads((HERE / 'android-prebuilts.json').read_text())]
+         + ['libLiteRtTopKOpenClSampler.so', 'libLiteRtTopKWebGpuSampler.so',
+            # LiteRT-LM 0.20.1's Android dynamic default GPU target resolves
+            # to ml_drift_cl_gl_accelerator_so. libLiteRt.so is also an explicit
+            # root because the dynamic TopK samplers depend on its runtime table.
+            'libLiteRtClGlAccelerator.so', 'libLiteRtWebGpuAccelerator.so', PROVIDER])
 
 
 def sha256(path):
@@ -40,19 +46,28 @@ def library_name(name):
 
 
 def dependency_closure(roots, available, system, read_needed):
-    pending, selected, dependencies = list(roots), {}, {}
+    pending, selected, dependencies, missing = list(roots), {}, {}, set()
     while pending:
         name = library_name(pending.pop())
         if name in selected:
             continue
         if name not in available:
-            raise ValueError(f'Missing Android runtime library: {name}')
+            missing.add(name)
+            continue
         selected[name] = available[name]
         needs = [library_name(n) for n in read_needed(available[name])]
         dependencies[name] = needs
         for dependency in needs:
             if dependency not in system:
                 pending.append(dependency)
+    if missing:
+        found_roots = set(roots) & set(available)
+        raise ValueError('Missing Android runtime root/dependency; inventory mismatch: '
+                         f'expected_root_count={len(set(roots))} observed_root_count={len(found_roots)} '
+                         f'expected_roots={sorted(set(roots))} observed_roots={sorted(found_roots)} '
+                         f'missing_roots={sorted(set(roots)-found_roots)} '
+                         f'missing_dependencies={sorted(missing)} '
+                         f'observed_available_libraries={sorted(available)}')
     return selected, dependencies
 
 
@@ -64,6 +79,16 @@ def index_libraries(paths):
             raise ValueError(f'Conflicting library bytes for {name}')
         result[name] = path
     return result
+
+
+def exports_builtin_runtime_table(symbols):
+    """Return whether readelf output contains the required defined object export."""
+    for line in symbols.splitlines():
+        fields = line.split()
+        if (fields and fields[-1].split('@', 1)[0] == 'kLiteRtRuntimeBuiltin' and
+                'OBJECT' in fields and 'GLOBAL' in fields and 'DEFAULT' in fields and 'UND' not in fields):
+            return True
+    return False
 
 
 def class_methods(data):
@@ -106,12 +131,17 @@ def class_methods(data):
 def validate_owner_exports(exports):
     expected = set(OWNER['owner_jni_exports'])
     if set(exports) != expected:
-        raise ValueError('Owner JNI exports do not exactly match the reviewed production methods')
+        raise ValueError('Owner JNI exports do not exactly match the reviewed production methods: '
+                         f'expected={len(expected)} observed={len(exports)} '
+                         f'missing={sorted(expected-set(exports))} extra={sorted(set(exports)-expected)}')
 
 
 def validate_sdk_exports(exports):
-    if set(exports) != set(OWNER['sdk_jni_exports']):
-        raise ValueError('SDK JNI exports do not exactly match the frozen checked lifecycle ABI')
+    expected = set(OWNER['sdk_jni_exports'])
+    if set(exports) != expected:
+        raise ValueError('SDK JNI exports do not exactly match the frozen checked lifecycle ABI: '
+                         f'expected={len(expected)} observed={len(exports)} '
+                         f'missing={sorted(expected-set(exports))} extra={sorted(set(exports)-expected)}')
 
 
 def inspect_classes(data):
@@ -119,10 +149,16 @@ def inspect_classes(data):
     owner_classes = set(OWNER['owner_classes'])
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         names = archive.namelist()
-        if len(names) != len(set(names)) or not required <= set(names):
-            raise ValueError('Incomplete or duplicate SDK/owner class set')
-        if {n for n in names if n.endswith('.class')} != required:
-            raise ValueError('SDK class outside explicit production allowlist')
+        if len(names) != len(set(names)):
+            duplicates = sorted({n for n in names if names.count(n) > 1})
+            raise ValueError(f'Duplicate SDK/owner class entries: observed_class_count={len([n for n in names if n.endswith(".class")])} duplicates={duplicates}')
+        actual_classes = {n for n in names if n.endswith('.class')}
+        missing_classes = required - set(names)
+        unexpected_classes = actual_classes - required
+        if missing_classes or unexpected_classes:
+            raise ValueError('SDK/owner class inventory differs from reviewed production allowlist: '
+                             f'expected_class_count={len(required)} observed_class_count={len(actual_classes)} '
+                             f'missing={sorted(missing_classes)} unexpected={sorted(unexpected_classes)}')
         for name in names:
             basename = Path(name).name
             if name.endswith('.so') or (name.endswith('.class') and any(
@@ -138,8 +174,14 @@ def inspect_classes(data):
                 if name.endswith('/LiteRtLmJni.class'):
                     methods = class_methods(content)
                     native = [m for m in methods if m['native']]
-                    if {m['name']: m['descriptor'] for m in native} != OWNER['sdk_jni_methods'] or len(native) != len(OWNER['sdk_jni_methods']):
-                        raise ValueError('SDK native method descriptor drift, including checked Session/Conversation ABI')
+                    actual_methods = {m['name']: m['descriptor'] for m in native}
+                    if actual_methods != OWNER['sdk_jni_methods'] or len(native) != len(OWNER['sdk_jni_methods']):
+                        expected_methods = OWNER['sdk_jni_methods']
+                        raise ValueError('SDK native method descriptor drift, including checked Session/Conversation ABI: '
+                                         f'expected={len(expected_methods)} observed={len(native)} '
+                                         f'missing={sorted(set(expected_methods)-set(actual_methods))} '
+                                         f'extra={sorted(set(actual_methods)-set(expected_methods))} '
+                                         f'descriptor_mismatch={sorted(k for k in set(actual_methods)&set(expected_methods) if actual_methods[k] != expected_methods[k])}')
                 if name in owner_classes:
                     methods = class_methods(content)
                     if any(any(marker in method['name'] for marker in ('Test', 'Fake', 'LifecycleTest')) for method in methods):
@@ -147,7 +189,14 @@ def inspect_classes(data):
                     if name.endswith('/NativeAudioOwnerJni.class'):
                         actual = {m['name']: m['descriptor'] for m in methods if m['native'] and m['static']}
                         if actual != OWNER['owner_jni_methods'] or sum(m['native'] for m in methods) != len(OWNER['owner_jni_methods']):
-                            raise ValueError('Owner native class does not have exactly the reviewed static native methods')
+                            expected_methods = OWNER['owner_jni_methods']
+                            mismatch = sorted(k for k in set(actual) & set(expected_methods)
+                                              if actual[k] != expected_methods[k])
+                            raise ValueError('Owner native class does not have exactly the reviewed static native methods: '
+                                             f'expected={len(expected_methods)} observed={sum(m["native"] for m in methods)} '
+                                             f'missing={sorted(set(expected_methods)-set(actual))} '
+                                             f'extra={sorted(set(actual)-set(expected_methods))} '
+                                             f'descriptor_mismatch={mismatch}')
     return {'required_owner_classes': sorted(owner_classes), 'owner_jni_methods': OWNER['owner_jni_methods']}
 
 
@@ -210,10 +259,15 @@ def main():
         if name == 'liblitertlm_jni.so':
             sdk_exports = exports
             validate_sdk_exports(exports)
+    prebuilt_mismatches = []
     for pin in json.loads((HERE / 'android-prebuilts.json').read_text()):
         actual = selected[Path(pin['path']).name]
-        if actual.stat().st_size != pin['bytes'] or sha256(actual) != pin['sha256']:
-            raise ValueError(f'Pinned runtime prebuilt mismatch: {actual.name}')
+        observed_sha, observed_bytes = sha256(actual), actual.stat().st_size
+        if observed_bytes != pin['bytes'] or observed_sha != pin['sha256']:
+            prebuilt_mismatches.append(f'{actual.name}: observed sha256={observed_sha} bytes={observed_bytes}; '
+                                       f'expected sha256={pin["sha256"]} bytes={pin["bytes"]}')
+    if prebuilt_mismatches:
+        raise ValueError('Pinned runtime prebuilt mismatches:\n' + '\n'.join(prebuilt_mismatches))
 
     # Preserve upstream pins above, then derive fresh metadata-only copies.
     # Do not modify the checkout/LFS inputs or make JNI symbols process-global.
@@ -229,10 +283,11 @@ def main():
             raise ValueError('Derived sampler lacks its explicit runtime provider')
     provider_symbols = subprocess.check_output([str(toolchain / 'bin/llvm-readelf'), '--dyn-syms', '--wide',
                                                str(selected[PROVIDER])], text=True)
-    if not any(line.split()[-1:] == ['kLiteRtRuntimeBuiltin'] and 'OBJECT' in line.split() and
-               'GLOBAL' in line.split() and 'DEFAULT' in line.split() and 'UND' not in line.split()
-               for line in provider_symbols.splitlines()):
-        raise ValueError('Declared sampler provider does not export the builtin runtime table')
+    matching_provider_symbols = [line.strip() for line in provider_symbols.splitlines()
+                                 if 'RuntimeBuiltin' in line or 'runtime_builtin' in line.lower()]
+    if not exports_builtin_runtime_table(provider_symbols):
+        raise ValueError(f'Declared sampler provider {PROVIDER} does not export the builtin runtime table; '
+                         f'observed matching symbols={matching_provider_symbols}')
     args.out.with_suffix('.sampler-dependencies.json').write_text(json.dumps(derivations, indent=2) + '\n')
 
     spec = importlib.util.spec_from_file_location('jarvis_page_auditor', args.page_auditor)
@@ -246,7 +301,10 @@ def main():
     report_path = args.out.with_suffix('.native-audit.json')
     report_path.write_text(json.dumps(audit, indent=2) + '\n')
     if not audit['passed']:
-        raise ValueError(f'ARM64/16KB native audit failed; retained {report_path}')
+        details = [f"{library['name']}: observed sha256={library['sha256']} errors={library['errors']}"
+                   for library in audit['libraries'] if library['errors']]
+        raise ValueError('ARM64/16KB native audit failed; '
+                         f'observed_libraries={len(audit["libraries"])} failures={details}; retained {report_path}')
 
     with zipfile.ZipFile(io.BytesIO(base_bytes)) as base:
         # Preserve the official manifest, resources and notices. Replace all code/native

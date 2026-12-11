@@ -80,7 +80,7 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         h.engine = LiteRtLmMemoryEmbeddingEngine(
             h.store,
             testSpec,
-            EmbeddingRuntimeFactory { _, _ ->
+            EmbeddingRuntimeFactory { _, _, _ ->
                 h.createCalls++
                 createError?.let { throw it }
                 runtime

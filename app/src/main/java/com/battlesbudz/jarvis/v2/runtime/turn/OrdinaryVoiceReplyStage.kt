@@ -138,7 +138,18 @@ internal class OrdinaryVoiceReplyStage(
                             sealedVoiceAudio = finalized.sealedVoiceAudio,
                             nativeSpeculation = finalized.nativeSpeculation,
                             asrTranscript = finalized.asrTranscript,
-                            nativeAudioTiming = finalized.nativeAudioTiming
+                            nativeAudioTiming = finalized.nativeAudioTiming,
+                            earlyPrep = finalized.earlyPrep,
+                            provisionalAudioSession = finalized.provisionalAudioSession,
+                            provisionalAudioPrompt = finalized.provisionalAudioPrompt,
+                            provisionalAudioRowsFed = finalized.provisionalAudioRowsFed,
+                            provisionalAudioChunks = finalized.provisionalAudioChunks,
+                            provisionalAudioReason = finalized.provisionalAudioReason,
+                            provisionalAudioPreviewIsCurrent = finalized.provisionalAudioPreviewIsCurrent,
+                            provisionalAudioOutcomeSink = { line ->
+                                if (lifetime.provisionalAudioSummaryRecorded.compareAndSet(false, true))
+                                    diagnosticRecorder.recordSummary(line)
+                            }
                         ), ConversationCallbacks(
                             onLiveInference = { submittedAt, firstTokenAt, tokensPerSecond, durable ->
                                 call.controller.updateReplyMetrics(prepared.expectedCallId, request.asrTurnId, durable = durable) { current ->

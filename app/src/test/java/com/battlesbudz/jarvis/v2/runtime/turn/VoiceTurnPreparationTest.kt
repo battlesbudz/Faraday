@@ -6,6 +6,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceTurnPreparationTest {
+    @Test fun speculationBacklogAdmissionMatchesPrefillBoundary() {
+        assertTrue(speculationAdmissible(true, false, true, 0, 4))
+        assertTrue(speculationAdmissible(true, false, true, 200, 4))
+        assertFalse(speculationAdmissible(true, false, true, 201, 4))
+        assertFalse(speculationAdmissible(true, false, true, 0, 5))
+        assertFalse(speculationAdmissible(false, false, true, 0, 0))
+        assertFalse(speculationAdmissible(true, true, true, 0, 0))
+        assertFalse(speculationAdmissible(true, false, false, 0, 0))
+    }
+
     /**
      * The build-1624 first-turn defect: a call starts with the video
      * toggle OFF (onCallBegan resets it), the user turns it on from the
