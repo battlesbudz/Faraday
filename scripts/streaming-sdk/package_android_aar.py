@@ -81,6 +81,16 @@ def index_libraries(paths):
     return result
 
 
+def exports_builtin_runtime_table(symbols):
+    """Return whether readelf output contains the required defined object export."""
+    for line in symbols.splitlines():
+        fields = line.split()
+        if (fields and fields[-1].split('@', 1)[0] == 'kLiteRtRuntimeBuiltin' and
+                'OBJECT' in fields and 'GLOBAL' in fields and 'DEFAULT' in fields and 'UND' not in fields):
+            return True
+    return False
+
+
 def class_methods(data):
     """Read method names/descriptors without loading a JVM or trusting metadata."""
     offset = 8
@@ -275,9 +285,7 @@ def main():
                                                str(selected[PROVIDER])], text=True)
     matching_provider_symbols = [line.strip() for line in provider_symbols.splitlines()
                                  if 'RuntimeBuiltin' in line or 'runtime_builtin' in line.lower()]
-    if not any(line.split()[-1:] == ['kLiteRtRuntimeBuiltin'] and 'OBJECT' in line.split() and
-               'GLOBAL' in line.split() and 'DEFAULT' in line.split() and 'UND' not in line.split()
-               for line in provider_symbols.splitlines()):
+    if not exports_builtin_runtime_table(provider_symbols):
         raise ValueError(f'Declared sampler provider {PROVIDER} does not export the builtin runtime table; '
                          f'observed matching symbols={matching_provider_symbols}')
     args.out.with_suffix('.sampler-dependencies.json').write_text(json.dumps(derivations, indent=2) + '\n')

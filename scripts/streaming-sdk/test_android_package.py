@@ -7,10 +7,18 @@ import unittest
 import zipfile
 
 from build_android_sdk import checked_overlay, checked_owner_overlay, verify_owner_sources
-from package_android_aar import OWNER, ROOTS, dependency_closure, index_libraries, inspect_classes, library_name, write_archive, validate_owner_exports, validate_sdk_exports
+from package_android_aar import OWNER, ROOTS, dependency_closure, exports_builtin_runtime_table, index_libraries, inspect_classes, library_name, write_archive, validate_owner_exports, validate_sdk_exports
 
 
 class AndroidPackagingContracts(unittest.TestCase):
+    def test_builtin_runtime_table_accepts_elf_version_suffix(self):
+        versioned = ('  490: 00000000005dc010  1464 OBJECT  GLOBAL DEFAULT 21 '
+                     'kLiteRtRuntimeBuiltin@@VERS_1.0')
+        self.assertTrue(exports_builtin_runtime_table(versioned))
+        self.assertFalse(exports_builtin_runtime_table(
+            '  490: 00000000005dc010  1464 OBJECT GLOBAL DEFAULT UND '
+            'kLiteRtRuntimeBuiltin@@VERS_1.0'))
+
     def test_closure_keeps_explicit_dlopen_roots_and_transitive_non_system_libraries(self):
         available = {n: n for n in ['libjni.so', 'libgpu.so', 'libprovider.so', 'libc++_shared.so']}
         needs = {'libjni.so': ['libprovider.so', 'libc.so'], 'libgpu.so': ['libc++_shared.so'],
