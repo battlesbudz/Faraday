@@ -321,19 +321,32 @@ def stage_generate(args):
     # clips (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR) are never read
     # here, so no augmentation of an eval clip can enter training.
     pseudo_counts = _add_pseudo_speaker_positives()
+    # Round 5 (Battles 2026-12-10): pitch-preserved time-stretch speed
+    # variants, targeting the fast-talking failure (unseen fast male
+    # voice ~0.000 recall at quiet thresholds in Round 4). Round 4
+    # synthetic positives already had speed variation, but only
+    # pitch-COUPLED kinds: _add_rate_perturbed_positives resamples
+    # (faster = higher pitch, slower = lower pitch -- not how a fast
+    # talker sounds) and Piper --length-scale 0.9-1.1. No
+    # pitch-preserved stretch existed. Sources are training dirs only
+    # (asserted in the helpers); eval sets are untouched and stay
+    # byte-identical to Round 4: held-out clean 200, cross-voice 108,
+    # real held-out 17.
+    speed_counts = _add_speed_variant_positives()
     real_aug_counts = _add_real_voice_augmentation()
     report = {
-        "round": 4,
+        "round": 5,
         "hard_negative_phrases": HARD_NEGATIVE_PHRASES,
         "pseudo_speaker_variants": pseudo_counts,
+        "synthetic_speed_variants": speed_counts,
         "real_voice_augmented_variants": real_aug_counts,
         "training_positive_clips_total": len(list(SAMPLES_DIR.glob("*.wav"))),
         "real_training_clips_total": len(list(REAL_TRAIN_DIR.glob("*.wav")))
         if REAL_TRAIN_DIR.exists() else 0,
     }
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "round4_data_report.json").write_text(json.dumps(report, indent=2))
-    log(f"round4 data report: {json.dumps(report)}")
+    (OUT_DIR / "round5_data_report.json").write_text(json.dumps(report, indent=2))
+    log(f"round5 data report: {json.dumps(report)}")
 
 
 def _add_real_voices():
@@ -390,12 +403,15 @@ def _add_rate_perturbed_positives():
     rng = np.random.default_rng(20261203)
     factors = {"0.65": (13, 20), "0.75": (3, 4), "0.85": (17, 20), "1.2": (6, 5)}
     counts = {factor: 0 for factor in factors}
-    # Snapshot before writing so generated rate_ files are never perturbed again.
+    # Snapshot before writing so generated rate_ files are never perturbed
+    # again (pseudo_/speed_ excluded too so a stage re-run in the same
+    # workdir never compounds variants; absent on a fresh run).
     sources = sorted(SAMPLES_DIR.glob("*.wav"))
     added = 0
     for source in sources:
-        if source.name.startswith("rate_"):
+        if source.name.startswith(("rate_", "pseudo_", "speed_")):
             continue
+        _assert_training_source(source, SAMPLES_DIR)
         draw = rng.random()
         if draw < 0.30:
             factor = str(rng.choice(("0.65", "0.75", "0.85")))
@@ -434,8 +450,42 @@ def _add_rate_perturbed_positives():
 # (phase vocoder, duration preserved), resample shift (pitch + formants +
 # tempo together, vocal-tract-length style), and spectral-tilt EQ.
 
-def _pv_pitch_shift(data, semitones):
-    """Phase-vocoder pitch shift, duration preserved (numpy only)."""
+# Round 5: pitch-preserved speed factors (speed > 1 = faster/shorter,
+# pitch unchanged). 0.85x covers slow delivery; 1.15x/1.3x/1.45x cover
+# fast talkers, the Round 4 failure mode.
+SPEED_FACTORS = (0.85, 1.15, 1.3, 1.45)
+
+
+def _assert_training_source(source, training_dir):
+    """Split-integrity guard for clip-level augmentation.
+
+    A variant may only be derived from a clip that already sits flat in
+    a TRAINING directory (SAMPLES_DIR or REAL_TRAIN_DIR). Held-out eval
+    clips live in EVAL_POS_DIR / EVAL_VOICE_DIR / REAL_EVAL_DIR and are
+    never augmentation sources; if a future edit points a helper at an
+    eval dir, this fails the stage loudly instead of leaking eval audio
+    (or a transform of it) into training.
+    """
+    source = Path(source)
+    if source.parent.resolve() != Path(training_dir).resolve():
+        raise SystemExit(
+            f"augmentation source {source} is not in training dir "
+            f"{training_dir}; refusing (split integrity)")
+    for eval_dir in (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR):
+        if eval_dir.resolve() in source.resolve().parents:
+            raise SystemExit(
+                f"augmentation source {source} is under eval dir "
+                f"{eval_dir}; refusing (split integrity)")
+
+
+def _pv_stretch_waveform(data, step):
+    """Phase-vocoder time stretch (numpy only), pitch preserved.
+
+    `step` is input frames advanced per output frame: step > 1 gives a
+    shorter/faster clip, step < 1 a longer/slower one. This is a true
+    spectral stretch, not resampling -- pitch and formants stay put,
+    only tempo changes.
+    """
     import numpy as np
 
     n_fft, hop = 1024, 256
@@ -444,10 +494,8 @@ def _pv_pitch_shift(data, semitones):
     frames = [np.fft.rfft(x[s:s + n_fft] * win)
               for s in range(0, len(x) - n_fft + 1, hop)]
     D = np.array(frames).T  # freq x time
-    r = 2.0 ** (semitones / 12.0)
-    # Time-stretch by r (pitch preserved), then resample back: pitch x r.
     n_freq, n_time = D.shape
-    steps = np.arange(0, n_time, 1.0 / r)
+    steps = np.arange(0, n_time, step)
     out = np.zeros((n_freq, len(steps)), dtype=complex)
     expected = 2 * np.pi * hop * np.arange(n_freq) / n_fft
     phase_acc = np.angle(D[:, 0])
@@ -472,12 +520,92 @@ def _pv_pitch_shift(data, semitones):
         norm[s:s + n_fft] += win ** 2
     nz = norm > 1e-8
     y[nz] /= norm[nz]
-    y = y[n_fft // 2:]
+    return y[n_fft // 2:]
+
+
+def _pv_pitch_shift(data, semitones):
+    """Phase-vocoder pitch shift, duration preserved (numpy only)."""
+    import numpy as np
+
+    r = 2.0 ** (semitones / 12.0)
+    # Time-stretch by r (pitch preserved), then resample back: pitch x r.
+    y = _pv_stretch_waveform(data, 1.0 / r)
     idx = np.clip(np.arange(len(data)) * r, 0, len(y) - 1)
     lo = np.floor(idx).astype(int)
     hi = np.minimum(lo + 1, len(y) - 1)
     frac = idx - lo
     return ((1 - frac) * y[lo] + frac * y[hi]).astype(np.float32)
+
+
+def _pv_time_stretch(data, speed):
+    """Pitch-preserved speed change: duration / speed, pitch unchanged.
+
+    speed=1.45 -> clip is ~0.69x as long, same voice pitch/formants
+    (a fast talker), unlike resampling which would also raise pitch
+    by ~6.4 semitones. Output is trimmed/padded to exactly
+    round(len(data) / speed) samples.
+
+    Standard phase vocoder (Laroche/Dolson, as in librosa.effects.
+    time_stretch): magnitudes are interpolated at input positions
+    advancing `speed` frames per output frame, while synthesis phase
+    advances by the TRUE per-hop phase advance of the input bin --
+    unscaled, because the synthesis hop equals the analysis hop. (The
+    Round 4 _pv_stretch_waveform core scales phase advance by the
+    step, which is what its pitch-shift-plus-resample combination
+    relies on; reused standalone it would drag pitch along with
+    tempo, so it is deliberately not reused here. Verified locally:
+    a 150 Hz tone stretched 0.85x/1.45x stays at 150 Hz, and a real
+    training clip keeps its F0, while a resample control shifts F0
+    by the speed factor.)
+    """
+    import numpy as np
+
+    if speed <= 0:
+        raise ValueError(f"speed must be positive, got {speed}")
+    speed = float(speed)
+    n_fft, hop = 1024, 256
+    win = np.hanning(n_fft)
+    x = np.pad(data.astype(np.float64), n_fft // 2, mode="reflect")
+    frames = [np.fft.rfft(x[s:s + n_fft] * win)
+              for s in range(0, len(x) - n_fft + 1, hop)]
+    D = np.array(frames).T  # freq x time
+    n_freq, n_time = D.shape
+    expected = 2 * np.pi * hop * np.arange(n_freq) / n_fft
+    # True phase advance per input hop, per bin.
+    delta = np.angle(D[:, 1:]) - np.angle(D[:, :-1]) - expected[:, None]
+    delta -= 2 * np.pi * np.round(delta / (2 * np.pi))
+    true_advance = expected[:, None] + delta  # freq x (n_time - 1)
+    steps = np.arange(0, n_time, speed)
+    out = np.zeros((n_freq, len(steps)), dtype=complex)
+    phase_acc = np.angle(D[:, 0])
+    for i, step in enumerate(steps):
+        idx = int(np.floor(step))
+        frac = step - idx
+        idx2 = min(idx + 1, n_time - 1)
+        mag = (1 - frac) * np.abs(D[:, idx]) + frac * np.abs(D[:, idx2])
+        if i > 0:
+            adv_idx = min(idx, n_time - 2)
+            adv_idx2 = min(adv_idx + 1, n_time - 2)
+            phase_acc = phase_acc + (
+                (1 - frac) * true_advance[:, adv_idx]
+                + frac * true_advance[:, adv_idx2])
+        out[:, i] = mag * np.exp(1j * phase_acc)
+    frames_y = np.fft.irfft(out, axis=0).T
+    y = np.zeros(n_fft + hop * (frames_y.shape[0] - 1))
+    norm = np.zeros_like(y)
+    for i, frame in enumerate(frames_y):
+        s = i * hop
+        y[s:s + n_fft] += frame * win
+        norm[s:s + n_fft] += win ** 2
+    nz = norm > 1e-8
+    y[nz] /= norm[nz]
+    y = y[n_fft // 2:]
+    target = int(round(len(data) / speed))
+    if len(y) >= target:
+        y = y[:target]
+    else:
+        y = np.pad(y, (0, target - len(y)))
+    return y.astype(np.float32)
 
 
 def _eq_tilt(data, sample_rate, tilt_db):
@@ -538,7 +666,10 @@ def _add_pseudo_speaker_positives(target_variants=7000):
 
     rng = np.random.default_rng(20261210)
     sources = [p for p in sorted(SAMPLES_DIR.glob("*.wav"))
-               if not p.name.startswith(("rate_", "variant_", "pseudo_"))]
+               if not p.name.startswith(
+                   ("rate_", "variant_", "pseudo_", "speed_"))]
+    for source in sources:
+        _assert_training_source(source, SAMPLES_DIR)
     piper_src = [p for p in sources if p.name.startswith("piper_")]
     psg_src = [p for p in sources if not p.name.startswith("piper_")]
     rng.shuffle(psg_src)
@@ -570,13 +701,82 @@ def _add_pseudo_speaker_positives(target_variants=7000):
     return counts
 
 
-def _add_real_voice_augmentation():
-    """Identity variants of the real TRAINING clips only (never held-out).
+def _add_speed_variant_positives(target_variants=4000):
+    """Round 5: pitch-preserved speed variants of synthetic positives.
 
-    Six variants per clip: pitch -3/-1.5/+1.5/+3 semitones and formant
-    resample x0.90/x1.10. With only 2 real speakers, this widens each
-    voice into a small family; cross-voice eval remains the honest
-    generalization metric (real held-out is same-speaker).
+    One variant per chosen training clip (not 4x every clip -- that
+    would quadruple the ~32k Round 4 training set and feature-gen
+    time). Every Piper training clip gets one (real speaker identities,
+    where fast-delivery coverage matters most for cross-voice
+    generalization); the rest of the 4000 budget is drawn
+    deterministically from piper-sample-generator clips. Factors are
+    SPEED_FACTORS weighted toward fast delivery (0.85x:15%, 1.15x:25%,
+    1.3x:30%, 1.45x:30%) because fast talking is the observed failure.
+    rate_/variant_/pseudo_/speed_ clips are never sources, so variants
+    never compound. Held-out eval clips (EVAL_POS_DIR/EVAL_VOICE_DIR)
+    are never read -- sources are asserted to sit in SAMPLES_DIR.
+    """
+    import numpy as np
+    import scipy.io.wavfile
+    import soundfile as sf
+
+    rng = np.random.default_rng(20261212)
+    # Snapshot before writing so generated speed_ files are never sources.
+    sources = [p for p in sorted(SAMPLES_DIR.glob("*.wav"))
+               if not p.name.startswith(
+                   ("rate_", "variant_", "pseudo_", "speed_"))]
+    for source in sources:
+        _assert_training_source(source, SAMPLES_DIR)
+    piper_src = [p for p in sources if p.name.startswith("piper_")]
+    psg_src = [p for p in sources if not p.name.startswith("piper_")]
+    rng.shuffle(psg_src)
+    chosen = piper_src + psg_src[:max(0, target_variants - len(piper_src))]
+    counts = {"target": target_variants, "sources_available": len(sources),
+              "from_piper": 0, "from_psg": 0, "failed": 0,
+              "by_factor": {str(f): 0 for f in SPEED_FACTORS}}
+    for source in chosen:
+        factor = float(rng.choice(SPEED_FACTORS,
+                                  p=[0.15, 0.25, 0.30, 0.30]))
+        try:
+            data, sample_rate = sf.read(str(source), dtype="float32",
+                                        always_2d=False)
+            if data.ndim > 1:
+                data = data.mean(axis=1)
+            out = _pv_time_stretch(data, factor)
+            src_rms = float(np.sqrt((data ** 2).mean())) or 1.0
+            out_rms = float(np.sqrt((out ** 2).mean())) or 1.0
+            out = out * (src_rms / out_rms)
+            peak = float(np.abs(out).max())
+            if peak > 0.99:
+                out = out * (0.99 / peak)
+            dest = SAMPLES_DIR / f"speed_{factor}_{source.name}"
+            scipy.io.wavfile.write(
+                str(dest), sample_rate,
+                (np.clip(out, -1, 1) * 32767).astype(np.int16))
+            counts["by_factor"][str(factor)] += 1
+            counts["from_piper" if source.name.startswith("piper_")
+                   else "from_psg"] += 1
+        except Exception as exc:
+            counts["failed"] += 1
+            log(f"speed variant failed for {source.name}: {exc!r}")
+    log(f"speed-variant positives: {counts}")
+    if sum(counts["by_factor"].values()) < 1000:
+        raise SystemExit("speed-variant augmentation produced too few clips")
+    return counts
+
+
+def _add_real_voice_augmentation():
+    """Identity + speed variants of real TRAINING clips (never held-out).
+
+    Ten variants per clip: pitch -3/-1.5/+1.5/+3 semitones, formant
+    resample x0.90/x1.10 (Round 4), plus Round 5 pitch-preserved
+    time-stretch at SPEED_FACTORS (0.85x/1.15x/1.3x/1.45x) -- Battles's
+    own voice sped up/slowed down without chipmunk pitch, covering
+    fast delivery from a real voice. With only 2 real speakers, this
+    widens each voice into a small family; cross-voice eval remains
+    the honest generalization metric (real held-out is same-speaker).
+    Sources are the flat training copies in REAL_TRAIN_DIR only
+    (asserted); REAL_EVAL_DIR clips are never read here.
     """
     import numpy as np
     import scipy.io.wavfile
@@ -587,7 +787,11 @@ def _add_real_voice_augmentation():
     rng = np.random.default_rng(20261211)
     sources = [p for p in sorted(REAL_TRAIN_DIR.glob("*.wav"))
                if not p.name.startswith("realaug_")]
-    counts = {"pitch": 0, "formant": 0, "failed": 0, "sources": len(sources)}
+    for source in sources:
+        _assert_training_source(source, REAL_TRAIN_DIR)
+    counts = {"pitch": 0, "formant": 0, "speed": 0, "failed": 0,
+              "sources": len(sources),
+              "speed_by_factor": {str(f): 0 for f in SPEED_FACTORS}}
     for source in sources:
         try:
             data, sample_rate = sf.read(str(source), dtype="float32",
@@ -610,6 +814,9 @@ def _add_real_voice_augmentation():
                              resample_poly(data, frac.denominator,
                                            frac.numerator).astype(np.float32),
                              f"formant{factor}"))
+        for factor in SPEED_FACTORS:
+            variants.append(("speed", _pv_time_stretch(data, factor),
+                             f"speed{factor}"))
         src_rms = float(np.sqrt((data ** 2).mean())) or 1.0
         for kind, out, tag in variants:
             out_rms = float(np.sqrt((out ** 2).mean())) or 1.0
@@ -622,6 +829,8 @@ def _add_real_voice_augmentation():
                 str(dest), sample_rate,
                 (np.clip(out, -1, 1) * 32767).astype(np.int16))
             counts[kind] += 1
+            if kind == "speed":
+                counts["speed_by_factor"][tag[len("speed"):]] += 1
     log(f"real-voice augmented positives: {counts}")
     return counts
 
