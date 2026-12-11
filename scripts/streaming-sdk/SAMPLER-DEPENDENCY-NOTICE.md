@@ -20,6 +20,13 @@ instructions, constant data, symbol ABI or relocation contents change. This
 explicit plugin-to-JNI dependency is a narrow packaging compatibility measure;
 it does not introduce a process-global runtime or change the SDK/model version.
 
+The WebGPU source-built input identity was refreshed from reviewed 0.20.1 evidence
+in producer CI run 48734395923: SHA-256
+`09877d9dba250812fbd23781f18ae4b024878653575966ef3fcd751552220b36`,
+16,766,912 bytes. The verifier checks Android APS2 packed relocations, plain ELF64
+`SHT_RELA` entries, and ELF64 `SHT_RELR` address/bitmap entries. Each decoded RELR
+target is verified as `R_AARCH64_RELATIVE` (1027).
+
 PatchELF 0.18.0 is obtained from its official pinned NixOS release, with archive
 and executable hashes in `patchelf-tool.json`. It is a GPL-3.0-or-later host build
 tool, not an APK/AAR payload. Its license is
@@ -29,7 +36,7 @@ contain PatchELF code. Existing SDK/prebuilt licenses and notices are retained.
 The rewrite moves string/dynamic tables into one new segment. The recipe makes
 that metadata-only segment and `PT_DYNAMIC` read-only, preserving every original
 LOAD/RELRO range. It verifies the full old string-table prefix, dynamic pointers,
-symbols, runtime sections, normal and Android-packed relocation bytes/targets,
+symbols, runtime sections, normal, Android-packed and RELR relocation bytes/targets,
 16 KB page separation and absence of executable writable pages/text relocations.
 Any unexpected input, tool, layout or output fails the build. No test bypass or
 load-order workaround is used. The existing test intentionally encounters the

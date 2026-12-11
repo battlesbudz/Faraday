@@ -8,15 +8,17 @@ from pathlib import Path
 import struct
 import subprocess
 
-# Reviewed source-built LiteRT-LM 0.20.1 inputs. OpenCL identity was observed
-# from producer CI 48728498204; WebGPU remains pinned to its reviewed evidence.
+# Reviewed source-built LiteRT-LM 0.20.1 inputs, observed from producer CI.
 PROVIDER = 'liblitertlm_jni.so'
 TOOL_SHA256 = 'b699cb82300dfd08ea6c895d8829b46bea970cfa737fa34188d8256ca89404e5'
 TARGETS = {
     'libLiteRtTopKOpenClSampler.so': '368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82',
-    'libLiteRtTopKWebGpuSampler.so': '1ab8e8b49d3c7e4fa64c5a50f58d507de2db7936e4b8fc0d008782724aa5862c',
+    'libLiteRtTopKWebGpuSampler.so': '09877d9dba250812fbd23781f18ae4b024878653575966ef3fcd751552220b36',
 }
-TARGET_BYTES = {'libLiteRtTopKOpenClSampler.so': 16880104}
+TARGET_BYTES = {
+    'libLiteRtTopKOpenClSampler.so': 16880104,
+    'libLiteRtTopKWebGpuSampler.so': 16766912,
+}
 OUTPUTS = {
     'libLiteRtTopKOpenClSampler.so': '7907ac482ee33e9d06361078afbd99975389db87367e5a9d72486a787a30c61e',
     'libLiteRtTopKWebGpuSampler.so': '932632f79393440cc9e9ec83248a59191b0949db6dd81284fdabacf73ed3c92b',
@@ -74,6 +76,82 @@ def android_packed_relocations(data):
             result.append((offset, entry_info))
     need(position == len(data), 'Trailing packed relocation data')
     return result
+
+
+def plain_rela_relocations(data):
+    """Read ELF64 SHT_RELA entries (r_offset, r_info, r_addend)."""
+    need(len(data) % 24 == 0, 'Malformed SHT_RELA relocations')
+    return [(offset, info) for offset, info, _ in struct.iter_unpack('<QQq', data)]
+
+
+def relr_relocations(data):
+    """Expand ELF64 RELR addresses and 63-slot bitmaps to relative targets."""
+    need(len(data) % 8 == 0, 'Malformed SHT_RELR relocations')
+    result = []
+    where = None
+    for (entry,) in struct.iter_unpack('<Q', data):
+        if not entry & 1:
+            need(entry % 8 == 0, 'Unaligned RELR address')
+            result.append((entry, 1027))
+            where = entry + 8
+        else:
+            need(where is not None, 'RELR bitmap precedes address')
+            bitmap = entry >> 1
+            for bit in range(63):
+                if bitmap & (1 << bit):
+                    offset = where + bit * 8
+                    need(offset < 1 << 64, 'RELR target overflow')
+                    result.append((offset, 1027))
+            where += 63 * 8
+            need(where < 1 << 64, 'RELR cursor overflow')
+    return result
+
+
+def relocation_inventory(elf):
+    """Describe all section headers and relocation-section prefixes for diagnostics."""
+    sections = []
+    relocation_sections = []
+    for name in elf.section_order:
+        section = elf.section(name)
+        entry = {'name': name, 'type': section[1], 'size': section[5]}
+        sections.append(entry)
+        if 'rel' in name.lower() or section[1] in {4, 9, 19, 0x60000001, 0x60000002}:
+            entry = dict(entry)
+            entry['first16_hex'] = elf.bytes_for(section)[:16].hex()
+            relocation_sections.append(entry)
+    return {'sections': sections, 'relocation_sections': relocation_sections}
+
+
+def section_relocations(elf, name):
+    """Select the reviewed relocation decoder using the section type and bytes."""
+    section = elf.section(name)
+    kind = section[1]
+    data = elf.bytes_for(section)
+    if kind == 19 or name == '.relr.dyn':
+        need(kind == 19, 'Unexpected RELR section type')
+        return relr_relocations(data)
+    if data.startswith(b'APS2'):
+        need(kind in {4, 0x60000002}, 'Unexpected APS2 section type')
+        return android_packed_relocations(data)
+    if kind == 4:
+        return plain_rela_relocations(data)
+    if kind == 0x60000002:
+        raise ValueError('Unrecognized Android relocation encoding')
+    raise ValueError(f'Unrecognized relocation encoding: section={name} type={kind}')
+
+
+def dynamic_relocations(elf):
+    names = [name for name in ('.rela.dyn', '.relr.dyn') if name in elf.sections]
+    need(names, 'Missing dynamic relocation sections')
+    relocations = []
+    for name in names:
+        try:
+            relocations.extend(section_relocations(elf, name))
+        except ValueError as error:
+            inventory = relocation_inventory(elf)
+            raise ValueError(f'{error}; section inventory: {inventory["sections"]}; '
+                             f'relocation section prefixes: {inventory["relocation_sections"]}') from error
+    return relocations
 
 
 class Elf:
@@ -198,9 +276,9 @@ def harden_and_verify(original, patched):
     # Every relocation byte is unchanged and every original allocation is below
     # the new segment. Pinned inputs cannot introduce relocation writes there.
     for name in before.sections:
-        if 'rel' in name and before.section(name)[1] in {4, 9, 0x60000001, 0x60000002}:
+        if 'rel' in name and before.section(name)[1] in {4, 9, 19, 0x60000001, 0x60000002}:
             need(before.content(name) == after.content(name), 'Relocation bytes changed')
-    relocations = android_packed_relocations(before.content('.rela.dyn'))
+    relocations = dynamic_relocations(before)
     plt = before.content('.rela.plt')
     need(len(plt) % 24 == 0, 'Malformed PLT relocations')
     relocations += [(offset, info) for offset, info, _ in struct.iter_unpack('<QQq', plt)]
