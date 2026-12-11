@@ -162,7 +162,7 @@ class ArtifactProvenanceContracts(unittest.TestCase):
 
     def test_wrong_abi_is_rejected(self):
         self.native['../x86_64/libfake.so']=b'fake'; self.write()
-        with self.assertRaisesRegex(ValueError,'Unexpected ABI'):
+        with self.assertRaisesRegex(ValueError,'Packaged native closure inventory mismatch.*unexpected='):
             self.validate()
 
     def test_stl_is_never_platform_or_implicitly_selected(self):

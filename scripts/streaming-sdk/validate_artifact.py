@@ -19,6 +19,14 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
+def require_same_inventory(label, expected, observed):
+    expected, observed = set(expected), set(observed)
+    if expected != observed:
+        raise ValueError(f'{label} inventory mismatch: expected_count={len(expected)} '
+                         f'observed_count={len(observed)} missing={sorted(expected-observed)} '
+                         f'unexpected={sorted(observed-expected)}')
+
+
 def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
              expected_provenance=None, identity=None, source_receipt=None, expected_source_receipt=None):
     for path in [aar, provenance_path, reviewed_path, patch_path]:
@@ -66,12 +74,12 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
     for key, value in (identity or {}).items():
         if not value or source.get('workflow_identity', {}).get(key) != value:
             raise ValueError(f'SDK artifact is not from this exact workflow identity: {key}')
-    if set(provenance.get('sdk_jni_exports', [])) != set(OWNER['sdk_jni_exports']):
-        raise ValueError('Checked Session/Conversation JNI evidence missing')
-    if set(provenance.get('owner_jni_exports', [])) != set(OWNER['owner_jni_exports']):
-        raise ValueError('Normal owner JNI evidence missing')
-    if set(provenance.get('explicit_dlopen_roots', [])) != set(ROOTS):
-        raise ValueError('Explicit GPU/runtime root inventory drift')
+    require_same_inventory('Checked Session/Conversation JNI export', OWNER['sdk_jni_exports'],
+                           provenance.get('sdk_jni_exports', []))
+    require_same_inventory('Normal owner JNI export', OWNER['owner_jni_exports'],
+                           provenance.get('owner_jni_exports', []))
+    require_same_inventory('Explicit GPU/runtime root', ROOTS,
+                           provenance.get('explicit_dlopen_roots', []))
     with zipfile.ZipFile(aar) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)):
@@ -88,8 +96,8 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
             raise ValueError('SDK class bytes do not match provenance')
         inspect_classes(classes)
         native = {n.removeprefix('jni/arm64-v8a/'): n for n in names if n.startswith('jni/')}
-        if set(native) != set(provenance['native_sha256']) or not set(ROOTS) <= set(native):
-            raise ValueError('Unexpected ABI or incomplete native closure')
+        require_same_inventory('Packaged native closure', provenance['native_sha256'], native)
+        require_same_inventory('Packaged runtime roots', ROOTS, set(ROOTS) & set(native))
         for name, entry in native.items():
             if hashlib.sha256(archive.read(entry)).hexdigest() != provenance['native_sha256'][name]:
                 raise ValueError(f'Native bytes changed: {name}')
@@ -97,8 +105,7 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
         if 'libc++_shared.so' in system:
             raise ValueError('The C++ runtime cannot be treated as a platform library')
         dependencies = provenance['native_dependencies']
-        if set(dependencies) != set(native):
-            raise ValueError('Incomplete dependency evidence')
+        require_same_inventory('Native dependency evidence', native, dependencies)
         if any(dep not in native and dep not in system for deps in dependencies.values() for dep in deps):
             raise ValueError('Unresolved packaged runtime dependency')
         derivations = provenance.get('sampler_dependency_derivations', {})

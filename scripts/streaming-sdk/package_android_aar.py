@@ -58,10 +58,13 @@ def dependency_closure(roots, available, system, read_needed):
             if dependency not in system:
                 pending.append(dependency)
     if missing:
-        raise ValueError('Missing Android runtime libraries: '
-                         f'expected_roots_and_dependencies={sorted(set(roots))} '
-                         f'observed_missing={sorted(missing)} '
-                         f'observed_available={sorted(available)}')
+        found_roots = set(roots) & set(available)
+        raise ValueError('Missing Android runtime root/dependency; inventory mismatch: '
+                         f'expected_root_count={len(set(roots))} observed_root_count={len(found_roots)} '
+                         f'expected_roots={sorted(set(roots))} observed_roots={sorted(found_roots)} '
+                         f'missing_roots={sorted(set(roots)-found_roots)} '
+                         f'missing_dependencies={sorted(missing)} '
+                         f'observed_available_libraries={sorted(available)}')
     return selected, dependencies
 
 
@@ -174,10 +177,13 @@ def inspect_classes(data):
                         actual = {m['name']: m['descriptor'] for m in methods if m['native'] and m['static']}
                         if actual != OWNER['owner_jni_methods'] or sum(m['native'] for m in methods) != len(OWNER['owner_jni_methods']):
                             expected_methods = OWNER['owner_jni_methods']
+                            mismatch = sorted(k for k in set(actual) & set(expected_methods)
+                                              if actual[k] != expected_methods[k])
                             raise ValueError('Owner native class does not have exactly the reviewed static native methods: '
                                              f'expected={len(expected_methods)} observed={sum(m["native"] for m in methods)} '
                                              f'missing={sorted(set(expected_methods)-set(actual))} '
-                                             f'extra={sorted(set(actual)-set(expected_methods))}')
+                                             f'extra={sorted(set(actual)-set(expected_methods))} '
+                                             f'descriptor_mismatch={mismatch}')
     return {'required_owner_classes': sorted(owner_classes), 'owner_jni_methods': OWNER['owner_jni_methods']}
 
 
