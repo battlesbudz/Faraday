@@ -156,6 +156,17 @@ def verify_owner_sources(repo, inventory=None):
     return inventory, sources
 
 
+def native_directories(repo):
+    """Directories containing the requested JNI, runtime, and external GPU outputs."""
+    bazel_bin = repo / 'bazel-bin'
+    return [bazel_bin / 'kotlin/java/com/google/ai/edge/litertlm/jni',
+            bazel_bin / 'experimental/native_audio_owner_jni_20261006',
+            repo / 'prebuilt/android_arm64',
+            bazel_bin / 'runtime/components', bazel_bin / 'runtime/executor',
+            bazel_bin / 'external/litert/litert/runtime/accelerators/gpu',
+            *sorted(bazel_bin.glob('_solib*'))]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run', action='store_true', help='Execute only after parent-controlled review/authorization')
@@ -266,9 +277,6 @@ def main():
                                                 '@litert//litert/runtime/accelerators/gpu:ml_drift_cl_gl_accelerator_so',
                                                 '@litert//litert/runtime/accelerators/gpu:ml_drift_webgpu_accelerator_so'],
                'sampler_dependency_tool': patchelf_pin,
-               'sampler_dependency_contract': sampler_checks,
-               'sampler_dependency_recipe_sha256': {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
-                   for name in ['repair_sampler_dependencies.py', 'verify_sampler_derivation.py', 'patchelf-tool.json']},
                'owner_inventory_sha256': hashlib.sha256((HERE / 'native-owner-production.json').read_bytes()).hexdigest(),
                'native_owner_target': owner_inventory['normal_target'],
                'production_kotlin_source_sha256': {str(p.relative_to(repo)): hashlib.sha256(p.read_bytes()).hexdigest() for p in production_sources}}
@@ -290,6 +298,14 @@ def main():
     sampler_checks = json.loads(sampler_contract.read_text())
     if sampler_checks.get('passed') is not True or sampler_checks.get('check_count') != 24:
         raise ValueError('Sampler dependency derivation contracts did not pass completely')
+    receipt.update({
+        'sampler_dependency_contract': sampler_checks,
+        'sampler_dependency_recipe_sha256': {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
+            for name in ['repair_sampler_dependencies.py', 'verify_sampler_derivation.py', 'patchelf-tool.json']},
+    })
+    # Replace the pre-build receipt only after sampler derivation has passed.
+    # Packaging consumes this final receipt and embeds it as release evidence.
+    source_receipt.write_text(json.dumps(receipt, indent=2) + '\n')
     classes = out / 'kotlin-classes'
     classes.mkdir()
     compiler_cp = ':'.join(str(downloads / p['filename']) for p in kotlin_pins)
@@ -306,14 +322,11 @@ def main():
     receipt['packaged_kotlin_contract'] = verify_packaged_kotlin_contract(
         java, compiler_cp, runtime_cp, classes_jar, out)
     source_receipt.write_text(json.dumps(receipt, indent=2) + '\n')
-    native = repo / 'bazel-bin/kotlin/java/com/google/ai/edge/litertlm/jni'
-    solib = sorted((repo / 'bazel-bin').glob('_solib*'))
     command = [sys.executable, HERE / 'package_android_aar.py', '--base-aar', base, '--classes-jar', classes_jar,
                '--ndk', ndk, '--page-auditor', args.page_auditor.resolve(), '--source-receipt', source_receipt,
                '--patchelf', patchelf,
                '--out', out / 'litertlm-android-0.20.1-sealed-audio-arm64.aar']
-    owner_native = repo / 'bazel-bin/experimental/native_audio_owner_jni_20261006'
-    for path in [native, owner_native, repo / 'prebuilt/android_arm64', repo / 'bazel-bin/runtime/components', repo / 'bazel-bin/runtime/executor', *solib]:
+    for path in native_directories(repo):
         command += ['--native-directory', path]
     run(command)
 
