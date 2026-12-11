@@ -6,23 +6,36 @@ The same call/context and existing playback operation survive microphone interru
 
 ## Takeover and automatic rearm
 
-Recording callbacks run on a dedicated handler thread. When another recording,
+Recording callbacks run on a dedicated handler thread. When an untolerated recording,
 recorder silencing, communication mode, microphone mute, or a dictation request is
-observed, Jarvis latches microphone priority and stops its AudioRecord directly.
+observed, Jarvis latches microphone priority and stops its call AudioRecord directly.
+An unknown recording configuration is not proof that a foreign app owns the microphone
+or that Android will silence Faraday.
 ASR/TTS cleanup is not on the critical path for stopping hardware capture. The read
 job remains the sole release owner and discards incomplete command audio.
 
 Recorder registration, start, stop, release, and ownership snapshots share a lock.
-The monitor counts currently recording Jarvis inputs, rather than subtracting an
-independently changing allocation counter. Android anonymizes other app identities;
-external counts remain observations, not proof of which app requested the mic.
+The monitor registers both call and dictation AudioRecord instances. `ownRecorders`
+counts active Faraday recorders; `registeredRecorders` counts recorders that hold
+the communication route, including dictation. Android anonymizes other recording
+identities. Recently released Faraday session IDs remain recognized until a monitor
+snapshot observes them absent, preventing a lingering Faraday config from appearing
+foreign.
 
 The monitor checks recording state every two seconds and on recording changes,
-without creating or starting a recorder. External activity holds priority indefinitely.
-Rearm requires our recorder to be fully released and the microphone to remain clear
-for at least three seconds. Poll scheduling can make the observed delay longer.
-A failed short attempt or unused button reservation also receives this quiet interval.
-A new request or a brief recorder restart resets it.
+without creating or starting a recorder. Unknown holders already present when a
+foreground call or communication route starts are tolerated for that attempt. The
+call recorder starts and checks Android's `isClientSilenced` state; if Android silences
+Faraday, the call fails with the holder description and diagnostic guidance. If capture
+remains unsilenced, the attempt proceeds. A new untolerated holder during capture
+still interrupts it. Dictation, external communication, mute, and explicit keyboard
+or audio-focus priority continue to yield. Explicit priority holds last briefly while
+the higher-priority recorder appears and remain tied to its session while present.
+
+Rearm after an interruption requires our recorder to be fully released and the
+microphone to remain clear for at least three seconds. Poll scheduling can make the
+observed delay longer. A failed short attempt or unused button reservation also
+receives this quiet interval. A new request or a brief recorder restart resets it.
 
 Passive mode resumes wake detection. An active call retains its ID and context and
 resumes command capture without another wake phrase; inactivity timing starts after
@@ -51,7 +64,12 @@ Do not infer success solely from a passing policy test or expand this to arbitra
 
 Diagnostics distinguish `keyboard_microphone_button`, `capture_detected_contention`,
 `recording_state`, immediate `capture_priority_stop`, final `capture_released`, and
-held/free recording snapshots. Control labels, IDs and typed text are never logged.
+held/free recording snapshots. Identity snapshots include session, requested and
+actual source, device type, client format, silencing, own session IDs, own and
+registered recorder counts, dictation, tolerated sessions, and explicit priority
+sessions. Holder descriptions report source and available route/format details while
+keeping the owning app unidentified. Control labels, IDs and typed text are never
+logged.
 
 ## Verification
 

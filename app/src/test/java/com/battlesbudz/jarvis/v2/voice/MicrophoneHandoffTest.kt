@@ -115,6 +115,10 @@ class MicrophoneHandoffTest {
         assertTrue(MicrophoneHandoff.ownSessionIds().contains(41))
         MicrophoneHandoff.unregisterOwnSession(41)
         assertTrue(MicrophoneHandoff.ownSessionIds().contains(41))
+        MicrophoneHandoff.pruneRecentOwnSessions(setOf(41))
+        assertTrue(MicrophoneHandoff.ownSessionIds().contains(41))
+        MicrophoneHandoff.pruneRecentOwnSessions(emptySet())
+        assertFalse(MicrophoneHandoff.ownSessionIds().contains(41))
         MicrophoneHandoff.registerOwnSession(0)
         MicrophoneHandoff.registerOwnSession(-3)
         assertFalse(MicrophoneHandoff.ownSessionIds().contains(0))
@@ -138,5 +142,89 @@ class MicrophoneHandoffTest {
     @Test fun boundedAwaitReturnsWhenClear() = runBlocking {
         MicrophoneHandoff.interrupted.value = false
         MicrophoneHandoff.awaitAvailable(300)
+    }
+
+    @Test fun dictationRecorderIsCountedAndOnlyYieldsToExplicitPriority() {
+        val recorder = Any()
+        var stops = 0
+        MicrophoneHandoff.installMonitor {}
+        try {
+            MicrophoneHandoff.registerRecorder(recorder, { true }, { stops++ }, dictation = true)
+            assertEquals(1, MicrophoneHandoff.recordingCount())
+            assertEquals(1, MicrophoneHandoff.backgroundRecorders.get())
+            MicrophoneHandoff.requestInterruption("jarvis_dictation")
+            MicrophoneHandoff.requestInterruption("recording_state")
+            assertEquals(0, stops)
+            MicrophoneHandoff.requestInterruption("keyboard_microphone_button")
+            assertEquals(1, stops)
+        } finally {
+            MicrophoneHandoff.unregisterRecorder(recorder)
+            MicrophoneHandoff.installMonitor(null)
+        }
+    }
+
+    @Test fun toleratedHolderClearsLatchAndIsRemovedWhenAbsentOrLastRecorderLeaves() {
+        val recorder = Any()
+        val holder = RecordingConfigSnapshot(82, 1, false)
+        MicrophoneHandoff.installMonitor {}
+        try {
+            MicrophoneHandoff.interrupted.value = true
+            MicrophoneHandoff.updateArbitrationState(listOf(holder), false, false)
+            MicrophoneHandoff.tolerateForeignSessions(setOf(82))
+            assertFalse(MicrophoneHandoff.interrupted.value)
+            assertTrue(MicrophoneHandoff.toleratedSessionIds().contains(82))
+            MicrophoneHandoff.pruneToleratedForeignSessions(emptySet())
+            assertFalse(MicrophoneHandoff.toleratedSessionIds().contains(82))
+            MicrophoneHandoff.tolerateForeignSessions(setOf(82))
+            MicrophoneHandoff.registerRecorder(recorder, { true }, {})
+            MicrophoneHandoff.unregisterRecorder(recorder)
+            assertTrue(MicrophoneHandoff.toleratedSessionIds().isEmpty())
+        } finally {
+            MicrophoneHandoff.installMonitor(null)
+        }
+    }
+
+    @Test fun callStartAttemptsDespiteUnknownHolderAndOldLatch() = runBlocking {
+        val holder = RecordingConfigSnapshot(83, 1, false)
+        MicrophoneHandoff.installMonitor {}
+        try {
+            MicrophoneHandoff.updateArbitrationState(listOf(holder), false, false)
+            MicrophoneHandoff.interrupted.value = true
+            MicrophoneHandoff.awaitCallStart(100)
+        } finally { MicrophoneHandoff.installMonitor(null) }
+    }
+
+    @Test fun callStartWaitExplainsCommunicationAndDictation() = runBlocking {
+        MicrophoneHandoff.installMonitor {}
+        try {
+            MicrophoneHandoff.updateArbitrationState(emptyList(), true, false)
+            val communication = try { MicrophoneHandoff.awaitCallStart(30); fail("Expected call wait"); null }
+                catch (error: MicrophoneUnavailableException) { error }
+            assertTrue(communication!!.message!!.contains("communication call"))
+            MicrophoneHandoff.updateArbitrationState(emptyList(), false, false)
+            MicrophoneHandoff.requestDictation()
+            val dictation = try { MicrophoneHandoff.awaitCallStart(30); fail("Expected dictation wait"); null }
+                catch (error: MicrophoneUnavailableException) { error }
+            assertTrue(dictation!!.message!!.contains("dictation"))
+        } finally {
+            MicrophoneHandoff.finishDictation()
+            MicrophoneHandoff.installMonitor(null)
+        }
+    }
+
+    @Test fun explicitPriorityHolderBlocksCallStart() = runBlocking {
+        val holder = RecordingConfigSnapshot(84, 1, false)
+        MicrophoneHandoff.installMonitor {}
+        try {
+            MicrophoneHandoff.updateArbitrationState(listOf(holder), false, false)
+            MicrophoneHandoff.requestInterruption("keyboard_microphone_button")
+            assertTrue(MicrophoneHandoff.priorityHoldActive())
+            val held = try { MicrophoneHandoff.awaitCallStart(30); fail("Expected priority wait"); null }
+                catch (error: MicrophoneUnavailableException) { error }
+            assertTrue(held!!.message!!.contains("higher-priority"))
+            MicrophoneHandoff.installMonitor(null)
+            MicrophoneHandoff.updateArbitrationState(emptyList(), false, false)
+            MicrophoneHandoff.awaitCallStart(100)
+        } finally { MicrophoneHandoff.installMonitor(null) }
     }
 }
