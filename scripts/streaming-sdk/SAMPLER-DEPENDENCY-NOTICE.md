@@ -10,10 +10,11 @@ native-load gate failed on all five Android profiles, including API 30 and the
 <https://github.com/google-ai-edge/LiteRT-LM/issues/3000>.
 
 The package recipe verifies exact input identities, then derives fresh copies with
-an explicit `DT_NEEDED` entry for `liblitertlm_jni.so`. The 0.20.1 source-built
-input and output hash pins must be refreshed from the first successful pinned CI
-build; the current legacy hash values fail closed and cannot be accepted as 0.20.1
-evidence. CI will report `Sampler input pin mismatch` until those pins are reviewed. The original
+an explicit `DT_NEEDED` entry for `liblitertlm_jni.so`. The OpenCL input is reviewed
+0.20.1 source-built evidence from producer CI run 48728498204:
+SHA-256 `368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82`,
+16,880,104 bytes. The verifier fingerprints both sampler inputs and reports both
+derived output identities in one fail-closed diagnostic if any pin differs. The original
 files remain untouched. Both derived outputs have fixed SHA-256 pins. No sampler
 instructions, constant data, symbol ABI or relocation contents change. This
 explicit plugin-to-JNI dependency is a narrow packaging compatibility measure;

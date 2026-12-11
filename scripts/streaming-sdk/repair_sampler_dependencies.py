@@ -8,15 +8,15 @@ from pathlib import Path
 import struct
 import subprocess
 
-# 0.20.1 builds sampler inputs from source; the checked hashes below remain
-# last-known 0.18.0 values until pinned CI can produce reviewed 0.20.1 bytes.
-# Do not replace them with unverified values or bypass this equality check.
+# Reviewed source-built LiteRT-LM 0.20.1 inputs. OpenCL identity was observed
+# from producer CI 48728498204; WebGPU remains pinned to its reviewed evidence.
 PROVIDER = 'liblitertlm_jni.so'
 TOOL_SHA256 = 'b699cb82300dfd08ea6c895d8829b46bea970cfa737fa34188d8256ca89404e5'
 TARGETS = {
-    'libLiteRtTopKOpenClSampler.so': '0f77c888ad2a2ae044e189fd0fb87844c47fe46c8e68a677e6f204dac1096e24',
+    'libLiteRtTopKOpenClSampler.so': '368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82',
     'libLiteRtTopKWebGpuSampler.so': '1ab8e8b49d3c7e4fa64c5a50f58d507de2db7936e4b8fc0d008782724aa5862c',
 }
+TARGET_BYTES = {'libLiteRtTopKOpenClSampler.so': 16880104}
 OUTPUTS = {
     'libLiteRtTopKOpenClSampler.so': '7907ac482ee33e9d06361078afbd99975389db87367e5a9d72486a787a30c61e',
     'libLiteRtTopKWebGpuSampler.so': '932632f79393440cc9e9ec83248a59191b0949db6dd81284fdabacf73ed3c92b',
@@ -234,8 +234,10 @@ def repair(source, destination, tool):
     source, destination, tool = Path(source), Path(destination), Path(tool)
     original = source.read_bytes()
     observed_sha = sha(original)
-    need(source.name in TARGETS and observed_sha == TARGETS[source.name],
-         f'Sampler input pin mismatch: {source.name} sha256={observed_sha} bytes={len(original)}')
+    need(source.name in TARGETS and observed_sha == TARGETS[source.name] and
+         (source.name not in TARGET_BYTES or len(original) == TARGET_BYTES[source.name]),
+         f'Sampler input pin mismatch: {source.name} observed_sha256={observed_sha} observed_bytes={len(original)} '
+         f'expected_sha256={TARGETS.get(source.name)} expected_bytes={TARGET_BYTES.get(source.name, "not pinned")}')
     need(sha(tool.read_bytes()) == TOOL_SHA256, 'PatchELF tool pin mismatch')
     need(not destination.exists(), 'Derived output must be fresh')
     destination.write_bytes(original)

@@ -43,19 +43,25 @@ def library_name(name):
 
 
 def dependency_closure(roots, available, system, read_needed):
-    pending, selected, dependencies = list(roots), {}, {}
+    pending, selected, dependencies, missing = list(roots), {}, {}, set()
     while pending:
         name = library_name(pending.pop())
         if name in selected:
             continue
         if name not in available:
-            raise ValueError(f'Missing Android runtime library: {name}')
+            missing.add(name)
+            continue
         selected[name] = available[name]
         needs = [library_name(n) for n in read_needed(available[name])]
         dependencies[name] = needs
         for dependency in needs:
             if dependency not in system:
                 pending.append(dependency)
+    if missing:
+        raise ValueError('Missing Android runtime libraries: '
+                         f'expected_roots_and_dependencies={sorted(set(roots))} '
+                         f'observed_missing={sorted(missing)} '
+                         f'observed_available={sorted(available)}')
     return selected, dependencies
 
 
@@ -131,14 +137,12 @@ def inspect_classes(data):
             duplicates = sorted({n for n in names if names.count(n) > 1})
             raise ValueError(f'Duplicate SDK/owner class entries: observed_class_count={len([n for n in names if n.endswith(".class")])} duplicates={duplicates}')
         actual_classes = {n for n in names if n.endswith('.class')}
-        if not required <= set(names):
-            raise ValueError('Incomplete SDK/owner class set: '
+        missing_classes = required - set(names)
+        unexpected_classes = actual_classes - required
+        if missing_classes or unexpected_classes:
+            raise ValueError('SDK/owner class inventory differs from reviewed production allowlist: '
                              f'expected_class_count={len(required)} observed_class_count={len(actual_classes)} '
-                             f'missing={sorted(required-set(names))}')
-        if actual_classes != required:
-            raise ValueError('SDK class outside explicit production allowlist: '
-                             f'expected_class_count={len(required)} observed_class_count={len(actual_classes)} '
-                             f'unexpected={sorted(actual_classes-required)}')
+                             f'missing={sorted(missing_classes)} unexpected={sorted(unexpected_classes)}')
         for name in names:
             basename = Path(name).name
             if name.endswith('.so') or (name.endswith('.class') and any(
@@ -236,10 +240,15 @@ def main():
         if name == 'liblitertlm_jni.so':
             sdk_exports = exports
             validate_sdk_exports(exports)
+    prebuilt_mismatches = []
     for pin in json.loads((HERE / 'android-prebuilts.json').read_text()):
         actual = selected[Path(pin['path']).name]
-        if actual.stat().st_size != pin['bytes'] or sha256(actual) != pin['sha256']:
-            raise ValueError(f'Pinned runtime prebuilt mismatch: {actual.name}')
+        observed_sha, observed_bytes = sha256(actual), actual.stat().st_size
+        if observed_bytes != pin['bytes'] or observed_sha != pin['sha256']:
+            prebuilt_mismatches.append(f'{actual.name}: observed sha256={observed_sha} bytes={observed_bytes}; '
+                                       f'expected sha256={pin["sha256"]} bytes={pin["bytes"]}')
+    if prebuilt_mismatches:
+        raise ValueError('Pinned runtime prebuilt mismatches:\n' + '\n'.join(prebuilt_mismatches))
 
     # Preserve upstream pins above, then derive fresh metadata-only copies.
     # Do not modify the checkout/LFS inputs or make JNI symbols process-global.
@@ -272,7 +281,10 @@ def main():
     report_path = args.out.with_suffix('.native-audit.json')
     report_path.write_text(json.dumps(audit, indent=2) + '\n')
     if not audit['passed']:
-        raise ValueError(f'ARM64/16KB native audit failed; retained {report_path}')
+        details = [f"{library['name']}: observed sha256={library['sha256']} errors={library['errors']}"
+                   for library in audit['libraries'] if library['errors']]
+        raise ValueError('ARM64/16KB native audit failed; '
+                         f'observed_libraries={len(audit["libraries"])} failures={details}; retained {report_path}')
 
     with zipfile.ZipFile(io.BytesIO(base_bytes)) as base:
         # Preserve the official manifest, resources and notices. Replace all code/native

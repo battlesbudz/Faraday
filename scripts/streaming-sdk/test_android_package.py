@@ -133,7 +133,7 @@ class AndroidPackagingContracts(unittest.TestCase):
 
     def test_unknown_owner_class_and_truncated_class_are_rejected(self):
         name = 'com/google/ai/edge/litertlm/NativeAudioUnreviewed.class'
-        with self.assertRaisesRegex(ValueError, 'explicit production allowlist'):
+        with self.assertRaisesRegex(ValueError, 'reviewed production allowlist.*missing=.*unexpected='):
             inspect_classes(self.classes({name:self.class_bytes()}))
         name = 'com/google/ai/edge/litertlm/NativeAudioOwnerJni.class'
         with self.assertRaisesRegex(ValueError, 'Truncated'):
