@@ -23,8 +23,10 @@ class SamplerMismatchReporting(unittest.TestCase):
                 (inputs / name).write_bytes(payload)
             expected_inputs = {name: fake_sha(b'expected ' + name.encode()) for name in names}
             expected_outputs = {name: fake_sha(b'expected output ' + name.encode()) for name in names}
+            expected_output_bytes = {name: len(outputs[name]) for name in names}
             with patch.multiple(target, TARGETS=expected_inputs, TARGET_BYTES={},
-                                OUTPUTS=expected_outputs, TOOL_SHA256=fake_sha(tool.read_bytes())), \
+                                OUTPUTS=expected_outputs, OUTPUT_BYTES=expected_output_bytes,
+                                TOOL_SHA256=fake_sha(tool.read_bytes())), \
                  patch.object(target, 'harden_and_verify', side_effect=lambda original, _patched:
                               (outputs[next(name for name, payload in observed.items() if payload == original)], {})), \
                  patch('subprocess.run'):

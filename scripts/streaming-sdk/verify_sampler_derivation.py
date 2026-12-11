@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 import tempfile
 
-from repair_sampler_dependencies import (Elf, TARGETS, TARGET_BYTES, OUTPUTS,
+from repair_sampler_dependencies import (Elf, TARGETS, TARGET_BYTES, OUTPUTS, OUTPUT_BYTES,
     TOOL_SHA256, harden_and_verify, repair, sha, relocation_audit,
     REVIEWED_RELOCATION_WIDTHS)
 
@@ -74,10 +74,11 @@ def verify(input_dir, tool):
                     final, receipt = harden_and_verify(original, patched)
                     report.update(output_sha256=sha(final), output_bytes=len(final),
                                   expected_output_sha256=OUTPUTS[name],
+                                  expected_output_bytes=OUTPUT_BYTES[name],
                                   derivation='safe metadata transform succeeded')
-                    if sha(final) != OUTPUTS[name]:
+                    if sha(final) != OUTPUTS[name] or len(final) != OUTPUT_BYTES[name]:
                         failures.append(f'{name} derived output: observed sha256={sha(final)} bytes={len(final)}; '
-                                        f'expected sha256={OUTPUTS[name]} bytes=not pinned')
+                                        f'expected sha256={OUTPUTS[name]} bytes={OUTPUT_BYTES[name]}')
                 except Exception as error:
                     report.update(output_sha256=None, output_bytes=None,
                                   derivation_unavailable=f'{type(error).__name__}: {error}')
@@ -112,7 +113,7 @@ def verify(input_dir, tool):
                             'liblitertlm_jni.so', str(intermediate)], check=True, timeout=20)
             patched = intermediate.read_bytes()
             result, _ = harden_and_verify(original, patched)
-            assert result == final and sha(final) == OUTPUTS[name]
+            assert result == final and sha(final) == OUTPUTS[name] and len(final) == OUTPUT_BYTES[name]
             checks.append(name+': exact output and reproducibility')
             elf, old = Elf(patched), Elf(original)
 

@@ -14,8 +14,13 @@ an explicit `DT_NEEDED` entry for `liblitertlm_jni.so`. The OpenCL input is revi
 0.20.1 source-built evidence from producer CI run 48728498204:
 SHA-256 `368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82`,
 16,880,104 bytes. The verifier fingerprints both sampler inputs and reports both
-derived output identities in one fail-closed diagnostic if any pin differs. The original
-files remain untouched. Both derived outputs have fixed SHA-256 pins. No sampler
+derived output identities in one fail-closed diagnostic if any pin differs. The reviewed
+derived outputs from producer CI run 48745857130 are OpenCL SHA-256
+`90c26cbf2cce5ae9cad55f57542bde2468f126b684755c807371fa1f5cb4570b`,
+17,753,537 bytes, and WebGPU SHA-256
+`7de2427621fccc4bcdbb5f88904636c0ba26865b5a02449766d2a97b347685fc`,
+17,629,737 bytes. Both output hashes and byte sizes are pinned. The original
+files remain untouched. No sampler
 instructions, constant data, symbol ABI or relocation contents change. This
 explicit plugin-to-JNI dependency is a narrow packaging compatibility measure;
 it does not introduce a process-global runtime or change the SDK/model version.

@@ -30,8 +30,11 @@ class ArtifactProvenanceContracts(unittest.TestCase):
         # Tiny archives exercise provenance transport separately from actual ELF
         # derivation, which the producer runs on both pinned upstream binaries.
         fake_outputs = {name: hashlib.sha256(self.native[name]).hexdigest() for name in SAMPLER_INPUTS}
+        fake_output_bytes = {name: len(self.native[name]) for name in SAMPLER_INPUTS}
         override = patch('validate_artifact.SAMPLER_OUTPUTS', fake_outputs)
         override.start(); self.addCleanup(override.stop)
+        size_override = patch('validate_artifact.SAMPLER_OUTPUT_BYTES', fake_output_bytes)
+        size_override.start(); self.addCleanup(size_override.stop)
         self.provenance = {
             'source':{'sdk_commit':SDK_PIN,'litert_commit':LITERT_PIN,
                       'reviewed_patch_sha256':sha256(self.patch), 'reviewed_source_sha256':sha256(self.manifest),
@@ -53,7 +56,8 @@ class ArtifactProvenanceContracts(unittest.TestCase):
         for name, input_sha in SAMPLER_INPUTS.items():
             self.provenance['native_dependencies'][name] = [PROVIDER,'libc.so']
             self.provenance['sampler_dependency_derivations'][name] = dict(
-                input_sha256=input_sha, output_sha256=fake_outputs[name], provider=PROVIDER,
+                input_sha256=input_sha, output_sha256=fake_outputs[name], output_bytes=fake_output_bytes[name],
+                provider=PROVIDER,
                 tool_sha256=TOOL_SHA256, original_needed=['libc.so'], derived_needed=[PROVIDER,'libc.so'],
                 original_relro_unchanged=True, original_runtime_sections_unchanged=True,
                 symbol_abi_unchanged=True, new_metadata_load_read_only=True, relocation_targets_verified=1)

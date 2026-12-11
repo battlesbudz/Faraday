@@ -20,8 +20,12 @@ TARGET_BYTES = {
     'libLiteRtTopKWebGpuSampler.so': 16766912,
 }
 OUTPUTS = {
-    'libLiteRtTopKOpenClSampler.so': '7907ac482ee33e9d06361078afbd99975389db87367e5a9d72486a787a30c61e',
-    'libLiteRtTopKWebGpuSampler.so': '932632f79393440cc9e9ec83248a59191b0949db6dd81284fdabacf73ed3c92b',
+    'libLiteRtTopKOpenClSampler.so': '90c26cbf2cce5ae9cad55f57542bde2468f126b684755c807371fa1f5cb4570b',
+    'libLiteRtTopKWebGpuSampler.so': '7de2427621fccc4bcdbb5f88904636c0ba26865b5a02449766d2a97b347685fc',
+}
+OUTPUT_BYTES = {
+    'libLiteRtTopKOpenClSampler.so': 17753537,
+    'libLiteRtTopKWebGpuSampler.so': 17629737,
 }
 METADATA = {'.dynamic', '.dynstr', '.note.android.ident', '.note.gnu.build-id'}
 # AArch64 dynamic relocations whose writes are fully covered by the target LOAD
@@ -363,8 +367,9 @@ def repair(source, destination, tool):
     rewritten = destination.read_bytes()
     final, receipt = harden_and_verify(original, rewritten)
     final_sha = sha(final)
-    need(final_sha == OUTPUTS[source.name],
-         f'Derived sampler output pin mismatch: {source.name} sha256={final_sha} bytes={len(final)}')
+    need(final_sha == OUTPUTS[source.name] and len(final) == OUTPUT_BYTES[source.name],
+         f'Derived sampler output pin mismatch: {source.name} sha256={final_sha} bytes={len(final)} '
+         f'expected sha256={OUTPUTS[source.name]} bytes={OUTPUT_BYTES[source.name]}')
     destination.write_bytes(final)
     receipt.update(input_sha256=sha(original), input_bytes=len(original),
         intermediate_sha256=sha(rewritten), output_sha256=sha(final), output_bytes=len(final),

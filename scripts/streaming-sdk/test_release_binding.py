@@ -247,8 +247,11 @@ class QualityEvidenceBinding(unittest.TestCase):
     def check_both_apks_must_embed_exact_producer_provenance(self, nested):
         payloads = {name: ('test-' + name).encode() for name in verify_packaged_samplers.OUTPUTS}
         pins = {name: hashlib.sha256(data).hexdigest() for name, data in payloads.items()}
+        output_bytes = {name: len(data) for name, data in payloads.items()}
         override = patch.object(verify_packaged_samplers, 'OUTPUTS', pins)
         override.start(); self.addCleanup(override.stop)
+        size_override = patch.object(verify_packaged_samplers, 'OUTPUT_BYTES', output_bytes)
+        size_override.start(); self.addCleanup(size_override.stop)
         newer=self.root.with_name('jarvis-streaming-quality-evidence-123-2');self.root.rename(newer);self.root=newer
         self.quality_identity['GITHUB_RUN_ATTEMPT']='2'
         self.data['build/diagnostic-status.json']['context']['run_attempt']=2
@@ -263,7 +266,8 @@ class QualityEvidenceBinding(unittest.TestCase):
             'reviewed_patch_sha256':self.patch,'reviewed_source_sha256':sha256(manifest)}}
         notice = (ROOT/'scripts/streaming-sdk/SAMPLER-DEPENDENCY-NOTICE.md').read_bytes()
         p.update(native_sha256=pins, sampler_dependency_derivations={
-            name: {'output_sha256': digest} for name, digest in pins.items()},
+            name: {'output_sha256': digest, 'output_bytes': output_bytes[name]}
+            for name, digest in pins.items()},
             sampler_modifications_notice_sha256=hashlib.sha256(notice).hexdigest())
         prefix = 'streaming-sdk-input/' if nested else ''
         provenance_name = prefix + 'litertlm-android-0.20.1-sealed-audio-arm64.provenance.json'

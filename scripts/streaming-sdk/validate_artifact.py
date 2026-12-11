@@ -12,7 +12,8 @@ import zipfile
 from build_android_sdk import SDK_PIN, LITERT_PIN
 from producer_identity import workflow_identity
 from package_android_aar import ROOTS, OWNER, inspect_classes, sha256
-from repair_sampler_dependencies import TARGETS as SAMPLER_INPUTS, OUTPUTS as SAMPLER_OUTPUTS, PROVIDER, TOOL_SHA256
+from repair_sampler_dependencies import (TARGETS as SAMPLER_INPUTS, OUTPUTS as SAMPLER_OUTPUTS,
+    OUTPUT_BYTES as SAMPLER_OUTPUT_BYTES, PROVIDER, TOOL_SHA256)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -106,6 +107,8 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
         for name, input_sha in SAMPLER_INPUTS.items():
             value = derivations[name]
             if (value.get('input_sha256') != input_sha or value.get('output_sha256') != SAMPLER_OUTPUTS[name]
+                    or value.get('output_bytes') != SAMPLER_OUTPUT_BYTES[name]
+                    or len(archive.read(native[name])) != SAMPLER_OUTPUT_BYTES[name]
                     or provenance['native_sha256'][name] != SAMPLER_OUTPUTS[name]
                     or value.get('provider') != PROVIDER or dependencies[name] != value.get('derived_needed')
                     or dependencies[name] != [PROVIDER] + value.get('original_needed', [])

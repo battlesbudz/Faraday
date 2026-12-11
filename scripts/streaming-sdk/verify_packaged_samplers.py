@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import zipfile
 
-from repair_sampler_dependencies import OUTPUTS
+from repair_sampler_dependencies import OUTPUTS, OUTPUT_BYTES
 
 HERE = Path(__file__).resolve().parent
 PROVENANCE_ASSET = 'assets/litert-lm-source-provenance.json'
@@ -61,12 +61,14 @@ def verify(apk, provenance, expected_provenance_sha256):
     for name, expected in OUTPUTS.items():
         row = derivations[name]
         if (not isinstance(row, dict) or native.get(name) != expected
-                or row.get('output_sha256') != expected):
+                or row.get('output_sha256') != expected
+                or row.get('output_bytes') != OUTPUT_BYTES[name]):
             actual_native = native.get(name)
             actual_derived = row.get('output_sha256') if isinstance(row, dict) else None
             raise ValueError(f'SDK sampler differs from reviewed derivation: {name} '
                              f'observed_native_sha256={actual_native} observed_derived_sha256={actual_derived} '
-                             f'expected_sha256={expected}')
+                             f'observed_derived_bytes={row.get("output_bytes") if isinstance(row, dict) else None} '
+                             f'expected_sha256={expected} expected_bytes={OUTPUT_BYTES[name]}')
     observed = {}
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
@@ -87,10 +89,10 @@ def verify(apk, provenance, expected_provenance_sha256):
         for name, expected in OUTPUTS.items():
             payload = bounded_entry(archive, 'lib/arm64-v8a/' + name, 32 * 1024**2)
             actual_sha = sha256(payload)
-            if actual_sha != expected:
+            if actual_sha != expected or len(payload) != OUTPUT_BYTES[name]:
                 raise ValueError(f'Final APK sampler bytes changed after SDK validation: {name} '
                                  f'observed sha256={actual_sha} bytes={len(payload)} '
-                                 f'expected sha256={expected} bytes=not pinned')
+                                 f'expected sha256={expected} bytes={OUTPUT_BYTES[name]}')
             observed[name] = {'bytes': len(payload), 'sha256': actual_sha}
     return {'passed': True, 'apk': apk.name,
             'sdk_provenance_sha256': expected_provenance_sha256,
