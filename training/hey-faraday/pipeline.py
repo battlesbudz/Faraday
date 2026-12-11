@@ -315,7 +315,7 @@ def stage_generate(args):
     _generate_cross_voice_eval()
     _generate_piper_training_positives()
     _add_rate_perturbed_positives()
-    _add_real_voices()
+    real_split_counts = _add_real_voices()
     # Round 4 (data scale, Battles 2026-12-10): speaker-identity
     # augmentation. Sources are TRAINING-side clips only -- held-out eval
     # clips (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR) are never read
@@ -323,8 +323,9 @@ def stage_generate(args):
     pseudo_counts = _add_pseudo_speaker_positives()
     real_aug_counts = _add_real_voice_augmentation()
     report = {
-        "round": 6,
-        "axis": "Battles varied-delivery takes only (Round 4 base; no Round 5 speed variants)",
+        "round": 7,
+        "axis": "Nathaniel real voice only (Round 4 base exactly; no Round 5 speed variants, no Round 6 Battles varied-delivery takes)",
+        "real_voice_split": real_split_counts,
         "hard_negative_phrases": HARD_NEGATIVE_PHRASES,
         "pseudo_speaker_variants": pseudo_counts,
         "real_voice_augmented_variants": real_aug_counts,
@@ -333,8 +334,8 @@ def stage_generate(args):
         if REAL_TRAIN_DIR.exists() else 0,
     }
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "round6_data_report.json").write_text(json.dumps(report, indent=2))
-    log(f"round6 data report: {json.dumps(report)}")
+    (OUT_DIR / "round7_data_report.json").write_text(json.dumps(report, indent=2))
+    log(f"round7 data report: {json.dumps(report)}")
 
 
 def _add_real_voices():
@@ -343,20 +344,25 @@ def _add_real_voices():
     Legacy clips (Andrea all; Battles take<=40) keep the exact Round 3/4
     deterministic per-speaker split: sorted by take number, every 4th
     clip (index % 4 == 3) held out, so the legacy real held-out set
-    stays the same 17 clips. Battles's 2026-12-11 varied-delivery
-    session is stored with continued local take numbers 41-79 (recorder
-    take numbers restarted at 1); those NEW clips are split separately,
-    every 4th within the new set held out into REAL_EVAL_DIR/battles_new
-    for an expanded real eval reported separately, the rest train.
+    stays the same 17 clips. Battles's 2026-12-11 varied-delivery takes
+    (take41-79, the Round 6 axis, a measured regression) are EXCLUDED
+    entirely -- neither trained on nor evaluated -- even if the clips
+    are still present on the branch. Nathaniel's clips (the Round 7
+    axis) are split the same way within his own set: every 4th clip
+    held out into REAL_EVAL_DIR/nathaniel_new for an expanded real
+    eval reported separately from legacy real17, the rest train.
     Held-out clips are never trained on or augmented.
+
+    Returns per-group split counts for the data report.
     """
     import re
 
     if not REAL_SRC.exists():
-        log(f"real voices SKIPPED: {REAL_SRC} not found")
-        return
+        raise SystemExit(f"real voices: {REAL_SRC} not found "
+                         "(Round 7 requires the Nathaniel clips)")
     REAL_TRAIN_DIR.mkdir(parents=True, exist_ok=True)
     total_train = total_eval = 0
+    split_counts = {}
     for speaker_dir in sorted(REAL_SRC.iterdir()):
         if not speaker_dir.is_dir():
             continue
@@ -367,13 +373,20 @@ def _add_real_voices():
             return int(m.group(1)) if m else 0
 
         wavs = sorted(speaker_dir.glob("*.wav"), key=take_key)
-        legacy = [w for w in wavs
-                  if not (speaker == "battles" and take_key(w) >= 41)]
-        new = [w for w in wavs
-               if speaker == "battles" and take_key(w) >= 41]
-        for label, clips, eval_name in (
-                ("legacy", legacy, speaker),
-                ("new", new, "battles_new")):
+        if speaker == "battles":
+            excluded = [w for w in wavs if take_key(w) >= 41]
+            if excluded:
+                log(f"real voices[battles]: EXCLUDING {len(excluded)} "
+                    "Round 6 varied-delivery takes (take>=41) from "
+                    "training and eval")
+                split_counts["battles_excluded_round6"] = len(excluded)
+            groups = (("legacy",
+                       [w for w in wavs if take_key(w) < 41], speaker),)
+        elif speaker == "nathaniel":
+            groups = (("new", wavs, "nathaniel_new"),)
+        else:
+            groups = (("legacy", wavs, speaker),)
+        for label, clips, eval_name in groups:
             if not clips:
                 continue
             eval_dir = REAL_EVAL_DIR / eval_name
@@ -389,11 +402,21 @@ def _add_real_voices():
                     n_train += 1
             log(f"real voices[{speaker}/{label}]: {n_train} train, "
                 f"{n_eval} held out (of {len(clips)})")
+            split_counts[f"{speaker}/{label}"] = {
+                "train": n_train, "held_out": n_eval,
+                "total": len(clips), "eval_dir": eval_name}
             total_train += n_train
             total_eval += n_eval
     log(f"real voices: {total_train} training clips, {total_eval} held out")
     if total_train == 0:
         raise SystemExit("real voices: no training clips found")
+    if "nathaniel/new" not in split_counts:
+        raise SystemExit("real voices: no nathaniel clips found under "
+                         f"{REAL_SRC} (Round 7 axis missing)")
+    if split_counts["nathaniel/new"]["total"] != 42:
+        log("WARNING: expected 42 Nathaniel clips (14 styles x3), got "
+            f"{split_counts['nathaniel/new']['total']}")
+    return split_counts
 
 
 def _add_rate_perturbed_positives():
@@ -590,7 +613,7 @@ def _add_real_voice_augmentation():
     """Identity variants of the real TRAINING clips only (never held-out).
 
     Six variants per clip: pitch -3/-1.5/+1.5/+3 semitones and formant
-    resample x0.90/x1.10. With only 2 real speakers, this widens each
+    resample x0.90/x1.10. With only 3 real speakers, this widens each
     voice into a small family; cross-voice eval remains the honest
     generalization metric (real held-out is same-speaker).
     """
@@ -1637,19 +1660,19 @@ def stage_evaluate(args):
     recall_real_by_speaker = {}
     if REAL_EVAL_DIR.exists():
         # Legacy real held-out (andrea + battles dirs) is the same 17
-        # clips as Rounds 3-5; battles_new is the expanded eval from
-        # Battles's 2026-12-11 session, reported separately.
+        # clips as Rounds 3-6; nathaniel_new is the expanded eval from
+        # Nathaniel's held-out clips, reported separately.
         legacy_paths = [p for d in ("andrea", "battles")
                         for p in sorted((REAL_EVAL_DIR / d).glob("*.wav"))]
         if legacy_paths:
             recall_real, n_real = _recall(
                 model, [_load_wav_16k(p) for p in legacy_paths],
                 "real-heldout")
-        new_paths = sorted((REAL_EVAL_DIR / "battles_new").glob("*.wav"))
+        new_paths = sorted((REAL_EVAL_DIR / "nathaniel_new").glob("*.wav"))
         if new_paths:
             recall_real_new, n_real_new = _recall(
                 model, [_load_wav_16k(p) for p in new_paths],
-                "real-new-heldout")
+                "real-nathaniel-new-heldout")
         for speaker_dir in sorted(REAL_EVAL_DIR.iterdir()):
             if not speaker_dir.is_dir():
                 continue
@@ -1713,9 +1736,11 @@ def stage_evaluate(args):
         "recall_cross_voice_by_voice": recall_voice_by_voice,
         "recall_real_heldout": recall_real,
         "recall_real_new_heldout": recall_real_new,
+        "recall_nathaniel_heldout": recall_real_new,
         "recall_real_heldout_by_speaker": recall_real_by_speaker,
         "n_real_heldout": n_real,
         "n_real_new_heldout": n_real_new,
+        "n_nathaniel_heldout": n_real_new,
         "recall_sanity_train_split": sanity,
         "control_hey_jarvis_recall": control,
         "n_control": n_control,
@@ -1780,8 +1805,9 @@ def stage_evaluate(args):
             if n_real_new:
                 c_new, _ = _recall(
                     cand, [_load_wav_16k(p) for p in new_paths],
-                    f"cand{step}-real-new")
+                    f"cand{step}-real-nathaniel-new")
                 cands_entry["recall_real_new_heldout"] = c_new
+                cands_entry["recall_nathaniel_heldout"] = c_new
             c_probs = StreamingRunner(cand).probabilities(neg_audio)
             cands_entry["false_accepts"] = {
                 str(t): {"detections": len(StreamingRunner.detections(c_probs, t)),
