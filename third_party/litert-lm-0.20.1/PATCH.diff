@@ -1,6 +1,6 @@
 diff --git a/experimental/native_audio_owner_20261006/BUILD b/experimental/native_audio_owner_20261006/BUILD
 new file mode 100644
-index 0000000..66d5a5d
+index 0000000000000000000000000000000000000000..66d5a5df84d29d5b43c2e6d7986cd4f74f4b82ec
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/BUILD
 @@ -0,0 +1,59 @@
@@ -65,7 +65,7 @@ index 0000000..66d5a5d
 +)
 diff --git a/experimental/native_audio_owner_20261006/lifecycle_tests.cc b/experimental/native_audio_owner_20261006/lifecycle_tests.cc
 new file mode 100644
-index 0000000..35789bb
+index 0000000000000000000000000000000000000000..35789bb647a26a8f79ba1207160a2e9d840ccdff
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/lifecycle_tests.cc
 @@ -0,0 +1,214 @@
@@ -285,7 +285,7 @@ index 0000000..35789bb
 +}
 diff --git a/experimental/native_audio_owner_20261006/native_audio_owner.cc b/experimental/native_audio_owner_20261006/native_audio_owner.cc
 new file mode 100644
-index 0000000..56ff865
+index 0000000000000000000000000000000000000000..56ff865cecc5cf0cb89add375961583961869442
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/native_audio_owner.cc
 @@ -0,0 +1,398 @@
@@ -689,7 +689,7 @@ index 0000000..56ff865
 +}  // namespace native_audio
 diff --git a/experimental/native_audio_owner_20261006/native_audio_owner.h b/experimental/native_audio_owner_20261006/native_audio_owner.h
 new file mode 100644
-index 0000000..f97d2ab
+index 0000000000000000000000000000000000000000..f97d2ab906a5d09db88a992abaceead50d3e0e16
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/native_audio_owner.h
 @@ -0,0 +1,190 @@
@@ -885,7 +885,7 @@ index 0000000..f97d2ab
 +#endif
 diff --git a/experimental/native_audio_owner_20261006/pinned_native_backend.cc b/experimental/native_audio_owner_20261006/pinned_native_backend.cc
 new file mode 100644
-index 0000000..9847a19
+index 0000000000000000000000000000000000000000..9847a199835866c5e78dc33cd565ea38ff19ba40
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/pinned_native_backend.cc
 @@ -0,0 +1,223 @@
@@ -1114,7 +1114,7 @@ index 0000000..9847a19
 +}  // namespace native_audio
 diff --git a/experimental/native_audio_owner_20261006/pinned_native_backend.h b/experimental/native_audio_owner_20261006/pinned_native_backend.h
 new file mode 100644
-index 0000000..7687d97
+index 0000000000000000000000000000000000000000..7687d9724d17275014cf90938ba1ae68328cd790
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/pinned_native_backend.h
 @@ -0,0 +1,15 @@
@@ -1135,7 +1135,7 @@ index 0000000..7687d97
 +#endif
 diff --git a/experimental/native_audio_owner_20261006/real_native_tests.cc b/experimental/native_audio_owner_20261006/real_native_tests.cc
 new file mode 100644
-index 0000000..afaa501
+index 0000000000000000000000000000000000000000..afaa50155e1035a113257baa8cdbc76ed205c1b1
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/real_native_tests.cc
 @@ -0,0 +1,140 @@
@@ -1281,7 +1281,7 @@ index 0000000..afaa501
 +}
 diff --git a/experimental/native_audio_owner_jni_20261006/BUILD b/experimental/native_audio_owner_jni_20261006/BUILD
 new file mode 100644
-index 0000000..84fbfd0
+index 0000000000000000000000000000000000000000..84fbfd0e31a4d5697661ceeaeae4ff7e712ab5e0
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/BUILD
 @@ -0,0 +1,36 @@
@@ -1323,7 +1323,7 @@ index 0000000..84fbfd0
 +)
 diff --git a/experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt b/experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt
 new file mode 100644
-index 0000000..16c33e0
+index 0000000000000000000000000000000000000000..16c33e0bbdfa2f4f68ba4ecb2688b99e80c186a2
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt
 @@ -0,0 +1,273 @@
@@ -1602,7 +1602,7 @@ index 0000000..16c33e0
 +}
 diff --git a/experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt b/experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt
 new file mode 100644
-index 0000000..3d34f5b
+index 0000000000000000000000000000000000000000..3d34f5bdc090aa98fa8639f037b610e00e18a373
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt
 @@ -0,0 +1,230 @@
@@ -1838,7 +1838,7 @@ index 0000000..3d34f5b
 +}
 diff --git a/experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc b/experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc
 new file mode 100644
-index 0000000..0076dd5
+index 0000000000000000000000000000000000000000..0076dd536ad3eb839b0806194e9fe27bcbb9067a
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc
 @@ -0,0 +1,443 @@
@@ -2286,7 +2286,7 @@ index 0000000..0076dd5
 +}
 +#endif
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt
-index a2296ef..d6e4766 100644
+index a2296ef9f542aaca33447e4488782538e216314b..d6e4766ad756e192cd92e5ee806934fbc48caa73 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt
 @@ -67,17 +67,34 @@ import kotlinx.coroutines.flow.callbackFlow
@@ -2786,7 +2786,7 @@ index a2296ef..d6e4766 100644
 +  }
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Engine.kt b/kotlin/java/com/google/ai/edge/litertlm/Engine.kt
-index b244af9..957549b 100644
+index b244af927882020ea3c504ad4a0ea755220bec33..957549b612f10708300b3bb0a7e13e3705afe263 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Engine.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Engine.kt
 @@ -134,60 +134,54 @@ class Engine(val engineConfig: EngineConfig) : AutoCloseable {
@@ -2929,7 +2929,7 @@ index b244af9..957549b 100644
    }
  
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt b/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt
-index 4e02e64..d732198 100644
+index 4e02e64746a5990197142262a90f2c3f02239eed..d732198c906c23ab4ea393386641e6192d4ebfbc 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt
 @@ -22,6 +22,10 @@ internal object LiteRtLmJni {
@@ -2992,7 +2992,7 @@ index 4e02e64..d732198 100644
     * Gets the benchmark info for the conversation.
     *
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Message.kt b/kotlin/java/com/google/ai/edge/litertlm/Message.kt
-index 12e042b..6f6e726 100644
+index 12e042b36e9f7c41d063565548d5e4451f189875..6f6e72673b95755a0d0cce87ad61e52150affab2 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Message.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Message.kt
 @@ -17,6 +17,8 @@ package com.google.ai.edge.litertlm
@@ -3142,7 +3142,7 @@ index 12e042b..6f6e726 100644
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/PreprocessedAudio.kt b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedAudio.kt
 new file mode 100644
-index 0000000..0eeb4d0
+index 0000000000000000000000000000000000000000..0eeb4d0d38fcfb7a53d1a96ea9ebbfe1d9a3265e
 --- /dev/null
 +++ b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedAudio.kt
 @@ -0,0 +1,67 @@
@@ -3215,7 +3215,7 @@ index 0000000..0eeb4d0
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/PreprocessedImage.kt b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedImage.kt
 new file mode 100644
-index 0000000..61580d8
+index 0000000000000000000000000000000000000000..61580d817c2bc4207dc252d1da063b81832d4671
 --- /dev/null
 +++ b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedImage.kt
 @@ -0,0 +1,66 @@
@@ -3286,7 +3286,7 @@ index 0000000..61580d8
 +  }
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/com/google/ai/edge/litertlm/Session.kt
-index 7731217..a667414 100644
+index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c1032918c0d8c3f 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Session.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Session.kt
 @@ -24,118 +24,228 @@ import java.util.concurrent.atomic.AtomicBoolean
@@ -3632,7 +3632,7 @@ index 7731217..a667414 100644
  
  /** An callback for receiving streaming responses. */
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD b/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD
-index 4ef68a9..609ef2c 100644
+index 4ef68a9f0b87ee4cc8895a12f84e1eb1ca1ee2ad..609ef2ce1600efcc04485a69a1081c6c2920bcfd 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD
 +++ b/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD
 @@ -26,6 +26,8 @@ cc_binary(
@@ -3653,7 +3653,7 @@ index 4ef68a9..609ef2c 100644
          "//runtime/engine:engine_interface",
          "//runtime/engine:engine_settings",
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc
-index 16f2b9a..beef9f1 100644
+index 16f2b9afae8141e1b33f6b098e7a49cfea9914af..709cfb3f47338a363d0a4c43fe7dcac1c3d198b0 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc
 +++ b/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc
 @@ -21,6 +21,7 @@
@@ -4269,7 +4269,7 @@ index 16f2b9a..beef9f1 100644
    }
  
    if (lora_path_str != nullptr) {
-@@ -1139,6 +1503,138 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeDeleteSession)(
+@@ -1139,6 +1503,140 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeDeleteSession)(
    delete reinterpret_cast<Engine::Session*>(session_pointer);
  }
  
@@ -4405,10 +4405,12 @@ index 16f2b9a..beef9f1 100644
 +LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeDeletePreprocessedAudio)(
 +    JNIEnv* env, jclass thiz, jlong handle) {
 +  delete reinterpret_cast<std::vector<InputData>*>(handle);
++}
++
  LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCloneSession)(
      JNIEnv* env, jclass thiz, jlong session_pointer) {
    Engine::Session* session =
-@@ -1222,7 +1718,7 @@ LITERTLM_JNIEXPORT jstring JNICALL JNI_METHOD(nativeGenerateContent)(
+@@ -1222,7 +1720,7 @@ LITERTLM_JNIEXPORT jstring JNICALL JNI_METHOD(nativeGenerateContent)(
    return NewStringStandardUTF(env, responses->GetTexts()[0]);
  }
  
@@ -4417,7 +4419,7 @@ index 16f2b9a..beef9f1 100644
      JNIEnv* env, jclass thiz, jlong session_pointer, jobjectArray input_data,
      jobject callback) {
    JavaVM* jvm = nullptr;
-@@ -1230,93 +1726,129 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeGenerateContentStream)(
+@@ -1230,93 +1728,129 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeGenerateContentStream)(
      ThrowLiteRtLmJniException(env, "Failed to get JavaVM");
      return;
    }
@@ -4623,7 +4625,7 @@ index 16f2b9a..beef9f1 100644
  LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeCancelProcess)(
      JNIEnv* env, jclass thiz, jlong session_pointer) {
    Engine::Session* session =
-@@ -1380,8 +1912,9 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
+@@ -1380,8 +1914,9 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
      session_config.SetMaxOutputTokens(max_output_token);
    }
    if (sampler_config_obj != nullptr) {
@@ -4635,7 +4637,7 @@ index 16f2b9a..beef9f1 100644
    }
  
    if (lora_path_str != nullptr) {
-@@ -1509,8 +2042,9 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
+@@ -1509,8 +2044,9 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
  
    // Set the thinking config, if provided.
    if (thinking_config_obj != nullptr) {
@@ -4647,7 +4649,7 @@ index 16f2b9a..beef9f1 100644
    }
  
    // Build the conversation
-@@ -1533,9 +2067,23 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
+@@ -1533,9 +2069,25 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
  
  LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeDeleteConversation)(
      JNIEnv* env, jclass thiz, jlong conversation_pointer) {
@@ -4668,10 +4670,12 @@ index 16f2b9a..beef9f1 100644
 +    return;
 +  }
 +  delete conversation;
++}
++
  LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCloneConversation)(
      JNIEnv* env, jclass thiz, jlong conversation_pointer) {
    Conversation* conversation =
-@@ -1604,8 +2152,11 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
+@@ -1604,8 +2156,11 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
    }
  
    if (thinking_config_obj != nullptr) {
@@ -4685,7 +4689,7 @@ index 16f2b9a..beef9f1 100644
    }
  
    if (constraint_type != 0) {
-@@ -1636,73 +2187,132 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
+@@ -1636,73 +2191,132 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
    optional_args.tool_choice = *std::move(tool_choice);
  
    jobject callback_global = env->NewGlobalRef(callback);
@@ -4861,7 +4865,7 @@ index 16f2b9a..beef9f1 100644
          }
        };
  
-@@ -1710,6 +2320,8 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
+@@ -1710,6 +2324,8 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
        json_message, std::move(callback_fn), std::move(optional_args));
  
    if (!status.ok()) {
@@ -4870,7 +4874,7 @@ index 16f2b9a..beef9f1 100644
      ThrowLiteRtLmJniException(
          env, "Failed to start nativeSendMessageAsync: " + status.ToString());
    }
-@@ -1763,8 +2375,9 @@ LITERTLM_JNIEXPORT jstring JNICALL JNI_METHOD(nativeSendMessage)(
+@@ -1763,8 +2379,9 @@ LITERTLM_JNIEXPORT jstring JNICALL JNI_METHOD(nativeSendMessage)(
    }
  
    if (thinking_config_obj != nullptr) {
@@ -4882,7 +4886,7 @@ index 16f2b9a..beef9f1 100644
    }
  
    if (constraint_type != 0) {
-@@ -1812,6 +2425,17 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeConversationCancelProcess)(
+@@ -1812,6 +2429,17 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeConversationCancelProcess)(
    conversation->CancelProcess();
  }
  
@@ -4901,7 +4905,7 @@ index 16f2b9a..beef9f1 100644
      nativeConversationRenderMessageIntoString)(JNIEnv* env, jclass thiz,
                                                 jlong conversation_pointer,
 diff --git a/runtime/components/embedding_lookup/BUILD b/runtime/components/embedding_lookup/BUILD
-index fb79847..1e84c22 100644
+index fb79847b9db338750be4e146915acfb191ec7bc7..1e84c2226f87adf56ea597e3d8038c44ac3d9521 100644
 --- a/runtime/components/embedding_lookup/BUILD
 +++ b/runtime/components/embedding_lookup/BUILD
 @@ -142,6 +142,7 @@ cc_library(
@@ -4942,7 +4946,7 @@ index fb79847..1e84c22 100644
 +    ],
 +)
 diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager.cc b/runtime/components/embedding_lookup/embedding_lookup_manager.cc
-index c6320f0..df4ce7e 100644
+index c6320f012207f134745930e93a93c18259bafeb1..df4ce7eb25cbba5641fbe7dceca80d0cd8c51cf2 100644
 --- a/runtime/components/embedding_lookup/embedding_lookup_manager.cc
 +++ b/runtime/components/embedding_lookup/embedding_lookup_manager.cc
 @@ -30,6 +30,7 @@
@@ -4991,7 +4995,7 @@ index c6320f0..df4ce7e 100644
    if (vision_embeddings.ok() && *vision_embeddings != nullptr) {
      if (!fully_supports_multi_modal_) {
 diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc b/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc
-index 1467aec..11bb7ec 100644
+index 1467aec35c4dc1141a215f624e12715aae411eaf..11bb7ec5abe2a356dcc3f71764dd12b7f97783d7 100644
 --- a/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc
 +++ b/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc
 @@ -40,6 +40,7 @@
@@ -5033,7 +5037,7 @@ index 1467aec..11bb7ec 100644
    auto text_embedding_model_path = std::filesystem::path(::testing::SrcDir()) /
                                     kTestdataDir /
 diff --git a/runtime/conversation/BUILD b/runtime/conversation/BUILD
-index ebd45eb..b375e3f 100644
+index ebd45eb22ecfd86101f27f603537cc15abce8750..b375e3f0fb5a49594c0c0b7f5a9808c132f1c565 100644
 --- a/runtime/conversation/BUILD
 +++ b/runtime/conversation/BUILD
 @@ -163,6 +163,7 @@ cc_library(
@@ -5054,7 +5058,7 @@ index ebd45eb..b375e3f 100644
          "//support/tokenizer",
          "//support/tokenizer:sentencepiece_tokenizer",
 diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/conversation.cc
-index b142a40..6d1cacb 100644
+index b142a40db5c8163dcae969dbc168df0c28a56ba4..5c53eaf077fc02f802a807dc645273bdf2eb60f3 100644
 --- a/runtime/conversation/conversation.cc
 +++ b/runtime/conversation/conversation.cc
 @@ -54,6 +54,7 @@
@@ -5194,36 +5198,8 @@ index b142a40..6d1cacb 100644
  absl::StatusOr<Responses> Conversation::RunTextScoring(
      const std::vector<absl::string_view>& target_text,
      OptionalArgs optional_args) {
-@@ -1161,6 +1169,8 @@ absl::StatusOr<BenchmarkInfo*> Conversation::GetMutableBenchmarkInfo() {
- 
- void Conversation::CancelProcess() { session_->CancelProcess(); }
- 
-+absl::Status Conversation::WaitUntilDone() { return session_->WaitUntilDone(); }
-+
- void Conversation::CancelGroup(absl::string_view task_group_id) {
-   absl::MutexLock lock(task_controllers_mutex_);
-   if (auto it = task_controllers_.find(task_group_id);
-diff --git a/runtime/conversation/conversation.h b/runtime/conversation/conversation.h
-index eff8c72..6e1aa31 100644
---- a/runtime/conversation/conversation.h
-+++ b/runtime/conversation/conversation.h
-@@ -691,6 +691,14 @@ class Conversation {
-   // on the same Conversation will fail.
-   void CancelProcess();
- 
-+  // Blocks until all session tasks, including their final callbacks, finish or
-+  // the session's default timeout is reached. Propagates the drain status.
-+  // Call off the UI thread and never from a session callback. The caller must
-+  // serialize admission and keep the engine/conversation and leases alive.
-+  // Success does not restore history/KV state or make a cancelled/failed turn
-+  // reusable. On failure, retain/quarantine ownership; do not destroy or reuse.
-+  absl::Status WaitUntilDone();
-+
-   // Clones the conversation. The cloned conversation will be independent of the
-   // original conversation, including the history, state, etc.
-   //
 diff --git a/runtime/conversation/conversation_test.cc b/runtime/conversation/conversation_test.cc
-index e0767a0..6994353 100644
+index e0767a0199948c3e485a767fb933cc814798b596..b21ddb181dd479ee8455b68470b2b073d981ac4a 100644
 --- a/runtime/conversation/conversation_test.cc
 +++ b/runtime/conversation/conversation_test.cc
 @@ -57,6 +57,8 @@
@@ -5235,7 +5211,7 @@ index e0767a0..6994353 100644
  #include "runtime/util/test_utils.h"  // IWYU pragma: keep
  #include "support/tokenizer/sentencepiece_tokenizer.h"
  #include "support/tokenizer/tokenizer.h"
-@@ -649,6 +651,128 @@ TEST_P(ConversationTest, SendMessage) {
+@@ -649,6 +651,130 @@ TEST_P(ConversationTest, SendMessage) {
                testing::ElementsAre(user_message, expected_message));
  }
  
@@ -5361,11 +5337,13 @@ index e0767a0..6994353 100644
 +      testing::status::StatusIs(absl::StatusCode::kDeadlineExceeded,
 +                               HasSubstr("test drain timeout")));
 +  EXPECT_TRUE(conversation->GetHistory().empty());
++}
++
  TEST_P(ConversationTest, CountTokens) {
    ASSERT_OK_AND_ASSIGN(auto model_assets,
                         ModelAssets::Create(GetTestdataPath(kTestLlmPath)));
 diff --git a/runtime/conversation/model_data_processor/BUILD b/runtime/conversation/model_data_processor/BUILD
-index b01a4c3..8f5d335 100644
+index b01a4c3b5def3604dcc56a75101dab9411c103ae..8f5d33525c05b5735001303bcfb1e131851967e6 100644
 --- a/runtime/conversation/model_data_processor/BUILD
 +++ b/runtime/conversation/model_data_processor/BUILD
 @@ -112,6 +112,9 @@ cc_library(
@@ -5387,7 +5365,7 @@ index b01a4c3..8f5d335 100644
          "@nlohmann_json//:json",
          "@litert//litert/cc:litert_layout",
 diff --git a/runtime/conversation/model_data_processor/gemma4_data_processor.cc b/runtime/conversation/model_data_processor/gemma4_data_processor.cc
-index 9eb1d52..539f810 100644
+index 9eb1d52dbc28e1d7db33b734a82cd99d6d7958ca..539f810035b53934ca1a3b671050ecc43a13284e 100644
 --- a/runtime/conversation/model_data_processor/gemma4_data_processor.cc
 +++ b/runtime/conversation/model_data_processor/gemma4_data_processor.cc
 @@ -234,6 +234,7 @@ Gemma4DataProcessor::ToInputDataVectorImpl(
@@ -5399,7 +5377,7 @@ index 9eb1d52..539f810 100644
    ImagePreprocessParameter image_preprocess_parameter;
    image_preprocess_parameter.SetPatchifyConfig(
 diff --git a/runtime/conversation/model_data_processor/generic_data_processor.cc b/runtime/conversation/model_data_processor/generic_data_processor.cc
-index fa42e0d..71ab8c2 100644
+index fa42e0d924211be8216e5bf645cd24e64272d447..71ab8c2e9cd6e374606f7ff20fe0341818e3f8b7 100644
 --- a/runtime/conversation/model_data_processor/generic_data_processor.cc
 +++ b/runtime/conversation/model_data_processor/generic_data_processor.cc
 @@ -134,6 +134,10 @@ GenericDataProcessor::ToInputDataVectorImpl(
@@ -5414,7 +5392,7 @@ index fa42e0d..71ab8c2 100644
      input_data.emplace_back(InputText(rendered_template_prompt));
      return input_data;
 diff --git a/runtime/conversation/model_data_processor/generic_data_processor_test.cc b/runtime/conversation/model_data_processor/generic_data_processor_test.cc
-index 3ebec0a..e6e0bb9 100644
+index 3ebec0add987ac2a5647c3f10e4d4c38f055844d..e6e0bb9a8bac9523c6d5211007e3b87c4daa0348 100644
 --- a/runtime/conversation/model_data_processor/generic_data_processor_test.cc
 +++ b/runtime/conversation/model_data_processor/generic_data_processor_test.cc
 @@ -22,6 +22,7 @@
@@ -5469,7 +5447,7 @@ index 3ebec0a..e6e0bb9 100644
  }  // namespace litert::lm
 -
 diff --git a/runtime/conversation/model_data_processor/multimodal_processor_helper.cc b/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
-index e562f48..5f7bd65 100644
+index e562f480a8bc856efda555fffb5557fb1fe8593b..5f7bd65c944547022f4a4737178ac095719bcf37 100644
 --- a/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
 +++ b/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
 @@ -16,6 +16,7 @@
@@ -5713,7 +5691,7 @@ index e562f48..5f7bd65 100644
        if (!config.audio_suffix.empty()) {
          input_data.emplace_back(InputText(config.audio_suffix));
 diff --git a/runtime/conversation/model_data_processor/multimodal_processor_helper.h b/runtime/conversation/model_data_processor/multimodal_processor_helper.h
-index 4548362..fb61a89 100644
+index 4548362d84598a16982971bf3811631c105c7a44..fb61a892852992f45e5339b30112e6439ae8b45f 100644
 --- a/runtime/conversation/model_data_processor/multimodal_processor_helper.h
 +++ b/runtime/conversation/model_data_processor/multimodal_processor_helper.h
 @@ -64,8 +64,16 @@ struct MultimodalPromptProcessingConfig {
@@ -5734,7 +5712,7 @@ index 4548362..fb61a89 100644
  //
  // Args:
 diff --git a/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc b/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc
-index 8bd9930..ea27368 100644
+index 8bd9930e492700ae74d9bc5408d139b4fa5bf419..9b5138a370956d18e5972225eaea7e4c5d0399db 100644
 --- a/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc
 +++ b/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc
 @@ -14,6 +14,8 @@
@@ -5746,7 +5724,7 @@ index 8bd9930..ea27368 100644
  #include <memory>
  #include <optional>
  #include <string>
-@@ -454,6 +456,106 @@ TEST_F(MultimodalProcessorHelperTest, MismatchAudioCountMore) {
+@@ -454,6 +456,108 @@ TEST_F(MultimodalProcessorHelperTest, MismatchAudioCountMore) {
        testing::status::StatusIs(absl::StatusCode::kInvalidArgument));
  }
  
@@ -5850,11 +5828,13 @@ index 8bd9930..ea27368 100644
 +      nullptr, nullptr, ProjectedConfig(), std::nullopt).ok());
 +  EXPECT_FALSE(ProcessMultimodalPrompt("", ProjectedMessage(),
 +      nullptr, nullptr, ProjectedConfig(), std::nullopt).ok());
++}
++
  // Returns the dimensions of `tensor`.
  std::vector<int> GetTensorDimensions(const ::litert::TensorBuffer& tensor) {
    auto tensor_type = tensor.TensorType();
 diff --git a/runtime/core/cached_session.cc b/runtime/core/cached_session.cc
-index 72c0cc1..b97c429 100644
+index 72c0cc11418eeed2aa995bf9da7937bba25c701c..b97c4294c8c8d28886040620dc514e28cbf66bf9 100644
 --- a/runtime/core/cached_session.cc
 +++ b/runtime/core/cached_session.cc
 @@ -244,6 +244,20 @@ absl::StatusOr<MediaHash> GetImageHash(
@@ -5888,7 +5868,7 @@ index 72c0cc1..b97c429 100644
                          input_audio.GetPreprocessedAudioTensor());
    ABSL_ASSIGN_OR_RETURN(size_t hash, HashTensorBuffer(*buffer));
 diff --git a/runtime/core/cached_session_test.cc b/runtime/core/cached_session_test.cc
-index 20cbb5e..bbda91b 100644
+index 20cbb5e4a2aa06f7c63f1bef23d1a67a47a75778..bbda91b6ee469dfec6217a53e4056335fc58d62d 100644
 --- a/runtime/core/cached_session_test.cc
 +++ b/runtime/core/cached_session_test.cc
 @@ -168,6 +168,161 @@ class CachedSessionTest : public ::testing::Test {
@@ -6054,7 +6034,7 @@ index 20cbb5e..bbda91b 100644
    auto mock_session = std::make_unique<MockSession>();
    auto* mock_session_ptr = mock_session.get();
 diff --git a/runtime/core/session_utils.cc b/runtime/core/session_utils.cc
-index fd05e2a..59d3365 100644
+index fd05e2afc6baf3aeaa586fd716a8d6d1dbbf74b4..59d3365654865c4f63898f893804c3d1be99096b 100644
 --- a/runtime/core/session_utils.cc
 +++ b/runtime/core/session_utils.cc
 @@ -236,8 +236,9 @@ absl::StatusOr<std::vector<InputData>> PreprocessContents(
@@ -6070,7 +6050,7 @@ index fd05e2a..59d3365 100644
        return absl::InternalError(
            "Unsupported input type in preprocessed_contents.");
 diff --git a/runtime/core/session_utils_test.cc b/runtime/core/session_utils_test.cc
-index 7e0e9a5..b169037 100644
+index 7e0e9a5e08cd30a98f6eedd386a4b5298ebef1f0..b1690374b020fb14c65ce86aa1b73cfac85a82df 100644
 --- a/runtime/core/session_utils_test.cc
 +++ b/runtime/core/session_utils_test.cc
 @@ -579,6 +579,56 @@ TEST_F(SessionUtilsTest, PreprocessContentsMultimodal) {
@@ -6131,7 +6111,7 @@ index 7e0e9a5..b169037 100644
    SessionConfig session_config = SessionConfig::CreateDefault();
    std::vector<InputData> contents;
 diff --git a/runtime/engine/engine_settings.h b/runtime/engine/engine_settings.h
-index b4b8b2d..3ae1837 100644
+index b4b8b2d40fa510f15590282849dc9f9291b9d7f2..3ae183735b129a8c4e4323e2505a42c2466209ca 100644
 --- a/runtime/engine/engine_settings.h
 +++ b/runtime/engine/engine_settings.h
 @@ -32,6 +32,7 @@
@@ -6173,7 +6153,7 @@ index b4b8b2d..3ae1837 100644
    // By default, every field is unset (inherits the engine's configuration).
    SpeculativeDecodingConfig speculative_decoding_config_;
 diff --git a/runtime/framework/resource_management/BUILD b/runtime/framework/resource_management/BUILD
-index a94ec71..8939f15 100644
+index a94ec714565226f10a494fac167a2166fb74a085..8939f153e1f9bb21387defc63f4801ed9a392d51 100644
 --- a/runtime/framework/resource_management/BUILD
 +++ b/runtime/framework/resource_management/BUILD
 @@ -193,6 +193,9 @@ cc_test(
@@ -6196,7 +6176,7 @@ index a94ec71..8939f15 100644
          "//runtime/util:litert_status_util",
          "//runtime/util:runtime_debugger",
 diff --git a/runtime/framework/resource_management/execution_manager_test.cc b/runtime/framework/resource_management/execution_manager_test.cc
-index 0ae7c12..07b1003 100644
+index 0ae7c12f1ff42e66701da9f54f826b84155f8c55..07b1003937a765191d0325a5e44d03b36320df7e 100644
 --- a/runtime/framework/resource_management/execution_manager_test.cc
 +++ b/runtime/framework/resource_management/execution_manager_test.cc
 @@ -39,6 +39,9 @@
@@ -6409,7 +6389,7 @@ index 0ae7c12..07b1003 100644
    auto fake_llm_executor = CreateDefaultFakeLlmExecutor();
  
 diff --git a/runtime/framework/resource_management/serial_execution_manager.cc b/runtime/framework/resource_management/serial_execution_manager.cc
-index 62e59f6..44a9fdf 100644
+index 62e59f6cdc1795c4679839305b943074cf57466a..44a9fdf7e724ed50e6ecec735a241352a4aeafef 100644
 --- a/runtime/framework/resource_management/serial_execution_manager.cc
 +++ b/runtime/framework/resource_management/serial_execution_manager.cc
 @@ -674,8 +674,13 @@ SerialExecutionManager::ProcessAndCombineContents(
@@ -6504,7 +6484,7 @@ index 62e59f6..44a9fdf 100644
        llm_executor.value().reset();
        if (executor_inputs.status().message() ==
 diff --git a/runtime/framework/resource_management/threaded_execution_manager.cc b/runtime/framework/resource_management/threaded_execution_manager.cc
-index 1b95674..457cfea 100644
+index 1b9567483a042cc2cb3d08f2ace5c3b91719f9b2..457cfea102d4f25234058ed8c16a921a15d4cdfc 100644
 --- a/runtime/framework/resource_management/threaded_execution_manager.cc
 +++ b/runtime/framework/resource_management/threaded_execution_manager.cc
 @@ -777,6 +777,7 @@ ThreadedExecutionManager::ProcessAndCombineContents(
@@ -6593,7 +6573,7 @@ index 1b95674..457cfea 100644
        llm_executor.value().reset();
        if (executor_inputs.status().message() ==
 diff --git a/runtime/util/BUILD b/runtime/util/BUILD
-index 215fcd0..0650b95 100644
+index 215fcd072c5ca3007d5c5bfe2da0b8b176facd73..0650b950c6c13534e3d2ced61226480f93237cce 100644
 --- a/runtime/util/BUILD
 +++ b/runtime/util/BUILD
 @@ -24,6 +24,7 @@ package(
@@ -6613,7 +6593,7 @@ index 215fcd0..0650b95 100644
          "@litert//litert/cc:litert_macros",
          "@litert//litert/cc:litert_ranked_tensor_type",
 diff --git a/runtime/util/executor_data_util.cc b/runtime/util/executor_data_util.cc
-index 7b10ed7..61ecccb 100644
+index 7b10ed783c988f3095107385530de576a2465658..61ecccb507bf346af81908c3c154ece50cffa86a 100644
 --- a/runtime/util/executor_data_util.cc
 +++ b/runtime/util/executor_data_util.cc
 @@ -15,6 +15,7 @@
@@ -6684,7 +6664,7 @@ index 7b10ed7..61ecccb 100644
    }
    Layout combined_layout;
 diff --git a/runtime/util/executor_data_util_test.cc b/runtime/util/executor_data_util_test.cc
-index 061491d..15ab65c 100644
+index 061491d07346829de3ab1c3bb4a3a9d91138750b..15ab65cefe41265a4be29314338396b38a56cf67 100644
 --- a/runtime/util/executor_data_util_test.cc
 +++ b/runtime/util/executor_data_util_test.cc
 @@ -220,6 +220,30 @@ TEST(ExecutorDataUtilTest, CombineExecutorAudioDataMultiSuccess) {
@@ -6719,7 +6699,7 @@ index 061491d..15ab65c 100644
    std::vector<ExecutorVisionData> executor_data;
    EXPECT_THAT(
 diff --git a/support/util/BUILD b/support/util/BUILD
-index 4d6d183..5e14f76 100644
+index 4d6d1834db011bb8c3dce7b1202f0fae00c72894..5e14f768179f9c6f68d2e0c30c7ce050917ed28b 100644
 --- a/support/util/BUILD
 +++ b/support/util/BUILD
 @@ -151,6 +151,8 @@ cc_library(
@@ -6748,7 +6728,7 @@ index 4d6d183..5e14f76 100644
 +    deps = [":projected_audio_payload"],
 +)
 diff --git a/support/util/io_types.cc b/support/util/io_types.cc
-index f0fa398..02ffa1f 100644
+index f0fa3988896014492e2f6de21730404891029cf0..02ffa1fa59c8b7934d2e4f3191dbb25c0aeebe6e 100644
 --- a/support/util/io_types.cc
 +++ b/support/util/io_types.cc
 @@ -14,6 +14,9 @@
@@ -6819,7 +6799,7 @@ index f0fa398..02ffa1f 100644
    if (std::holds_alternative<std::string>(data_)) {
      return InputAudio(std::get<std::string>(data_));
 diff --git a/support/util/io_types.h b/support/util/io_types.h
-index cd524fa..22fcdb4 100644
+index cd524fad2b0671db312dd852c73eb5d765aabbd2..22fcdb4a599f5013bcae9541b57df590a0142932 100644
 --- a/support/util/io_types.h
 +++ b/support/util/io_types.h
 @@ -170,8 +170,9 @@ class InputAudio {
@@ -6875,7 +6855,7 @@ index cd524fa..22fcdb4 100644
      return InputImageEnd();
    }
 diff --git a/support/util/io_types_test.cc b/support/util/io_types_test.cc
-index 30faebc..593ae88 100644
+index 30faebc4beedb66f76ee4c517aeb478a1b5b0d0a..593ae886b7f2a75557e1cb8fd853b519025db006 100644
 --- a/support/util/io_types_test.cc
 +++ b/support/util/io_types_test.cc
 @@ -16,6 +16,9 @@
@@ -6969,7 +6949,7 @@ index 30faebc..593ae88 100644
    ASSERT_OK_AND_ASSIGN(InputData copied_data,
 diff --git a/support/util/projected_audio_payload.cc b/support/util/projected_audio_payload.cc
 new file mode 100644
-index 0000000..4bf727f
+index 0000000000000000000000000000000000000000..4bf727fcfe520feb2e2a94077bcd81c8420451db
 --- /dev/null
 +++ b/support/util/projected_audio_payload.cc
 @@ -0,0 +1,98 @@
@@ -7073,7 +7053,7 @@ index 0000000..4bf727f
 +}  // namespace litert::support
 diff --git a/support/util/projected_audio_payload.h b/support/util/projected_audio_payload.h
 new file mode 100644
-index 0000000..5fa1108
+index 0000000000000000000000000000000000000000..5fa1108696030647d3a0517f8b5544e5f50b0d5c
 --- /dev/null
 +++ b/support/util/projected_audio_payload.h
 @@ -0,0 +1,57 @@
@@ -7136,7 +7116,7 @@ index 0000000..5fa1108
 +#endif  // THIRD_PARTY_ODML_LITERT_LM_SUPPORT_UTIL_PROJECTED_AUDIO_PAYLOAD_H_
 diff --git a/support/util/projected_audio_payload_contract_test.cc b/support/util/projected_audio_payload_contract_test.cc
 new file mode 100644
-index 0000000..a3fff87
+index 0000000000000000000000000000000000000000..a3fff875b86138663a6c08870481cd27ba440cc1
 --- /dev/null
 +++ b/support/util/projected_audio_payload_contract_test.cc
 @@ -0,0 +1,63 @@

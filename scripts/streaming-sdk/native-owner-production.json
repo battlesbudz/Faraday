@@ -18,7 +18,7 @@
     "kotlin/java/com/google/ai/edge/litertlm/Conversation.kt": "e3ae352c084fcc6af6c184161b25bdb909c893bf2ad57d02c676c62ff35c6d6d",
     "kotlin/java/com/google/ai/edge/litertlm/Engine.kt": "e07624ce7c58aebf21ac73ead163484421cf6781fc33bc73db31af6c2da9c8e4",
     "kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt": "0e6583be4318c6cc25a2471fdda59e059357f2a227b1c59d3c1134fee5507ca4",
-    "kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc": "b7a91c753f2699e4edbd1781b52c9c28588667b1d640728024c32b4475b43aa6",
+    "kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc": "e87bd9b8128f21cc3e58524b83e03706f47d9f14ee97cbf60387ff59103b00f3",
     "experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt": "8c63317a814410b6a26fc87a31f203b57b52c60112272674f1c01663c62afbdf"
   },
   "kotlin_sources": [
