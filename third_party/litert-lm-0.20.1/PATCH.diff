@@ -1,5 +1,6 @@
 diff --git a/experimental/native_audio_owner_20261006/BUILD b/experimental/native_audio_owner_20261006/BUILD
 new file mode 100644
+index 0000000..66d5a5d
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/BUILD
 @@ -0,0 +1,59 @@
@@ -64,6 +65,7 @@ new file mode 100644
 +)
 diff --git a/experimental/native_audio_owner_20261006/lifecycle_tests.cc b/experimental/native_audio_owner_20261006/lifecycle_tests.cc
 new file mode 100644
+index 0000000..35789bb
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/lifecycle_tests.cc
 @@ -0,0 +1,214 @@
@@ -283,6 +285,7 @@ new file mode 100644
 +}
 diff --git a/experimental/native_audio_owner_20261006/native_audio_owner.cc b/experimental/native_audio_owner_20261006/native_audio_owner.cc
 new file mode 100644
+index 0000000..56ff865
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/native_audio_owner.cc
 @@ -0,0 +1,398 @@
@@ -686,6 +689,7 @@ new file mode 100644
 +}  // namespace native_audio
 diff --git a/experimental/native_audio_owner_20261006/native_audio_owner.h b/experimental/native_audio_owner_20261006/native_audio_owner.h
 new file mode 100644
+index 0000000..f97d2ab
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/native_audio_owner.h
 @@ -0,0 +1,190 @@
@@ -881,6 +885,7 @@ new file mode 100644
 +#endif
 diff --git a/experimental/native_audio_owner_20261006/pinned_native_backend.cc b/experimental/native_audio_owner_20261006/pinned_native_backend.cc
 new file mode 100644
+index 0000000..9847a19
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/pinned_native_backend.cc
 @@ -0,0 +1,223 @@
@@ -1109,6 +1114,7 @@ new file mode 100644
 +}  // namespace native_audio
 diff --git a/experimental/native_audio_owner_20261006/pinned_native_backend.h b/experimental/native_audio_owner_20261006/pinned_native_backend.h
 new file mode 100644
+index 0000000..7687d97
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/pinned_native_backend.h
 @@ -0,0 +1,15 @@
@@ -1129,6 +1135,7 @@ new file mode 100644
 +#endif
 diff --git a/experimental/native_audio_owner_20261006/real_native_tests.cc b/experimental/native_audio_owner_20261006/real_native_tests.cc
 new file mode 100644
+index 0000000..afaa501
 --- /dev/null
 +++ b/experimental/native_audio_owner_20261006/real_native_tests.cc
 @@ -0,0 +1,140 @@
@@ -1274,6 +1281,7 @@ new file mode 100644
 +}
 diff --git a/experimental/native_audio_owner_jni_20261006/BUILD b/experimental/native_audio_owner_jni_20261006/BUILD
 new file mode 100644
+index 0000000..84fbfd0
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/BUILD
 @@ -0,0 +1,36 @@
@@ -1315,6 +1323,7 @@ new file mode 100644
 +)
 diff --git a/experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt b/experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt
 new file mode 100644
+index 0000000..16c33e0
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt
 @@ -0,0 +1,273 @@
@@ -1593,6 +1602,7 @@ new file mode 100644
 +}
 diff --git a/experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt b/experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt
 new file mode 100644
+index 0000000..3d34f5b
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/NativeAudioTiming.kt
 @@ -0,0 +1,230 @@
@@ -1828,6 +1838,7 @@ new file mode 100644
 +}
 diff --git a/experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc b/experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc
 new file mode 100644
+index 0000000..0076dd5
 --- /dev/null
 +++ b/experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc
 @@ -0,0 +1,443 @@
@@ -2275,9 +2286,10 @@ new file mode 100644
 +}
 +#endif
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt
+index a2296ef..d6e4766 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt
-@@ -67,17 +67,34 @@
+@@ -67,17 +67,34 @@ import kotlinx.coroutines.flow.callbackFlow
   * @property automaticToolCalling Whether to enable automatic tool calling.
   */
  class Conversation(
@@ -2290,10 +2302,9 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
 +  private val hasAudioLora: Boolean = false,
  ) : AutoCloseable {
    private val _isAlive = AtomicBoolean(true)
--
--  /** Whether the conversation is alive and ready to be used, */
 +  private val reuseGuard = ConversationReuseGuard(hasProjectedAudioHistory)
-+
+ 
+-  /** Whether the conversation is alive and ready to be used, */
 +  // Engine allocates this entire unpublished holder before creating the native child.
 +  // Keep adoption allocation-free: no boxing, validation, closures, or rebuilding Kotlin state.
 +  internal fun adoptNativeHandle(nativeHandle: Long) { handle = nativeHandle }
@@ -2315,7 +2326,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
    private fun resolveResponseFormat(
      currentMessageJson: JsonObject,
      responseFormat: ResponseFormat?,
-@@ -92,6 +109,7 @@
+@@ -92,6 +109,7 @@ class Conversation(
  
    /**
     * Sends a message to the model and returns the response. This is a synchronous call.
@@ -2323,7 +2334,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
     *
     * This method handles potential tool calls returned by the model. If a tool call is detected, the
     * corresponding tool is executed, and the result is sent back to the model. This process is
-@@ -132,46 +150,59 @@
+@@ -132,46 +150,59 @@ class Conversation(
          "response_format cannot be used unless enableResponseFormat=True was passed to ConversationConfig."
        )
      }
@@ -2397,16 +2408,15 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
 +          // Loop back to send the tool response
 +        } else if (responseJsonObject.has("content")) {
            return jsonToMessage(responseJsonObject)
--        }
++        } else {
++          throw IllegalStateException("Invalid response from native layer: $responseJsonString")
+         }
 -        currentMessageJson = handleToolCalls(responseJsonObject)
 -        // Loop back to send the tool response
 -      } else if (responseJsonObject.has("content")) {
 -        return jsonToMessage(responseJsonObject)
 -      } else {
 -        throw IllegalStateException("Invalid response from native layer: $responseJsonString")
-+        } else {
-+          throw IllegalStateException("Invalid response from native layer: $responseJsonString")
-+        }
 +      } catch (error: Throwable) {
 +        // Native may already have consumed the turn even if response parsing fails.
 +        reuseGuard.onNativeError(projectedAudioTurn)
@@ -2414,7 +2424,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
        }
      }
      throw IllegalStateException("Exceeded recurring tool call limit of $RECURRING_TOOL_CALL_LIMIT")
-@@ -318,11 +349,17 @@
+@@ -318,11 +349,17 @@ class Conversation(
          "response_format cannot be used unless enableResponseFormat=True was passed to ConversationConfig."
        )
      }
@@ -2433,7 +2443,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
      val activeResponseFormat = resolveResponseFormat(currentMessageJson, responseFormat)
  
      val jniCallback =
-@@ -333,25 +370,29 @@
+@@ -333,25 +370,29 @@ class Conversation(
          suppressTokensConfig,
          maxOutputToken,
          responseFormat,
@@ -2479,7 +2489,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
    }
  
    /**
-@@ -647,95 +688,153 @@
+@@ -647,97 +688,155 @@ class Conversation(
      private val suppressTokensConfig: SuppressTokensConfig? = null,
      private val maxOutputToken: Int? = null,
      private val responseFormat: ResponseFormat? = null,
@@ -2499,6 +2509,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
      private var toolCallCount = 0
  
 -    override fun onMessage(messageJsonString: String) {
+-      val messageJsonObject = JsonParser.parseString(messageJsonString).asJsonObject
 +    // Every callback exits JNI normally, including when user onError itself throws. Once failed,
 +    // this adapter suppresses later messages/done; a failed callback is never treated as success.
 +    private fun dispatch(action: () -> Unit) {
@@ -2528,15 +2539,15 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
 +        reuseGuard.onNativeError(projectedAudioTurn)
 +      }
 +    }
-+
+ 
 +    override fun onMessage(messageJsonString: String) = dispatch {
-       val messageJsonObject = JsonParser.parseString(messageJsonString).asJsonObject
--
++      val messageJsonObject = JsonParser.parseString(messageJsonString).asJsonObject
        if (messageJsonObject.has("tool_calls")) {
          if (!automaticToolCalling) {
            callback.onMessage(jsonToMessage(messageJsonObject))
 -          return
--        }
++          return@dispatch
+         }
 -        if (toolCallCount >= RECURRING_TOOL_CALL_LIMIT) {
 -          callback.onError(
 -            IllegalStateException(
@@ -2544,8 +2555,6 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
 -            )
 -          )
 -          return
-+          return@dispatch
-+        }
 +        check(toolCallCount < RECURRING_TOOL_CALL_LIMIT) {
 +          "Exceeded recurring tool call limit of $RECURRING_TOOL_CALL_LIMIT"
          }
@@ -2652,8 +2661,8 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
 +    reuseGuard.checkCanBlock()
 +    reuseGuard.poison()
      LiteRtLmJni.nativeConversationCancelProcess(handle)
-+  }
-+
+   }
+ 
 +  /**
 +   * Blocks until the native session is idle, including the final native callback returning.
 +   * Uses the native session's default timeout (currently ten minutes), and throws on any failure.
@@ -2676,10 +2685,12 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
 +      reuseGuard.poison()
 +      throw error
 +    }
-   }
- 
++  }
++
    /**
-@@ -824,13 +923,26 @@
+    * Gets the benchmark info for the conversation.
+    *
+@@ -824,15 +923,28 @@ class Conversation(
     * Closes the conversation and releases the native conversation's resources.
     *
     * @throws IllegalStateException if the conversation has already been closed.
@@ -2699,15 +2710,17 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
      } else {
        throw IllegalStateException("Conversation is closed already.")
      }
-+  }
-+
+   }
+ 
 +  private fun checkCanSend() {
 +    checkIsAlive()
 +    reuseGuard.checkCanSend()
-   }
- 
++  }
++
    /** Throws [IllegalStateException] if the conversation is not alive. */
-@@ -915,3 +1027,64 @@
+   private fun checkIsAlive() {
+     check(isAlive) { "Conversation is not alive." }
+@@ -915,3 +1027,64 @@ interface MessageCallback {
     */
    fun onError(throwable: Throwable)
  }
@@ -2773,9 +2786,10 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Conversation.kt b/kotlin/ja
 +  }
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Engine.kt b/kotlin/java/com/google/ai/edge/litertlm/Engine.kt
+index b244af9..957549b 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Engine.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Engine.kt
-@@ -134,60 +134,54 @@
+@@ -134,60 +134,54 @@ class Engine(val engineConfig: EngineConfig) : AutoCloseable {
    ): Conversation {
      synchronized(lock) {
        checkInitialized()
@@ -2879,7 +2893,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Engine.kt b/kotlin/java/com
      }
    }
  
-@@ -201,21 +195,21 @@
+@@ -201,21 +195,21 @@ class Engine(val engineConfig: EngineConfig) : AutoCloseable {
    fun createSession(sessionConfig: SessionConfig = SessionConfig()): Session {
      synchronized(lock) {
        checkInitialized()
@@ -2915,20 +2929,21 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Engine.kt b/kotlin/java/com
    }
  
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt b/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt
+index 4e02e64..d732198 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt
-@@ -21,6 +21,10 @@
-   init {
+@@ -22,6 +22,10 @@ internal object LiteRtLmJni {
      NativeLibraryLoader.load()
    }
-+
+ 
 +  // Additive ABI probe: an old native library must fail closed before receiving
 +  // projected bytes, rather than interpreting them as a legacy encoded clip.
 +  external fun nativeProjectedAudioProtocolVersion(): Int
- 
++
    /**
     * Creates a new LiteRT-LM engine.
-@@ -185,6 +189,27 @@
+    *
+@@ -185,6 +189,27 @@ internal object LiteRtLmJni {
     */
    external fun nativeDeleteSession(sessionPointer: Long)
  
@@ -2956,7 +2971,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt b/kotlin/jav
    /**
     * Clones the LiteRT-LM session.
     *
-@@ -323,6 +348,9 @@
+@@ -323,6 +348,9 @@ internal object LiteRtLmJni {
     */
    external fun nativeDeleteConversation(conversationPointer: Long)
  
@@ -2966,20 +2981,21 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt b/kotlin/jav
    /**
     * Clones the LiteRT-LM conversation.
     *
-@@ -415,6 +443,9 @@
-    * @param conversationPointer A pointer to the native conversation instance.
+@@ -416,6 +444,9 @@ internal object LiteRtLmJni {
     */
    external fun nativeConversationCancelProcess(conversationPointer: Long)
-+
+ 
 +  /** Checked blocking drain. Never invoke on the UI thread or from a model callback. */
 +  external fun nativeConversationAwaitIdle(conversationPointer: Long)
- 
++
    /**
     * Gets the benchmark info for the conversation.
+    *
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Message.kt b/kotlin/java/com/google/ai/edge/litertlm/Message.kt
+index 12e042b..6f6e726 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Message.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Message.kt
-@@ -17,6 +17,8 @@
+@@ -17,6 +17,8 @@ package com.google.ai.edge.litertlm
  
  import com.google.gson.JsonArray
  import com.google.gson.JsonObject
@@ -2988,7 +3004,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Message.kt b/kotlin/java/co
  import kotlin.io.encoding.Base64
  import kotlin.io.encoding.ExperimentalEncodingApi
  
-@@ -203,6 +205,100 @@
+@@ -203,6 +205,100 @@ sealed class Content {
        }
    }
  
@@ -3089,7 +3105,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Message.kt b/kotlin/java/co
    /** Tool response provided by the user when automatic tool calling is disabled. */
    data class ToolResponse(val name: String, val response: Any?) : Content() {
      override fun toJson() =
-@@ -213,3 +309,34 @@
+@@ -213,3 +309,34 @@ sealed class Content {
        }
    }
  }
@@ -3126,6 +3142,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Message.kt b/kotlin/java/co
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/PreprocessedAudio.kt b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedAudio.kt
 new file mode 100644
+index 0000000..0eeb4d0
 --- /dev/null
 +++ b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedAudio.kt
 @@ -0,0 +1,67 @@
@@ -3198,6 +3215,7 @@ new file mode 100644
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/PreprocessedImage.kt b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedImage.kt
 new file mode 100644
+index 0000000..61580d8
 --- /dev/null
 +++ b/kotlin/java/com/google/ai/edge/litertlm/PreprocessedImage.kt
 @@ -0,0 +1,66 @@
@@ -3268,19 +3286,19 @@ new file mode 100644
 +  }
 +}
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/com/google/ai/edge/litertlm/Session.kt
+index 7731217..a667414 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Session.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Session.kt
-@@ -24,118 +24,228 @@
+@@ -24,118 +24,228 @@ import java.util.concurrent.atomic.AtomicBoolean
   *
   * @param handle The pointer to the underlying native session object.
   */
 -class Session(private val handle: Long) : AutoCloseable {
 -  private val _isAlive = AtomicBoolean(true)
--
--  /** Whether the session is alive and ready to be used, */
 +class Session(private var handle: Long) : AutoCloseable {
 +  private val lifecycle = SessionLifecycleGuard()
-+
+ 
+-  /** Whether the session is alive and ready to be used, */
 +  // Engine preallocates this entire unpublished holder before native creation. Adoption must
 +  // remain a primitive assignment: no boxing, validation, closures, or post-native allocation.
 +  internal fun adoptNativeHandle(nativeHandle: Long) { handle = nativeHandle }
@@ -3288,12 +3306,21 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 +  /** Whether the native handle is retained. A live session may still be [isPoisoned]. */
    val isAlive: Boolean
 -    get() = _isAlive.get()
--
--  /**
++    get() = lifecycle.isAlive
++
++  /** Cancellation or native/callback failure permanently forbids new model operations. */
++  val isPoisoned: Boolean
++    get() = lifecycle.isPoisoned
+ 
+   /**
 -   * Closes the session and releases the native session's resources.
 -   *
 -   * @throws IllegalStateException if the session has already been closed.
--   */
++   * Drains and releases this session. Call off the UI thread, never from a model callback.
++   * On timeout/error the live handle stays retained and poisoned. Keep the parent Engine and
++   * every model/capture lease quarantined, and retry draining before releasing any borrower.
++   * An outer coroutine timeout is not proof that a synchronous JNI call or callback returned.
+    */
 -  override fun close() {
 -    if (_isAlive.compareAndSet(true, false)) {
 -      LiteRtLmJni.nativeDeleteSession(handle)
@@ -3301,8 +3328,15 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 -      throw IllegalStateException("Session is closed already.")
 -    }
 -  }
--
--  /**
++  override fun close() = lifecycle.close(
++    awaitNative = {
++      requireSessionLifecycleProtocol()
++      LiteRtLmJni.nativeSessionAwaitIdle(handle)
++    },
++    deleteNative = { LiteRtLmJni.nativeDeleteSessionChecked(handle) },
++  )
+ 
+   /**
 -   * Adds the [InputData] and starts the prefilling process.
 -   *
 -   * User can break down their [InputData] into multiple chunks and call this function multiple
@@ -3312,12 +3346,20 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 -   *
 -   * @param inputData An array of [InputData] to be processed by the model.
 -   * @throws IllegalStateException if the session is not alive.
--   */
++   * Blocks until native work and its final callback have returned. Uses the pinned native
++   * Session default timeout (currently ten minutes); any drain failure throws.
++   * Run off the UI thread. A successful drain neither repairs history nor clears [isPoisoned].
++   * The parent Engine and all associated leases must remain alive until checked close succeeds.
++   * Callers must serialize async-operation admission; a terminal notification is not a drain.
+    */
 -  fun runPrefill(inputData: List<InputData>) {
 -    checkIsAlive()
 -    return LiteRtLmJni.nativeRunPrefill(handle, inputData.toTypedArray())
--  }
--
++  fun awaitIdle() = lifecycle.awaitIdle {
++    requireSessionLifecycleProtocol()
++    LiteRtLmJni.nativeSessionAwaitIdle(handle)
+   }
+ 
 -  /**
 -   * Runs the decode step for the model to predict the response based on the input data added by
 -   * [runPrefill].
@@ -3330,86 +3372,6 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 -  fun runDecode(): String {
 -    checkIsAlive()
 -    return LiteRtLmJni.nativeRunDecode(handle)
--  }
--
--  /**
--   * Generates content from the provided [InputData] and any previous input data added by
--   * [runPrefill].
--   *
--   * This handles both the prefilling and decoding steps.
--   *
--   * @param inputData An array of [InputData] to be processed by the model. If the user wants to run
--   *   the decode loop only, they can pass an empty array.
--   * @return The generated content as a [String].
--   * @throws IllegalStateException if the session is not alive.
--   */
--  fun generateContent(inputData: List<InputData>): String {
--    checkIsAlive()
--    return LiteRtLmJni.nativeGenerateContent(handle, inputData.toTypedArray())
--  }
--
--  /**
--   * Generates content from the provided [InputData] and previous input data added by [runPrefill].
--   *
--   * This handles both the prefilling and decoding steps.
--   *
--   * @param inputData An array of [InputData] to be processed by the model.
--   * @param responseCallback The callback to receive the streaming responses.
--   * @throws IllegalStateException if the session is not alive.
--   */
--  fun generateContentStream(inputData: List<InputData>, responseCallback: ResponseCallback) {
--    checkIsAlive()
--    val jniCallback = JniInferenceCallbackImpl(responseCallback)
--    LiteRtLmJni.nativeGenerateContentStream(handle, inputData.toTypedArray(), jniCallback)
--  }
--
--  private inner class JniInferenceCallbackImpl(private val callback: ResponseCallback) :
--    LiteRtLmJni.JniInferenceCallback {
--    override fun onNext(response: String) {
--      callback.onNext(response)
--    }
--
--    override fun onDone() {
--      callback.onDone()
--    }
--
--    override fun onError(statusCode: Int, message: String) {
--      if (statusCode == 1) { // StatusCode::kCancelled
--        callback.onError(CancellationException(message))
--      } else {
--        callback.onError(LiteRtLmJniException("Status Code: $statusCode. Message: $message"))
-+    get() = lifecycle.isAlive
-+
-+  /** Cancellation or native/callback failure permanently forbids new model operations. */
-+  val isPoisoned: Boolean
-+    get() = lifecycle.isPoisoned
-+
-+  /**
-+   * Drains and releases this session. Call off the UI thread, never from a model callback.
-+   * On timeout/error the live handle stays retained and poisoned. Keep the parent Engine and
-+   * every model/capture lease quarantined, and retry draining before releasing any borrower.
-+   * An outer coroutine timeout is not proof that a synchronous JNI call or callback returned.
-+   */
-+  override fun close() = lifecycle.close(
-+    awaitNative = {
-+      requireSessionLifecycleProtocol()
-+      LiteRtLmJni.nativeSessionAwaitIdle(handle)
-+    },
-+    deleteNative = { LiteRtLmJni.nativeDeleteSessionChecked(handle) },
-+  )
-+
-+  /**
-+   * Blocks until native work and its final callback have returned. Uses the pinned native
-+   * Session default timeout (currently ten minutes); any drain failure throws.
-+   * Run off the UI thread. A successful drain neither repairs history nor clears [isPoisoned].
-+   * The parent Engine and all associated leases must remain alive until checked close succeeds.
-+   * Callers must serialize async-operation admission; a terminal notification is not a drain.
-+   */
-+  fun awaitIdle() = lifecycle.awaitIdle {
-+    requireSessionLifecycleProtocol()
-+    LiteRtLmJni.nativeSessionAwaitIdle(handle)
-+  }
-+
 +  /** Adds an input chunk and blocks until prefill returns. Never call from a model callback. */
 +  fun runPrefill(inputData: List<InputData>) = lifecycle.operation {
 +    requireSessionLifecycleProtocol()
@@ -3453,13 +3415,26 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 +  fun generateContent(inputData: List<InputData>): String = lifecycle.operation {
 +    requireSessionLifecycleProtocol()
 +    LiteRtLmJni.nativeGenerateContent(handle, inputData.toTypedArray())
-+  }
-+
-+  /**
+   }
+ 
+   /**
+-   * Generates content from the provided [InputData] and any previous input data added by
+-   * [runPrefill].
+-   *
+-   * This handles both the prefilling and decoding steps.
+-   *
+-   * @param inputData An array of [InputData] to be processed by the model. If the user wants to run
+-   *   the decode loop only, they can pass an empty array.
+-   * @return The generated content as a [String].
+-   * @throws IllegalStateException if the session is not alive.
 +   * Generates streaming responses. Serialize admission with other model operations, and await
 +   * native idle on a worker before releasing the session, Engine, or any model/capture lease.
 +   * Dispatch follow-on operations to a worker instead of calling them from a model callback.
-+   */
+    */
+-  fun generateContent(inputData: List<InputData>): String {
+-    checkIsAlive()
+-    return LiteRtLmJni.nativeGenerateContent(handle, inputData.toTypedArray())
+-  }
 +  fun generateContentStream(inputData: List<InputData>, responseCallback: ResponseCallback) =
 +    lifecycle.operation {
 +      requireSessionLifecycleProtocol()
@@ -3467,13 +3442,24 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 +        handle, inputData.toTypedArray(), SessionCallbackAdapter(responseCallback, lifecycle),
 +      )
 +    }
-+
-+  /**
+ 
+   /**
+-   * Generates content from the provided [InputData] and previous input data added by [runPrefill].
+-   *
+-   * This handles both the prefilling and decoding steps.
+-   *
+-   * @param inputData An array of [InputData] to be processed by the model.
+-   * @param responseCallback The callback to receive the streaming responses.
+-   * @throws IllegalStateException if the session is not alive.
 +   * Requests cancellation without waiting behind an active synchronous prefill/decode or drain.
 +   * This permanently poisons the session, including when no work is currently running.
 +   * Cancellation is best effort and does not imply idle: await and checked-close from a worker.
 +   * Never call from a model callback. Callers must stop admitting work before cancellation.
-+   */
+    */
+-  fun generateContentStream(inputData: List<InputData>, responseCallback: ResponseCallback) {
+-    checkIsAlive()
+-    val jniCallback = JniInferenceCallbackImpl(responseCallback)
+-    LiteRtLmJni.nativeGenerateContentStream(handle, inputData.toTypedArray(), jniCallback)
 +  fun cancelProcess() = lifecycle.cancel {
 +    requireSessionLifecycleProtocol()
 +    LiteRtLmJni.nativeCancelProcess(handle)
@@ -3486,7 +3472,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 +    LiteRtLmJni.nativeSessionLifecycleProtocolVersion()
 +  } catch (error: UnsatisfiedLinkError) {
 +    throw IllegalStateException("Native library does not support checked Session lifecycle.", error)
-+  }
+   }
 +  check(version == 1) { "Unsupported checked Session lifecycle protocol: $version" }
 +}
 +
@@ -3508,25 +3494,36 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 +  val isPoisoned: Boolean get() = poisoned.get()
 +  fun poison() { poisoned.set(true) }
 +  fun inCallback(action: () -> Unit) = callbackGuard.inCallback(action = action)
-+
+ 
+-  private inner class JniInferenceCallbackImpl(private val callback: ResponseCallback) :
+-    LiteRtLmJni.JniInferenceCallback {
+-    override fun onNext(response: String) {
+-      callback.onNext(response)
 +  fun <T> operation(action: () -> T): T {
 +    callbackGuard.checkCanBlock()
 +    return synchronized(operationLock) {
 +      checkAlive()
 +      check(!isPoisoned) { "Session is poisoned; drain and close before creating a new session." }
 +      try { action() } catch (error: Throwable) { poison(); throw error }
-+    }
+     }
 +  }
-+
+ 
+-    override fun onDone() {
+-      callback.onDone()
 +  fun cancel(action: () -> Unit) {
 +    callbackGuard.checkCanBlock()
 +    synchronized(handleLock) {
 +      checkAlive()
 +      poison()
 +      action()
-+    }
+     }
 +  }
-+
+ 
+-    override fun onError(statusCode: Int, message: String) {
+-      if (statusCode == 1) { // StatusCode::kCancelled
+-        callback.onError(CancellationException(message))
+-      } else {
+-        callback.onError(LiteRtLmJniException("Status Code: $statusCode. Message: $message"))
 +  fun awaitIdle(action: () -> Unit) {
 +    callbackGuard.checkCanBlock()
 +    synchronized(operationLock) {
@@ -3565,8 +3562,6 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 -  fun cancelProcess() {
 -    checkIsAlive()
 -    LiteRtLmJni.nativeCancelProcess(handle)
--  }
--
 +  private fun checkAlive() { check(isAlive) { "Session is not alive." } }
 +}
 +
@@ -3586,8 +3581,8 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 +        try { action() } catch (error: Throwable) { fail(error) }
 +      }
 +    }
-+  }
-+
+   }
+ 
 +  private fun fail(error: Throwable) {
 +    terminal = true
 +    lifecycle.poison()
@@ -3606,7 +3601,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
    /**
     * Clones the current session into a new [Session] instance sharing the current KV cache state and
     * configuration.
-@@ -188,6 +298,29 @@
+@@ -188,6 +298,29 @@ sealed class InputData {
     */
    // TODO(b/439003966): add Android-friendly methods to create image input data.
    data class Image(val bytes: ByteArray) : InputData()
@@ -3637,9 +3632,10 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
  
  /** An callback for receiving streaming responses. */
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD b/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD
+index 4ef68a9..609ef2c 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD
 +++ b/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD
-@@ -26,6 +26,8 @@
+@@ -26,6 +26,8 @@ cc_binary(
      srcs = ["litertlm.cc"],
      linkshared = 1,
      deps = [
@@ -3648,7 +3644,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD b/kotlin/java/com
          ":jni_utils",
          "@com_google_absl//absl/base:log_severity",
          "@com_google_absl//absl/container:flat_hash_map",
-@@ -54,6 +56,7 @@
+@@ -54,6 +56,7 @@ cc_binary(
          "//runtime/conversation:thinking_config",
          "//runtime/conversation/model_data_processor:config_registry",
          "//runtime/conversation/model_data_processor:gemma4_data_processor_config",
@@ -3657,6 +3653,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/BUILD b/kotlin/java/com
          "//runtime/engine:engine_interface",
          "//runtime/engine:engine_settings",
 diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc
+index 16f2b9a..beef9f1 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc
 +++ b/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc
 @@ -21,6 +21,7 @@
@@ -3682,7 +3679,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
  #include "runtime/conversation/thinking_config.h"
  #include "runtime/core/embedding_engine_impl.h"
  #include "runtime/engine/embedding_engine.h"
-@@ -93,8 +98,10 @@
+@@ -93,8 +98,10 @@ using litert::lm::EngineFactory;
  using litert::lm::EngineSettings;
  using litert::lm::FileExists;
  using litert::lm::InputAudio;
@@ -3693,7 +3690,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
  using litert::lm::InputText;
  using litert::lm::JsonPreface;
  using litert::lm::Message;
-@@ -204,114 +211,368 @@
+@@ -204,114 +211,368 @@ jobject CreateBenchmarkInfoJni(
        static_cast<jint>(benchmark_info.GetMaxNumTokens()));
  }
  
@@ -3782,18 +3779,12 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 -      ThrowLiteRtLmJniException(env, "Unsupported InputData type");
 -    }
 -    env->DeleteLocalRef(input_obj);
--  }
--
--  env->DeleteLocalRef(text_class);
--  env->DeleteLocalRef(audio_class);
--  env->DeleteLocalRef(image_class);
--
 +  contents.reserve(3);
 +  contents.emplace_back(InputText(gemma4_config->boi_token));
 +  contents.emplace_back(std::move(*processed_or));
 +  contents.emplace_back(InputImageEnd());
-   return contents;
- }
++  return contents;
++}
 +// Builds the session-ready input sequence for one chunk of already-projected
 +// audio soft tokens, mirroring how ProcessMultimodalPrompt constructs the
 +// audio part of a sealed projected-audio turn: the begin-of-audio marker text
@@ -3841,10 +3832,23 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +  contents.emplace_back(std::move(input));
 +  if (include_end_marker) {
 +    contents.emplace_back(InputAudioEnd(/*projected_audio=*/true));
-+  }
-+  return contents;
-+}
-+
+   }
+-
+-  env->DeleteLocalRef(text_class);
+-  env->DeleteLocalRef(audio_class);
+-  env->DeleteLocalRef(image_class);
+-
+   return contents;
+ }
+ 
+-// Helper function to create SamplerParameters from Java SamplerConfig object.
+-SamplerParameters CreateSamplerParamsFromJni(JNIEnv* env,
+-                                             jobject sampler_config_obj) {
+-  SamplerParameters sampler_params;
+-
+-  // Based on the current engine implementation, when the SamplerConfig is
+-  // set, we must switch to the TOP_P sampling type.
+-  sampler_params.set_type(SamplerParameters::TOP_P);
 +// Converts Session InputData without continuing JNI calls under a pending Java exception.
 +// Local refs and pinned strings/arrays are released even on C++ allocation failure. A partial
 +// vector is never consumed: every failure preserves/raises an exception checked by the caller.
@@ -4003,9 +4007,8 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +  }
 +}
  
- // Helper function to create SamplerParameters from Java SamplerConfig object.
--SamplerParameters CreateSamplerParamsFromJni(JNIEnv* env,
--                                             jobject sampler_config_obj) {
+-  // Get the fields from SamplerConfig
++// Helper function to create SamplerParameters from Java SamplerConfig object.
 +// A failed class/method/getter read preserves the pending Java exception. No
 +// partially populated sampler may reach native session creation.
 +std::optional<SamplerParameters> CreateSamplerParamsFromJni(
@@ -4015,7 +4018,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +    ThrowLiteRtLmJniException(env, "SamplerConfig must not be null");
 +    return std::nullopt;
 +  }
-+  jclass sampler_config_cls = env->GetObjectClass(sampler_config_obj);
+   jclass sampler_config_cls = env->GetObjectClass(sampler_config_obj);
 +  if (sampler_config_cls == nullptr || env->ExceptionCheck()) {
 +    if (sampler_config_cls != nullptr) env->DeleteLocalRef(sampler_config_cls);
 +    if (!env->ExceptionCheck()) {
@@ -4023,7 +4026,24 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +    }
 +    return std::nullopt;
 +  }
-+
+ 
+-  jmethodID get_top_k_mid =
+-      env->GetMethodID(sampler_config_cls, "getTopK", "()I");
+-  sampler_params.set_k(env->CallIntMethod(sampler_config_obj, get_top_k_mid));
+-
+-  jmethodID get_top_p_mid =
+-      env->GetMethodID(sampler_config_cls, "getTopP", "()D");
+-  sampler_params.set_p(
+-      env->CallDoubleMethod(sampler_config_obj, get_top_p_mid));
+-
+-  jmethodID get_temperature_mid =
+-      env->GetMethodID(sampler_config_cls, "getTemperature", "()D");
+-  sampler_params.set_temperature(
+-      env->CallDoubleMethod(sampler_config_obj, get_temperature_mid));
+-
+-  jmethodID get_seed_mid =
+-      env->GetMethodID(sampler_config_cls, "getSeed", "()I");
+-  sampler_params.set_seed(env->CallIntMethod(sampler_config_obj, get_seed_mid));
 +  const auto read_int = [&](const char* name, jint& value) {
 +    jmethodID method = env->GetMethodID(sampler_config_cls, name, "()I");
 +    if (method == nullptr || env->ExceptionCheck()) {
@@ -4046,7 +4066,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +    value = env->CallDoubleMethod(sampler_config_obj, method);
 +    return !env->ExceptionCheck();
 +  };
-+
+ 
 +  jint top_k = 0;
 +  jdouble top_p = 0.0;
 +  jdouble temperature = 0.0;
@@ -4057,39 +4077,12 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +                       read_double("getTopP", top_p) &&
 +                       read_double("getTemperature", temperature) &&
 +                       read_int("getSeed", seed);
-+  env->DeleteLocalRef(sampler_config_cls);
+   env->DeleteLocalRef(sampler_config_cls);
 +  if (!read_ok) return std::nullopt;
-+
-   SamplerParameters sampler_params;
--
--  // Based on the current engine implementation, when the SamplerConfig is
--  // set, we must switch to the TOP_P sampling type.
+ 
++  SamplerParameters sampler_params;
 +  // The current engine uses TOP_P when an explicit SamplerConfig is supplied.
-   sampler_params.set_type(SamplerParameters::TOP_P);
--
--  // Get the fields from SamplerConfig
--  jclass sampler_config_cls = env->GetObjectClass(sampler_config_obj);
--
--  jmethodID get_top_k_mid =
--      env->GetMethodID(sampler_config_cls, "getTopK", "()I");
--  sampler_params.set_k(env->CallIntMethod(sampler_config_obj, get_top_k_mid));
--
--  jmethodID get_top_p_mid =
--      env->GetMethodID(sampler_config_cls, "getTopP", "()D");
--  sampler_params.set_p(
--      env->CallDoubleMethod(sampler_config_obj, get_top_p_mid));
--
--  jmethodID get_temperature_mid =
--      env->GetMethodID(sampler_config_cls, "getTemperature", "()D");
--  sampler_params.set_temperature(
--      env->CallDoubleMethod(sampler_config_obj, get_temperature_mid));
--
--  jmethodID get_seed_mid =
--      env->GetMethodID(sampler_config_cls, "getSeed", "()I");
--  sampler_params.set_seed(env->CallIntMethod(sampler_config_obj, get_seed_mid));
--
--  env->DeleteLocalRef(sampler_config_cls);
--
++  sampler_params.set_type(SamplerParameters::TOP_P);
 +  sampler_params.set_k(top_k);
 +  sampler_params.set_p(top_p);
 +  sampler_params.set_temperature(temperature);
@@ -4148,7 +4141,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
  
    env->DeleteLocalRef(thinking_config_cls);
  
-@@ -615,6 +876,103 @@
+@@ -615,6 +876,103 @@ std::optional<litert::lm::DataProcessorArguments> GetDataProcessorArguments(
    return std::nullopt;
  }
  
@@ -4252,19 +4245,19 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
  // Calls a model info C API accessor that returns a status code and writes its
  // result to an out-parameter. The Kotlin model info API predates status codes:
  // on any failure, including a value the model does not define
-@@ -656,6 +1014,11 @@
- }  // namespace
+@@ -657,6 +1015,11 @@ jintArray GetModelInfoIntArray(JNIEnv* env, LiteRtLmLoadedFile* model_info,
  
  extern "C" {
-+
+ 
 +LITERTLM_JNIEXPORT jint JNICALL JNI_METHOD(nativeProjectedAudioProtocolVersion)(
 +    JNIEnv*, jclass) {
 +  return ::litert::support::kProjectedAudioProtocolVersion;
 +}
- 
++
  LITERTLM_JNIEXPORT void JNICALL
  Java_com_google_ai_edge_litertlm_NativeLibraryLoader_nativeCheckLoaded(
-@@ -1086,8 +1449,9 @@
+     JNIEnv* env, jclass thiz) {}
+@@ -1086,8 +1449,9 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateSession)(
    ApplyOptionalSpeculativeLenience(env, speculative_lenience, session_config);
  
    if (sampler_config_obj != nullptr) {
@@ -4276,7 +4269,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
    }
  
    if (lora_path_str != nullptr) {
-@@ -1139,6 +1503,138 @@
+@@ -1139,6 +1503,138 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeDeleteSession)(
    delete reinterpret_cast<Engine::Session*>(session_pointer);
  }
  
@@ -4415,7 +4408,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
  LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCloneSession)(
      JNIEnv* env, jclass thiz, jlong session_pointer) {
    Engine::Session* session =
-@@ -1222,7 +1718,7 @@
+@@ -1222,7 +1718,7 @@ LITERTLM_JNIEXPORT jstring JNICALL JNI_METHOD(nativeGenerateContent)(
    return NewStringStandardUTF(env, responses->GetTexts()[0]);
  }
  
@@ -4424,7 +4417,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
      JNIEnv* env, jclass thiz, jlong session_pointer, jobjectArray input_data,
      jobject callback) {
    JavaVM* jvm = nullptr;
-@@ -1230,91 +1726,127 @@
+@@ -1230,93 +1726,129 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeGenerateContentStream)(
      ThrowLiteRtLmJniException(env, "Failed to get JavaVM");
      return;
    }
@@ -4435,19 +4428,18 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +  auto* session = reinterpret_cast<Engine::Session*>(session_pointer);
    std::vector<InputData> contents = GetNativeInputData(env, input_data);
 -  if (env->ExceptionCheck()) {
+-    return;
+-  }
 +  if (env->ExceptionCheck()) return;
-+
-+  jobject callback_global = env->NewGlobalRef(callback);
+ 
+   jobject callback_global = env->NewGlobalRef(callback);
 +  if (callback_global == nullptr) return;
-+  jclass callback_class = env->GetObjectClass(callback_global);
+   jclass callback_class = env->GetObjectClass(callback_global);
 +  if (callback_class == nullptr) {
 +    env->DeleteGlobalRef(callback_global);
 +    if (!env->ExceptionCheck()) ThrowLiteRtLmJniException(env, "Failed to get callback class");
-     return;
-   }
--
--  jobject callback_global = env->NewGlobalRef(callback);
--  jclass callback_class = env->GetObjectClass(callback_global);
++    return;
++  }
    jmethodID on_response_mid =
        env->GetMethodID(callback_class, "onNext", "(Ljava/lang/String;)V");
 -  jmethodID on_done_mid = env->GetMethodID(callback_class, "onDone", "()V");
@@ -4565,7 +4557,6 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 -  if (!status.ok()) {
 -    ThrowLiteRtLmJniException(
 -        env, "Failed to start GenerateContentStream: " + status.ToString());
--  }
 +          ConversationCallbackScope callback_scope(callback_state, jvm, env, attached);
 +          bool allocation_failed = false;
 +          bool dispatch_failed = false;
@@ -4619,18 +4610,20 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +    if (!env->ExceptionCheck()) {
 +      ThrowLiteRtLmJniException(env, "Failed to start checked GenerateContentStream");
 +    }
-+  }
-+}
-+
+   }
+ }
+ 
 +// Keep the legacy ABI available while routing new Kotlin exclusively through the checked symbol.
 +LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeGenerateContentStream)(
 +    JNIEnv* env, jclass thiz, jlong session_pointer, jobjectArray input_data,
 +    jobject callback) {
 +  JNI_METHOD(nativeGenerateContentStreamChecked)(env, thiz, session_pointer, input_data, callback);
- }
- 
++}
++
  LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeCancelProcess)(
-@@ -1380,8 +1912,9 @@
+     JNIEnv* env, jclass thiz, jlong session_pointer) {
+   Engine::Session* session =
+@@ -1380,8 +1912,9 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
      session_config.SetMaxOutputTokens(max_output_token);
    }
    if (sampler_config_obj != nullptr) {
@@ -4642,7 +4635,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
    }
  
    if (lora_path_str != nullptr) {
-@@ -1509,8 +2042,9 @@
+@@ -1509,8 +2042,9 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
  
    // Set the thinking config, if provided.
    if (thinking_config_obj != nullptr) {
@@ -4654,7 +4647,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
    }
  
    // Build the conversation
-@@ -1533,9 +2067,23 @@
+@@ -1533,9 +2067,23 @@ LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCreateConversation)(
  
  LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeDeleteConversation)(
      JNIEnv* env, jclass thiz, jlong conversation_pointer) {
@@ -4678,7 +4671,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
  LITERTLM_JNIEXPORT jlong JNICALL JNI_METHOD(nativeCloneConversation)(
      JNIEnv* env, jclass thiz, jlong conversation_pointer) {
    Conversation* conversation =
-@@ -1604,8 +2152,11 @@
+@@ -1604,8 +2152,11 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
    }
  
    if (thinking_config_obj != nullptr) {
@@ -4692,7 +4685,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
    }
  
    if (constraint_type != 0) {
-@@ -1636,73 +2187,132 @@
+@@ -1636,73 +2187,132 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
    optional_args.tool_choice = *std::move(tool_choice);
  
    jobject callback_global = env->NewGlobalRef(callback);
@@ -4767,17 +4760,6 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
          bool attached = false;
          JNIEnv* env = GetJniEnvAndAttach(jvm, &attached);
 -        if (!env) return;
--
--        // This lambda is to clean up the global reference.
--        auto on_done_fn = [jvm, callback_global, terminal_reached]() {
--          if (*terminal_reached) return;
--          *terminal_reached = true;
--          bool attached = false;
--          JNIEnv* env = GetJniEnvAndAttach(jvm, &attached);
--          if (env) {
--            env->DeleteGlobalRef(callback_global);
--            if (attached && jvm->DetachCurrentThread() != JNI_OK) {
--              ABSL_LOG(ERROR) << "Failed to detach from JVM in on_done_fn.";
 +        if (!env) {
 +          callback_state->Terminate(nullptr);
 +          return;
@@ -4788,7 +4770,17 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +          if (attached) jvm->DetachCurrentThread();
 +          return;
 +        }
-+
+ 
+-        // This lambda is to clean up the global reference.
+-        auto on_done_fn = [jvm, callback_global, terminal_reached]() {
+-          if (*terminal_reached) return;
+-          *terminal_reached = true;
+-          bool attached = false;
+-          JNIEnv* env = GetJniEnvAndAttach(jvm, &attached);
+-          if (env) {
+-            env->DeleteGlobalRef(callback_global);
+-            if (attached && jvm->DetachCurrentThread() != JNI_OK) {
+-              ABSL_LOG(ERROR) << "Failed to detach from JVM in on_done_fn.";
 +        ConversationCallbackScope callback_scope(callback_state, jvm, env,
 +                                                  attached);
 +        bool allocation_failed = false;
@@ -4805,7 +4797,19 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +              }
 +              if (text != nullptr) env->DeleteLocalRef(text);
              }
-+          } else {
+-          }
+-        };
+-
+-        if (message.ok()) {
+-          if (message->empty()) {
+-            // Null/empty message indicates completion.
+-            env->CallVoidMethod(callback_global, on_complete_mid);
+-            on_done_fn();
+           } else {
+-            std::string message_str = message->dump();
+-            jstring message_jstr = NewStringStandardUTF(env, message_str);
+-            env->CallVoidMethod(callback_global, on_message_mid, message_jstr);
+-            env->DeleteLocalRef(message_jstr);
 +            jstring text = NewStringStandardUTF(
 +                env, std::string(message.status().message()));
 +            allocation_failed = text == nullptr;
@@ -4816,25 +4820,23 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +            }
 +            if (text != nullptr) env->DeleteLocalRef(text);
            }
--        };
--
--        if (message.ok()) {
--          if (message->empty()) {
--            // Null/empty message indicates completion.
--            env->CallVoidMethod(callback_global, on_complete_mid);
--            on_done_fn();
--          } else {
--            std::string message_str = message->dump();
--            jstring message_jstr = NewStringStandardUTF(env, message_str);
--            env->CallVoidMethod(callback_global, on_message_mid, message_jstr);
--            env->DeleteLocalRef(message_jstr);
+-        } else {
+-          ABSL_LOG(WARNING) << "Receive callback OnError: " << message.status();
+-          jstring err_message =
+-              NewStringStandardUTF(env, message.status().message().data());
+-          env->CallVoidMethod(callback_global, on_error_mid,
+-                              (jint)message.status().code(), err_message);
+-          env->DeleteLocalRef(err_message);
+-          on_done_fn();
 +        } catch (...) {
 +          // For example, json::dump rejects invalid UTF-8. Avoid formatting or
 +          // allocating another error message while handling a serialization/OOM
 +          // failure; the preallocated fallback below is deliberately small.
 +          dispatch_failed = true;
-+        }
-+
+         }
+ 
+-        if (attached && jvm->DetachCurrentThread() != JNI_OK) {
+-          ABSL_LOG(ERROR) << "Failed to detach from JVM in callback_fn.";
 +        // Do not leave a pending exception on an attached native worker or later
 +        // deliver successful completion after a Java callback failed. Kotlin's
 +        // adapter normally contains user exceptions; this also protects other
@@ -4847,19 +4849,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +            env->CallVoidMethod(callback_ref, on_error_mid,
 +                                static_cast<jint>(absl::StatusCode::kInternal),
 +                                callback_state->fallback_error());
-           }
--        } else {
--          ABSL_LOG(WARNING) << "Receive callback OnError: " << message.status();
--          jstring err_message =
--              NewStringStandardUTF(env, message.status().message().data());
--          env->CallVoidMethod(callback_global, on_error_mid,
--                              (jint)message.status().code(), err_message);
--          env->DeleteLocalRef(err_message);
--          on_done_fn();
--        }
--
--        if (attached && jvm->DetachCurrentThread() != JNI_OK) {
--          ABSL_LOG(ERROR) << "Failed to detach from JVM in callback_fn.";
++          }
 +          // An error handler that throws cannot be called recursively. Cleanup
 +          // still runs and subsequent native callbacks are fenced out. Under
 +          // fatal JVM resource exhaustion, even this preallocated fallback may
@@ -4871,7 +4861,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
          }
        };
  
-@@ -1710,6 +2320,8 @@
+@@ -1710,6 +2320,8 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeSendMessageAsync)(
        json_message, std::move(callback_fn), std::move(optional_args));
  
    if (!status.ok()) {
@@ -4880,7 +4870,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
      ThrowLiteRtLmJniException(
          env, "Failed to start nativeSendMessageAsync: " + status.ToString());
    }
-@@ -1763,8 +2375,9 @@
+@@ -1763,8 +2375,9 @@ LITERTLM_JNIEXPORT jstring JNICALL JNI_METHOD(nativeSendMessage)(
    }
  
    if (thinking_config_obj != nullptr) {
@@ -4892,12 +4882,10 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
    }
  
    if (constraint_type != 0) {
-@@ -1810,6 +2423,17 @@
-   Conversation* conversation =
-       reinterpret_cast<Conversation*>(conversation_pointer);
+@@ -1812,6 +2425,17 @@ LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeConversationCancelProcess)(
    conversation->CancelProcess();
-+}
-+
+ }
+ 
 +LITERTLM_JNIEXPORT void JNICALL JNI_METHOD(nativeConversationAwaitIdle)(
 +    JNIEnv* env, jclass thiz, jlong conversation_pointer) {
 +  Conversation* conversation =
@@ -4907,13 +4895,16 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc b/kotlin/ja
 +    ThrowLiteRtLmJniException(env, "Failed to await idle conversation: " +
 +                                       status.ToString());
 +  }
- }
- 
++}
++
  LITERTLM_JNIEXPORT jstring JNICALL JNI_METHOD(
+     nativeConversationRenderMessageIntoString)(JNIEnv* env, jclass thiz,
+                                                jlong conversation_pointer,
 diff --git a/runtime/components/embedding_lookup/BUILD b/runtime/components/embedding_lookup/BUILD
+index fb79847..1e84c22 100644
 --- a/runtime/components/embedding_lookup/BUILD
 +++ b/runtime/components/embedding_lookup/BUILD
-@@ -142,6 +142,7 @@
+@@ -142,6 +142,7 @@ cc_library(
          "@com_google_absl//absl/status:statusor",
          "@com_google_absl//absl/strings:string_view",
          "@com_google_absl//absl/types:span",
@@ -4921,7 +4912,7 @@ diff --git a/runtime/components/embedding_lookup/BUILD b/runtime/components/embe
          "@litert//litert/cc:litert_environment",
          "@litert//litert/cc:litert_macros",
          "@litert//litert/cc:litert_model",
-@@ -157,3 +158,28 @@
+@@ -157,3 +158,28 @@ cc_library(
          "@litert//tflite/kernels:builtin_ops",
      ],
  )
@@ -4951,6 +4942,7 @@ diff --git a/runtime/components/embedding_lookup/BUILD b/runtime/components/embe
 +    ],
 +)
 diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager.cc b/runtime/components/embedding_lookup/embedding_lookup_manager.cc
+index c6320f0..df4ce7e 100644
 --- a/runtime/components/embedding_lookup/embedding_lookup_manager.cc
 +++ b/runtime/components/embedding_lookup/embedding_lookup_manager.cc
 @@ -30,6 +30,7 @@
@@ -4961,7 +4953,7 @@ diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager.cc b/r
  #include "litert/cc/litert_environment.h"  // from @litert
  #include "litert/cc/litert_macros.h"  // from @litert
  #include "litert/cc/litert_model.h"  // from @litert
-@@ -109,6 +110,36 @@
+@@ -109,6 +110,36 @@ EmbeddingLookupManager::Create(
  
  absl::Status EmbeddingLookupManager::UpdateMultiModalEmbeddings(
      const ::litert::lm::ExecutorInputs& inputs) {
@@ -4999,6 +4991,7 @@ diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager.cc b/r
    if (vision_embeddings.ok() && *vision_embeddings != nullptr) {
      if (!fully_supports_multi_modal_) {
 diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc b/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc
+index 1467aec..11bb7ec 100644
 --- a/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc
 +++ b/runtime/components/embedding_lookup/embedding_lookup_manager_test.cc
 @@ -40,6 +40,7 @@
@@ -5009,7 +5002,7 @@ diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager_test.c
  
  namespace litert::lm {
  
-@@ -1702,6 +1703,29 @@
+@@ -1702,6 +1703,29 @@ TEST_F(EmbeddingLookupManagerTest,
    ASSERT_OK(embedding_lookup_manager_->CleanupMultiModalEmbeddings());
  }
  
@@ -5040,9 +5033,10 @@ diff --git a/runtime/components/embedding_lookup/embedding_lookup_manager_test.c
    auto text_embedding_model_path = std::filesystem::path(::testing::SrcDir()) /
                                     kTestdataDir /
 diff --git a/runtime/conversation/BUILD b/runtime/conversation/BUILD
+index ebd45eb..b375e3f 100644
 --- a/runtime/conversation/BUILD
 +++ b/runtime/conversation/BUILD
-@@ -163,6 +163,7 @@
+@@ -163,6 +163,7 @@ cc_library(
          "//runtime/conversation/model_data_processor:gemma3_data_processor_config",
          "//runtime/conversation/model_data_processor:gemma4_data_processor_config",
          "//runtime/conversation/model_data_processor:model_data_processor_factory",
@@ -5050,7 +5044,7 @@ diff --git a/runtime/conversation/BUILD b/runtime/conversation/BUILD
          "//runtime/core:session_utils",
          "//runtime/engine:engine_interface",
          "//runtime/engine:engine_settings",
-@@ -344,6 +345,8 @@
+@@ -344,6 +345,8 @@ cc_test(
          "//runtime/engine:litert_lm_lib",  # buildcleaner: keep
          "//runtime/executor:executor_settings_base",
          "//runtime/proto:llm_metadata_cc_proto",
@@ -5060,6 +5054,7 @@ diff --git a/runtime/conversation/BUILD b/runtime/conversation/BUILD
          "//support/tokenizer",
          "//support/tokenizer:sentencepiece_tokenizer",
 diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/conversation.cc
+index b142a40..6d1cacb 100644
 --- a/runtime/conversation/conversation.cc
 +++ b/runtime/conversation/conversation.cc
 @@ -54,6 +54,7 @@
@@ -5070,20 +5065,20 @@ diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/convers
  #include "runtime/conversation/prompt_utils.h"
  #include "runtime/conversation/thinking_config.h"
  #include "runtime/core/session_utils.h"
-@@ -623,6 +624,12 @@
-   absl::Time start_time = absl::Now();
+@@ -624,6 +625,12 @@ absl::StatusOr<std::unique_ptr<Conversation>> Conversation::Create(
    if (!std::holds_alternative<JsonPreface>(config.GetPreface())) {
      return absl::InvalidArgumentError("Only JsonPreface is supported for now.");
-+  }
+   }
 +  if (config.GetSessionConfig().GetAudioScopedLoraFile() != nullptr &&
 +      ContainsProjectedAudioPayload(
 +          std::get<JsonPreface>(config.GetPreface()).messages)) {
 +    return absl::FailedPreconditionError(
 +        "Sealed projected audio does not support audio LoRA.");
-   }
++  }
    ABSL_ASSIGN_OR_RETURN(std::unique_ptr<Engine::Session> session,
                          engine.CreateSession(config.GetSessionConfig()));
-@@ -770,6 +777,11 @@
+   ABSL_ASSIGN_OR_RETURN(
+@@ -770,6 +777,11 @@ absl::Status Conversation::SendMessageAsync(
    if (!message.is_object()) {
      return absl::InvalidArgumentError("Message must be a JSON object.");
    }
@@ -5095,7 +5090,7 @@ diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/convers
    ABSL_RETURN_IF_ERROR(
        ValidateVisualTokenBudgetForEngine(optional_args, engine_));
  
-@@ -788,33 +800,51 @@
+@@ -788,33 +800,51 @@ absl::Status Conversation::SendMessageAsync(
    {
      absl::MutexLock lock(history_mutex_);  // NOLINT
      was_history_empty = history_.empty();
@@ -5161,11 +5156,10 @@ diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/convers
      ABSL_RETURN_IF_ERROR(session_->WaitUntilDone());
      if (config_.enable_rewinding()) {
        ABSL_RETURN_IF_ERROR(session_->SaveCheckpoint(kChannelContentCheckpoint));
-@@ -825,29 +855,6 @@
-     checkpoint_message_index_ = history_.size() - 1;
+@@ -826,29 +856,6 @@ absl::Status Conversation::SendMessageAsync(
      checkpoint_after_user_prefill_ = false;
    }
--
+ 
 -  nlohmann::ordered_json messages_for_conversion;
 -  if (was_history_empty && !config_.prefill_preface_on_init()) {
 -    if (std::holds_alternative<JsonPreface>(preface_)) {
@@ -5188,10 +5182,11 @@ diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/convers
 -                        model_data_processor_->ToInputDataVector(
 -                            single_turn_text, messages_for_conversion,
 -                            optional_args.args.value_or(std::monostate())));
- 
+-
    if (is_appending_message) {
      if (session_inputs.empty()) {
-@@ -1075,6 +1082,7 @@
+       user_callback(Message());
+@@ -1075,6 +1082,7 @@ absl::Status Conversation::SendMessageAsync(
    return absl::OkStatus();
  };
  
@@ -5199,7 +5194,7 @@ diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/convers
  absl::StatusOr<Responses> Conversation::RunTextScoring(
      const std::vector<absl::string_view>& target_text,
      OptionalArgs optional_args) {
-@@ -1161,6 +1169,8 @@
+@@ -1161,6 +1169,8 @@ absl::StatusOr<BenchmarkInfo*> Conversation::GetMutableBenchmarkInfo() {
  
  void Conversation::CancelProcess() { session_->CancelProcess(); }
  
@@ -5209,9 +5204,10 @@ diff --git a/runtime/conversation/conversation.cc b/runtime/conversation/convers
    absl::MutexLock lock(task_controllers_mutex_);
    if (auto it = task_controllers_.find(task_group_id);
 diff --git a/runtime/conversation/conversation.h b/runtime/conversation/conversation.h
+index eff8c72..6e1aa31 100644
 --- a/runtime/conversation/conversation.h
 +++ b/runtime/conversation/conversation.h
-@@ -691,6 +691,14 @@
+@@ -691,6 +691,14 @@ class Conversation {
    // on the same Conversation will fail.
    void CancelProcess();
  
@@ -5227,6 +5223,7 @@ diff --git a/runtime/conversation/conversation.h b/runtime/conversation/conversa
    // original conversation, including the history, state, etc.
    //
 diff --git a/runtime/conversation/conversation_test.cc b/runtime/conversation/conversation_test.cc
+index e0767a0..6994353 100644
 --- a/runtime/conversation/conversation_test.cc
 +++ b/runtime/conversation/conversation_test.cc
 @@ -57,6 +57,8 @@
@@ -5238,7 +5235,7 @@ diff --git a/runtime/conversation/conversation_test.cc b/runtime/conversation/co
  #include "runtime/util/test_utils.h"  // IWYU pragma: keep
  #include "support/tokenizer/sentencepiece_tokenizer.h"
  #include "support/tokenizer/tokenizer.h"
-@@ -649,6 +651,128 @@
+@@ -649,6 +651,128 @@ TEST_P(ConversationTest, SendMessage) {
                testing::ElementsAre(user_message, expected_message));
  }
  
@@ -5368,9 +5365,10 @@ diff --git a/runtime/conversation/conversation_test.cc b/runtime/conversation/co
    ASSERT_OK_AND_ASSIGN(auto model_assets,
                         ModelAssets::Create(GetTestdataPath(kTestLlmPath)));
 diff --git a/runtime/conversation/model_data_processor/BUILD b/runtime/conversation/model_data_processor/BUILD
+index b01a4c3..8f5d335 100644
 --- a/runtime/conversation/model_data_processor/BUILD
 +++ b/runtime/conversation/model_data_processor/BUILD
-@@ -112,6 +112,9 @@
+@@ -112,6 +112,9 @@ cc_library(
      srcs = ["multimodal_processor_helper.cc"],
      hdrs = ["multimodal_processor_helper.h"],
      deps = [
@@ -5380,7 +5378,7 @@ diff --git a/runtime/conversation/model_data_processor/BUILD b/runtime/conversat
          ":data_utils",
          "@com_google_absl//absl/status",
          "@com_google_absl//absl/status:status_macros",
-@@ -402,6 +405,7 @@
+@@ -402,6 +405,7 @@ cc_test(
          ":multimodal_processor_helper",
          ":processor_test_utils",
          "@com_google_googletest//:gtest_main",
@@ -5389,9 +5387,10 @@ diff --git a/runtime/conversation/model_data_processor/BUILD b/runtime/conversat
          "@nlohmann_json//:json",
          "@litert//litert/cc:litert_layout",
 diff --git a/runtime/conversation/model_data_processor/gemma4_data_processor.cc b/runtime/conversation/model_data_processor/gemma4_data_processor.cc
+index 9eb1d52..539f810 100644
 --- a/runtime/conversation/model_data_processor/gemma4_data_processor.cc
 +++ b/runtime/conversation/model_data_processor/gemma4_data_processor.cc
-@@ -234,6 +234,7 @@
+@@ -234,6 +234,7 @@ Gemma4DataProcessor::ToInputDataVectorImpl(
        .audio_prefix = "",
        .audio_suffix = "",
        .add_audio_end = true,
@@ -5400,9 +5399,10 @@ diff --git a/runtime/conversation/model_data_processor/gemma4_data_processor.cc 
    ImagePreprocessParameter image_preprocess_parameter;
    image_preprocess_parameter.SetPatchifyConfig(
 diff --git a/runtime/conversation/model_data_processor/generic_data_processor.cc b/runtime/conversation/model_data_processor/generic_data_processor.cc
+index fa42e0d..71ab8c2 100644
 --- a/runtime/conversation/model_data_processor/generic_data_processor.cc
 +++ b/runtime/conversation/model_data_processor/generic_data_processor.cc
-@@ -134,6 +134,10 @@
+@@ -134,6 +134,10 @@ GenericDataProcessor::ToInputDataVectorImpl(
      const nlohmann::ordered_json& messages,
      const GenericDataProcessorArguments& args) const {
    if (!config_.multimodal.has_value()) {
@@ -5414,6 +5414,7 @@ diff --git a/runtime/conversation/model_data_processor/generic_data_processor.cc
      input_data.emplace_back(InputText(rendered_template_prompt));
      return input_data;
 diff --git a/runtime/conversation/model_data_processor/generic_data_processor_test.cc b/runtime/conversation/model_data_processor/generic_data_processor_test.cc
+index 3ebec0a..e6e0bb9 100644
 --- a/runtime/conversation/model_data_processor/generic_data_processor_test.cc
 +++ b/runtime/conversation/model_data_processor/generic_data_processor_test.cc
 @@ -22,6 +22,7 @@
@@ -5424,12 +5425,10 @@ diff --git a/runtime/conversation/model_data_processor/generic_data_processor_te
  #include "absl/strings/string_view.h"  // from @com_google_absl
  #include "nlohmann/json.hpp"  // from @nlohmann_json
  #include "litert/cc/litert_layout.h"  // from @litert
-@@ -66,6 +67,37 @@
-       "prompt\n<end_of_turn>\n<start_of_turn>assistant\ntest "
-       "response\n<end_of_turn>");
+@@ -68,6 +69,37 @@ TEST(GenericDataProcessorTest, ToInputDataVector) {
    EXPECT_THAT(input_data, ElementsAre(HasInputText(&expected_text)));
-+}
-+
+ }
+ 
 +TEST(GenericDataProcessorTest, TextOnlyRejectsProjectedAudioBeforeTextFallback) {
 +  ASSERT_OK_AND_ASSIGN(auto processor, GenericDataProcessor::Create());
 +  const Message projected = {{"role", "user"}, {"content", json::array({{
@@ -5459,15 +5458,18 @@ diff --git a/runtime/conversation/model_data_processor/generic_data_processor_te
 +      processor->ToInputDataVector("plain text", Message::array({raw}), {}));
 +  InputText expected("plain text");
 +  EXPECT_THAT(inputs, ElementsAre(HasInputText(&expected)));
- }
- 
++}
++
  TEST(GenericDataProcessorTest, ToMessageDefault) {
-@@ -436,4 +468,3 @@
+   ASSERT_OK_AND_ASSIGN(auto processor, GenericDataProcessor::Create());
+ 
+@@ -436,4 +468,3 @@ TEST(GenericDataProcessorTest, InvalidToolCallConfigReturnsError) {
  
  }  // namespace
  }  // namespace litert::lm
 -
 diff --git a/runtime/conversation/model_data_processor/multimodal_processor_helper.cc b/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
+index e562f48..5f7bd65 100644
 --- a/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
 +++ b/runtime/conversation/model_data_processor/multimodal_processor_helper.cc
 @@ -16,6 +16,7 @@
@@ -5486,7 +5488,7 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
  #include "absl/strings/string_view.h"  // from @com_google_absl
  #include "nlohmann/json.hpp"  // from @nlohmann_json
  #include "runtime/conversation/model_data_processor/data_utils.h"
-@@ -33,9 +35,114 @@
+@@ -33,10 +35,115 @@
  #include "runtime/util/memory_mapped_file.h"
  #include "runtime/util/status_macros.h"
  #include "support/preprocessor/image_preprocessor.h"
@@ -5495,7 +5497,7 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
  #include "re2/re2.h"  // from @com_googlesource_code_re2
  
  namespace litert::lm {
-+
+ 
 +namespace {
 +using ::litert::support::ProjectedAudioError;
 +using ::litert::support::SealedProjectedAudioSpec;
@@ -5598,10 +5600,11 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
 +  return false;
 +}
 +
- 
++
  absl::StatusOr<std::vector<InputData>> ProcessMultimodalPrompt(
      absl::string_view rendered_template_prompt,
-@@ -47,24 +154,50 @@
+     const nlohmann::ordered_json& messages,
+@@ -47,11 +154,23 @@ absl::StatusOr<std::vector<InputData>> ProcessMultimodalPrompt(
      std::optional<int> visual_token_budget, bool dry_run) {
    std::vector<InputData> input_data;
    std::deque<std::unique_ptr<MemoryMappedFile>> image_files;
@@ -5626,10 +5629,10 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
        for (const auto& item : message["content"]) {
          if (item.is_string()) {
            continue;
-         }
+@@ -59,12 +178,26 @@ absl::StatusOr<std::vector<InputData>> ProcessMultimodalPrompt(
          if (!item.contains("type")) {
            continue;
-+        }
+         }
 +        std::optional<SealedProjectedAudioSpec> projected;
 +        if (item["type"] == "audio" && item.contains("projected_audio")) {
 +          if (!config.allow_projected_audio_embeddings ||
@@ -5642,7 +5645,7 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
 +                "Projected audio is allowed only in a sealed user message.");
 +          }
 +          ABSL_ASSIGN_OR_RETURN(projected, ParseProjectedAudioSpec(item));
-         }
++        }
          ABSL_ASSIGN_OR_RETURN(std::unique_ptr<MemoryMappedFile> mmap_file,
                                LoadItemData(item));
          if (item["type"] == "image") {
@@ -5654,7 +5657,7 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
          }
        }
      }
-@@ -152,11 +285,6 @@
+@@ -152,11 +285,6 @@ absl::StatusOr<std::vector<InputData>> ProcessMultimodalPrompt(
          input_data.emplace_back(InputText(config.image_suffix));
        }
      } else if (RE2::FullMatch(part, re_audio)) {
@@ -5666,7 +5669,7 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
        std::string text =
            absl::StrCat(text_part, config.audio_prefix, config.boa_token);
        if (!text.empty()) {
-@@ -167,21 +295,31 @@
+@@ -167,21 +295,31 @@ absl::StatusOr<std::vector<InputData>> ProcessMultimodalPrompt(
          return absl::InvalidArgumentError(
              "Provided less audio than expected in the prompt.");
        }
@@ -5710,9 +5713,10 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
        if (!config.audio_suffix.empty()) {
          input_data.emplace_back(InputText(config.audio_suffix));
 diff --git a/runtime/conversation/model_data_processor/multimodal_processor_helper.h b/runtime/conversation/model_data_processor/multimodal_processor_helper.h
+index 4548362..fb61a89 100644
 --- a/runtime/conversation/model_data_processor/multimodal_processor_helper.h
 +++ b/runtime/conversation/model_data_processor/multimodal_processor_helper.h
-@@ -64,7 +64,15 @@
+@@ -64,8 +64,16 @@ struct MultimodalPromptProcessingConfig {
    std::string audio_suffix;
    // Whether to add the end of audio token after the audio content.
    bool add_audio_end = true;
@@ -5720,15 +5724,17 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
 +  // bypass decoding/encoding; ordinary audio remains unchanged.
 +  bool allow_projected_audio_embeddings = false;
  };
-+
+ 
 +// Detects the projected protocol in one message or a message array, including
 +// malformed metadata. Use for fail-closed capability/session checks before
 +// template rendering, native session creation, or a text-only early return.
 +bool ContainsProjectedAudioPayload(const nlohmann::ordered_json& messages);
- 
++
  // The core generic preprocessing loop
  //
+ // Args:
 diff --git a/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc b/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc
+index 8bd9930..ea27368 100644
 --- a/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc
 +++ b/runtime/conversation/model_data_processor/multimodal_processor_helper_test.cc
 @@ -14,6 +14,8 @@
@@ -5740,7 +5746,7 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
  #include <memory>
  #include <optional>
  #include <string>
-@@ -454,6 +456,106 @@
+@@ -454,6 +456,106 @@ TEST_F(MultimodalProcessorHelperTest, MismatchAudioCountMore) {
        testing::status::StatusIs(absl::StatusCode::kInvalidArgument));
  }
  
@@ -5848,9 +5854,10 @@ diff --git a/runtime/conversation/model_data_processor/multimodal_processor_help
  std::vector<int> GetTensorDimensions(const ::litert::TensorBuffer& tensor) {
    auto tensor_type = tensor.TensorType();
 diff --git a/runtime/core/cached_session.cc b/runtime/core/cached_session.cc
+index 72c0cc1..b97c429 100644
 --- a/runtime/core/cached_session.cc
 +++ b/runtime/core/cached_session.cc
-@@ -244,6 +244,20 @@
+@@ -244,6 +244,20 @@ absl::StatusOr<MediaHash> GetImageHash(
  absl::StatusOr<MediaHash> GetAudioHash(
      const InputAudio& input_audio,
      const std::optional<AudioExecutorProperties>& audio_properties) {
@@ -5871,7 +5878,7 @@ diff --git a/runtime/core/cached_session.cc b/runtime/core/cached_session.cc
    if (!audio_properties.has_value()) {
      return absl::FailedPreconditionError(
          "Audio properties not set for audio input.");
-@@ -256,7 +270,7 @@
+@@ -256,7 +270,7 @@ absl::StatusOr<MediaHash> GetAudioHash(
          "Cannot determine audio token length for raw audio.");
    }
  
@@ -5881,9 +5888,10 @@ diff --git a/runtime/core/cached_session.cc b/runtime/core/cached_session.cc
                          input_audio.GetPreprocessedAudioTensor());
    ABSL_ASSIGN_OR_RETURN(size_t hash, HashTensorBuffer(*buffer));
 diff --git a/runtime/core/cached_session_test.cc b/runtime/core/cached_session_test.cc
+index 20cbb5e..bbda91b 100644
 --- a/runtime/core/cached_session_test.cc
 +++ b/runtime/core/cached_session_test.cc
-@@ -168,6 +168,161 @@
+@@ -168,6 +168,161 @@ class CachedSessionTest : public ::testing::Test {
    std::optional<litert::Environment> env_;
  };
  
@@ -6046,9 +6054,10 @@ diff --git a/runtime/core/cached_session_test.cc b/runtime/core/cached_session_t
    auto mock_session = std::make_unique<MockSession>();
    auto* mock_session_ptr = mock_session.get();
 diff --git a/runtime/core/session_utils.cc b/runtime/core/session_utils.cc
+index fd05e2a..59d3365 100644
 --- a/runtime/core/session_utils.cc
 +++ b/runtime/core/session_utils.cc
-@@ -236,8 +236,9 @@
+@@ -236,8 +236,9 @@ absl::StatusOr<std::vector<InputData>> PreprocessContents(
          return absl::InternalError(
              "Audio must be preprocessed before being used in SessionAdvanced.");
        }
@@ -6061,9 +6070,10 @@ diff --git a/runtime/core/session_utils.cc b/runtime/core/session_utils.cc
        return absl::InternalError(
            "Unsupported input type in preprocessed_contents.");
 diff --git a/runtime/core/session_utils_test.cc b/runtime/core/session_utils_test.cc
+index 7e0e9a5..b169037 100644
 --- a/runtime/core/session_utils_test.cc
 +++ b/runtime/core/session_utils_test.cc
-@@ -579,6 +579,56 @@
+@@ -579,6 +579,56 @@ TEST_F(SessionUtilsTest, PreprocessContentsMultimodal) {
    ASSERT_TRUE(std::holds_alternative<InputAudioEnd>(preprocessed_contents[6]));
  }
  
@@ -6121,6 +6131,7 @@ diff --git a/runtime/core/session_utils_test.cc b/runtime/core/session_utils_tes
    SessionConfig session_config = SessionConfig::CreateDefault();
    std::vector<InputData> contents;
 diff --git a/runtime/engine/engine_settings.h b/runtime/engine/engine_settings.h
+index b4b8b2d..3ae1837 100644
 --- a/runtime/engine/engine_settings.h
 +++ b/runtime/engine/engine_settings.h
 @@ -32,6 +32,7 @@
@@ -6131,7 +6142,7 @@ diff --git a/runtime/engine/engine_settings.h b/runtime/engine/engine_settings.h
  #include "runtime/executor/llm_executor_settings.h"
  #include "runtime/executor/speculative_decoding_mode.h"
  #include "runtime/executor/vision/vision_executor_settings.h"
-@@ -338,6 +339,18 @@
+@@ -338,6 +339,18 @@ class SessionConfig {
      max_output_tokens_ = max_output_tokens;
    }
  
@@ -6150,7 +6161,7 @@ diff --git a/runtime/engine/engine_settings.h b/runtime/engine/engine_settings.h
    // Speculative decoding (MTP) configuration for the session. Fields left
    // unset inherit the engine's configuration
    // (`EngineSettings::GetSpeculativeDecodingConfig()`) when the session is
-@@ -444,6 +457,10 @@
+@@ -444,6 +457,10 @@ class SessionConfig {
    // session.
    int max_output_tokens_ = std::numeric_limits<int>::max();
  
@@ -6162,9 +6173,10 @@ diff --git a/runtime/engine/engine_settings.h b/runtime/engine/engine_settings.h
    // By default, every field is unset (inherits the engine's configuration).
    SpeculativeDecodingConfig speculative_decoding_config_;
 diff --git a/runtime/framework/resource_management/BUILD b/runtime/framework/resource_management/BUILD
+index a94ec71..8939f15 100644
 --- a/runtime/framework/resource_management/BUILD
 +++ b/runtime/framework/resource_management/BUILD
-@@ -193,6 +193,9 @@
+@@ -193,6 +193,9 @@ cc_test(
          "@com_google_absl//absl/synchronization",
          "@com_google_absl//absl/time",
          "@com_google_absl//absl/types:span",
@@ -6174,7 +6186,7 @@ diff --git a/runtime/framework/resource_management/BUILD b/runtime/framework/res
          "@litert//litert/cc:litert_tensor_buffer",
          "//runtime/components:model_resources",
          "//runtime/components/constrained_decoding:fake_constraint",
-@@ -208,7 +211,7 @@
+@@ -208,7 +211,7 @@ cc_test(
          "//runtime/executor:llm_executor_io_types",
          "//runtime/executor:llm_executor_settings",
          "//runtime/proto:sampler_params_cc_proto",
@@ -6184,6 +6196,7 @@ diff --git a/runtime/framework/resource_management/BUILD b/runtime/framework/res
          "//runtime/util:litert_status_util",
          "//runtime/util:runtime_debugger",
 diff --git a/runtime/framework/resource_management/execution_manager_test.cc b/runtime/framework/resource_management/execution_manager_test.cc
+index 0ae7c12..07b1003 100644
 --- a/runtime/framework/resource_management/execution_manager_test.cc
 +++ b/runtime/framework/resource_management/execution_manager_test.cc
 @@ -39,6 +39,9 @@
@@ -6204,12 +6217,10 @@ diff --git a/runtime/framework/resource_management/execution_manager_test.cc b/r
  #include "runtime/util/test_utils.h"  // NOLINT
  #include "support/tokenizer/tokenizer.h"
  
-@@ -290,6 +294,51 @@
-         "Encode() should not be called when precomputed audio embeddings are "
-         "provided.");
+@@ -292,6 +296,51 @@ class FailingAudioExecutor : public AudioExecutor {
    }
-+};
-+
+ };
+ 
 +// A pending raw-audio encoder must be untouched by the projected-audio path.
 +class PendingRawAudioExecutor : public AudioExecutor {
 + public:
@@ -6253,10 +6264,12 @@ diff --git a/runtime/framework/resource_management/execution_manager_test.cc b/r
 +  std::atomic<int> uses{0};
 +  std::atomic<int> encodes{0};
 +  std::atomic<int> flushes{0};
- };
- 
++};
++
  enum class ExecutionManagerType {
-@@ -512,6 +561,138 @@
+   kThreaded,
+   kSerial,
+@@ -512,6 +561,138 @@ TEST_P(ExecutionManagerTest, AddPrefillTaskWithAudioModality) {
    EXPECT_OK(execution_manager_->WaitUntilDone(task_id, absl::Seconds(3)));
  }
  
@@ -6396,9 +6409,10 @@ diff --git a/runtime/framework/resource_management/execution_manager_test.cc b/r
    auto fake_llm_executor = CreateDefaultFakeLlmExecutor();
  
 diff --git a/runtime/framework/resource_management/serial_execution_manager.cc b/runtime/framework/resource_management/serial_execution_manager.cc
+index 62e59f6..44a9fdf 100644
 --- a/runtime/framework/resource_management/serial_execution_manager.cc
 +++ b/runtime/framework/resource_management/serial_execution_manager.cc
-@@ -674,8 +674,13 @@
+@@ -674,8 +674,13 @@ SerialExecutionManager::ProcessAndCombineContents(
        combined_token_ids.push_back(ExecutorVisionData::kEndToken);
      } else if (const auto* input_audio =
                     std::get_if<InputAudio>(&preprocessed_content)) {
@@ -6412,8 +6426,13 @@ diff --git a/runtime/framework/resource_management/serial_execution_manager.cc b
          ABSL_ASSIGN_OR_RETURN(const auto* tensor,
                                input_audio->GetPreprocessedAudioTensor());
          LITERT_ASSIGN_OR_RETURN(auto dup, tensor->Duplicate());
-@@ -716,20 +721,22 @@
-     } else if (std::holds_alternative<InputAudioEnd>(preprocessed_content)) {
+@@ -713,23 +718,26 @@ SerialExecutionManager::ProcessAndCombineContents(
+         combined_token_ids.insert(combined_token_ids.end(), num_audio_tokens,
+                                   ExecutorAudioData::kSpecialToken);
+       }
+-    } else if (std::holds_alternative<InputAudioEnd>(preprocessed_content)) {
++    } else if (const auto* input_audio_end =
++                   std::get_if<InputAudioEnd>(&preprocessed_content)) {
        // We allow audio end token even if the audio executor is not
        // available.
 -      auto audio_executor = resource_manager_->AcquireAudioExecutor();
@@ -6448,7 +6467,7 @@ diff --git a/runtime/framework/resource_management/serial_execution_manager.cc b
          }
        }
        combined_token_ids.push_back(ExecutorAudioData::kEndToken);
-@@ -770,6 +777,20 @@
+@@ -770,6 +778,20 @@ absl::Status SerialExecutionManager::AddPrefillTask(
      absl::flat_hash_set<TaskId> dep_tasks,
      std::shared_ptr<std::atomic<bool>> absl_nonnull cancelled,
      absl::AnyInvocable<void(absl::StatusOr<Responses>)> callback) {
@@ -6469,7 +6488,7 @@ diff --git a/runtime/framework/resource_management/serial_execution_manager.cc b
    if (callback == nullptr) {
      callback = [](absl::StatusOr<Responses>) {};
    }
-@@ -799,6 +820,14 @@
+@@ -799,6 +821,14 @@ absl::Status SerialExecutionManager::AddPrefillTask(
  
      auto executor_inputs =
          ProcessAndCombineContents(inputs, session_info->benchmark_info);
@@ -6485,9 +6504,10 @@ diff --git a/runtime/framework/resource_management/serial_execution_manager.cc b
        llm_executor.value().reset();
        if (executor_inputs.status().message() ==
 diff --git a/runtime/framework/resource_management/threaded_execution_manager.cc b/runtime/framework/resource_management/threaded_execution_manager.cc
+index 1b95674..457cfea 100644
 --- a/runtime/framework/resource_management/threaded_execution_manager.cc
 +++ b/runtime/framework/resource_management/threaded_execution_manager.cc
-@@ -777,6 +777,7 @@
+@@ -777,6 +777,7 @@ ThreadedExecutionManager::ProcessAndCombineContents(
                     std::get_if<InputAudio>(&preprocessed_content)) {
        ExecutorAudioData single_audio_data;
        if (input_audio->IsAudioEmbeddings()) {
@@ -6495,8 +6515,13 @@ diff --git a/runtime/framework/resource_management/threaded_execution_manager.cc
          ABSL_ASSIGN_OR_RETURN(const auto* tensor,
                                input_audio->GetPreprocessedAudioTensor());
          LITERT_ASSIGN_OR_RETURN(auto dup, tensor->Duplicate());
-@@ -817,20 +818,22 @@
-     } else if (std::holds_alternative<InputAudioEnd>(preprocessed_content)) {
+@@ -814,23 +815,26 @@ ThreadedExecutionManager::ProcessAndCombineContents(
+         combined_token_ids.insert(combined_token_ids.end(), num_audio_tokens,
+                                   ExecutorAudioData::kSpecialToken);
+       }
+-    } else if (std::holds_alternative<InputAudioEnd>(preprocessed_content)) {
++    } else if (const auto* input_audio_end =
++                   std::get_if<InputAudioEnd>(&preprocessed_content)) {
        // We allow audio end token even if the audio executor is not
        // available.
 -      auto audio_executor = resource_manager_->AcquireAudioExecutor();
@@ -6531,7 +6556,7 @@ diff --git a/runtime/framework/resource_management/threaded_execution_manager.cc
          }
        }
        combined_token_ids.push_back(ExecutorAudioData::kEndToken);
-@@ -975,6 +978,20 @@
+@@ -975,6 +979,20 @@ absl::Status ThreadedExecutionManager::AddPrefillTask(
      absl::flat_hash_set<TaskId> dep_tasks,
      std::shared_ptr<std::atomic<bool>> absl_nonnull cancelled,
      absl::AnyInvocable<void(absl::StatusOr<Responses>)> callback) {
@@ -6552,7 +6577,7 @@ diff --git a/runtime/framework/resource_management/threaded_execution_manager.cc
    if (callback == nullptr) {
      callback = [](absl::StatusOr<Responses> responses) {};
    }
-@@ -1019,6 +1036,14 @@
+@@ -1019,6 +1037,14 @@ absl::Status ThreadedExecutionManager::AddPrefillTask(
  
      auto executor_inputs =
          ProcessAndCombineContents(inputs, session_info->benchmark_info);
@@ -6568,9 +6593,10 @@ diff --git a/runtime/framework/resource_management/threaded_execution_manager.cc
        llm_executor.value().reset();
        if (executor_inputs.status().message() ==
 diff --git a/runtime/util/BUILD b/runtime/util/BUILD
+index 215fcd0..0650b95 100644
 --- a/runtime/util/BUILD
 +++ b/runtime/util/BUILD
-@@ -24,6 +24,7 @@
+@@ -24,6 +24,7 @@ package(
  
  licenses(["notice"])
  
@@ -6578,7 +6604,7 @@ diff --git a/runtime/util/BUILD b/runtime/util/BUILD
  cc_library(
      name = "convert_tensor_buffer",
      hdrs = ["convert_tensor_buffer.h"],
-@@ -195,6 +196,7 @@
+@@ -195,6 +196,7 @@ cc_library(
          "@com_google_absl//absl/status",
          "@com_google_absl//absl/status:status_macros",
          "@com_google_absl//absl/status:statusor",
@@ -6587,6 +6613,7 @@ diff --git a/runtime/util/BUILD b/runtime/util/BUILD
          "@litert//litert/cc:litert_macros",
          "@litert//litert/cc:litert_ranked_tensor_type",
 diff --git a/runtime/util/executor_data_util.cc b/runtime/util/executor_data_util.cc
+index 7b10ed7..61ecccb 100644
 --- a/runtime/util/executor_data_util.cc
 +++ b/runtime/util/executor_data_util.cc
 @@ -15,6 +15,7 @@
@@ -6605,7 +6632,7 @@ diff --git a/runtime/util/executor_data_util.cc b/runtime/util/executor_data_uti
  #include "litert/cc/litert_layout.h"  // from @litert
  #include "litert/cc/litert_macros.h"  // from @litert
  #include "litert/cc/litert_ranked_tensor_type.h"  // from @litert
-@@ -73,7 +75,7 @@
+@@ -73,7 +75,7 @@ absl::StatusOr<T> CombineExecutorDataImpl(std::vector<T>& executor_data) {
    ABSL_ASSIGN_OR_RETURN(auto first_tensor_dims,
                          TensorBufferDims(*first_tensor));
    int total_token_num = 0;
@@ -6614,7 +6641,7 @@ diff --git a/runtime/util/executor_data_util.cc b/runtime/util/executor_data_uti
    std::vector<int> combined_token_num;
    for (const auto& executor_data : executor_data) {
      ABSL_ASSIGN_OR_RETURN(const auto* embeddings_ptr,
-@@ -83,9 +85,39 @@
+@@ -83,9 +85,39 @@ absl::StatusOr<T> CombineExecutorDataImpl(std::vector<T>& executor_data) {
        return absl::InvalidArgumentError(
            "The embedding tensor type must have 3 or 4 dimensions.");
      }
@@ -6657,9 +6684,10 @@ diff --git a/runtime/util/executor_data_util.cc b/runtime/util/executor_data_uti
    }
    Layout combined_layout;
 diff --git a/runtime/util/executor_data_util_test.cc b/runtime/util/executor_data_util_test.cc
+index 061491d..15ab65c 100644
 --- a/runtime/util/executor_data_util_test.cc
 +++ b/runtime/util/executor_data_util_test.cc
-@@ -220,6 +220,30 @@
+@@ -220,6 +220,30 @@ TEST(ExecutorDataUtilTest, CombineExecutorAudioDataMultiSuccess) {
                            11.0, 12.0));
  }
  
@@ -6691,9 +6719,10 @@ diff --git a/runtime/util/executor_data_util_test.cc b/runtime/util/executor_dat
    std::vector<ExecutorVisionData> executor_data;
    EXPECT_THAT(
 diff --git a/support/util/BUILD b/support/util/BUILD
+index 4d6d183..5e14f76 100644
 --- a/support/util/BUILD
 +++ b/support/util/BUILD
-@@ -151,6 +151,8 @@
+@@ -151,6 +151,8 @@ cc_library(
          "@com_google_absl//absl/strings",
          "@com_google_absl//absl/strings:string_view",
          "@com_google_absl//absl/types:span",
@@ -6702,7 +6731,7 @@ diff --git a/support/util/BUILD b/support/util/BUILD
          "@litert//litert/cc:litert_environment",  # litert runtime dependency
          "@litert//litert/cc:litert_macros",
          "@litert//litert/cc:litert_tensor_buffer",
-@@ -188,3 +190,15 @@
+@@ -188,3 +190,15 @@ cc_library(
  )
  
  # Dummy comment to trigger copybara.
@@ -6719,6 +6748,7 @@ diff --git a/support/util/BUILD b/support/util/BUILD
 +    deps = [":projected_audio_payload"],
 +)
 diff --git a/support/util/io_types.cc b/support/util/io_types.cc
+index f0fa398..02ffa1f 100644
 --- a/support/util/io_types.cc
 +++ b/support/util/io_types.cc
 @@ -14,6 +14,9 @@
@@ -6741,7 +6771,7 @@ diff --git a/support/util/io_types.cc b/support/util/io_types.cc
  #include "litert/cc/litert_tensor_buffer.h"  // from @litert
  
  namespace litert::support {
-@@ -136,6 +141,46 @@
+@@ -136,6 +141,46 @@ absl::StatusOr<absl::Span<const float>> InputAudio::GetPcmFrames() const {
    return absl::FailedPreconditionError("The audio is not a float vector.");
  }
  
@@ -6789,9 +6819,10 @@ diff --git a/support/util/io_types.cc b/support/util/io_types.cc
    if (std::holds_alternative<std::string>(data_)) {
      return InputAudio(std::get<std::string>(data_));
 diff --git a/support/util/io_types.h b/support/util/io_types.h
+index cd524fa..22fcdb4 100644
 --- a/support/util/io_types.h
 +++ b/support/util/io_types.h
-@@ -170,8 +170,9 @@
+@@ -170,8 +170,9 @@ class InputAudio {
            data)
        : data_(std::move(data)), is_embeddings_(false) {}
  
@@ -6803,7 +6834,7 @@ diff --git a/support/util/io_types.h b/support/util/io_types.h
    explicit InputAudio(::litert::TensorBuffer tensor, bool is_embeddings = false)
        : data_(std::move(tensor)), is_embeddings_(is_embeddings) {}
  
-@@ -197,6 +198,12 @@
+@@ -197,6 +198,12 @@ class InputAudio {
    // Returns true if the audio is pre-computed audio embeddings.
    bool IsAudioEmbeddings() const { return is_embeddings_; }
  
@@ -6816,7 +6847,7 @@ diff --git a/support/util/io_types.h b/support/util/io_types.h
    // Returns the raw audio bytes. Returns an error if the audio is preprocessed.
    absl::StatusOr<absl::string_view> GetRawAudioBytes() const;
  
-@@ -229,7 +236,14 @@
+@@ -229,7 +236,14 @@ inline std::ostream& operator<<(std::ostream& os,
  // A signal to indicate the end of input audio.
  class InputAudioEnd {
   public:
@@ -6832,7 +6863,7 @@ diff --git a/support/util/io_types.h b/support/util/io_types.h
  };
  
  inline std::ostream& operator<<(std::ostream& os,
-@@ -256,8 +270,8 @@
+@@ -256,8 +270,8 @@ inline absl::StatusOr<InputData> CreateInputDataCopy(const InputData& data) {
      return input_image->CreateCopy();
    } else if (const auto* input_audio = std::get_if<InputAudio>(&data)) {
      return input_audio->CreateCopy();
@@ -6844,6 +6875,7 @@ diff --git a/support/util/io_types.h b/support/util/io_types.h
      return InputImageEnd();
    }
 diff --git a/support/util/io_types_test.cc b/support/util/io_types_test.cc
+index 30faebc..593ae88 100644
 --- a/support/util/io_types_test.cc
 +++ b/support/util/io_types_test.cc
 @@ -16,6 +16,9 @@
@@ -6856,7 +6888,7 @@ diff --git a/support/util/io_types_test.cc b/support/util/io_types_test.cc
  #include <string>
  #include <utility>
  #include <variant>
-@@ -156,6 +159,64 @@
+@@ -156,6 +159,64 @@ TEST(InputImageTest, GetPreprocessedImageTensor) {
    EXPECT_THAT(retrieved_data, ElementsAreArray(kTensorData));
  }
  
@@ -6921,7 +6953,7 @@ diff --git a/support/util/io_types_test.cc b/support/util/io_types_test.cc
  TEST(InputAudioTest, GetRawAudioBytes) {
    InputAudio input_audio("Hello Audio!");
    ASSERT_OK_AND_ASSIGN(auto raw_audio_bytes, input_audio.GetRawAudioBytes());
-@@ -550,6 +611,13 @@
+@@ -550,6 +611,13 @@ TEST(CreateInputDataCopyTest, InputAudioEnd) {
    ASSERT_TRUE(std::holds_alternative<InputAudioEnd>(copied_data));
  }
  
@@ -6937,6 +6969,7 @@ diff --git a/support/util/io_types_test.cc b/support/util/io_types_test.cc
    ASSERT_OK_AND_ASSIGN(InputData copied_data,
 diff --git a/support/util/projected_audio_payload.cc b/support/util/projected_audio_payload.cc
 new file mode 100644
+index 0000000..4bf727f
 --- /dev/null
 +++ b/support/util/projected_audio_payload.cc
 @@ -0,0 +1,98 @@
@@ -7040,6 +7073,7 @@ new file mode 100644
 +}  // namespace litert::support
 diff --git a/support/util/projected_audio_payload.h b/support/util/projected_audio_payload.h
 new file mode 100644
+index 0000000..5fa1108
 --- /dev/null
 +++ b/support/util/projected_audio_payload.h
 @@ -0,0 +1,57 @@
@@ -7102,6 +7136,7 @@ new file mode 100644
 +#endif  // THIRD_PARTY_ODML_LITERT_LM_SUPPORT_UTIL_PROJECTED_AUDIO_PAYLOAD_H_
 diff --git a/support/util/projected_audio_payload_contract_test.cc b/support/util/projected_audio_payload_contract_test.cc
 new file mode 100644
+index 0000000..a3fff87
 --- /dev/null
 +++ b/support/util/projected_audio_payload_contract_test.cc
 @@ -0,0 +1,63 @@
