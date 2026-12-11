@@ -20,11 +20,11 @@ TARGET_BYTES = {
     'libLiteRtTopKWebGpuSampler.so': 16766912,
 }
 OUTPUTS = {
-    'libLiteRtTopKOpenClSampler.so': '90c26cbf2cce5ae9cad55f57542bde2468f126b684755c807371fa1f5cb4570b',
-    'libLiteRtTopKWebGpuSampler.so': '7de2427621fccc4bcdbb5f88904636c0ba26865b5a02449766d2a97b347685fc',
+    'libLiteRtTopKOpenClSampler.so': 'f2314408837ac46c76c1dbe55e0bc6569668449b131dc84a06d82c6d6f690085',
+    'libLiteRtTopKWebGpuSampler.so': '74259812a8afa596c793701eaeaef5d891a2fbf17837e1df9a8616249ff19002',
 }
 OUTPUT_BYTES = {
-    'libLiteRtTopKOpenClSampler.so': 17753537,
+    'libLiteRtTopKOpenClSampler.so': 17753529,
     'libLiteRtTopKWebGpuSampler.so': 17629737,
 }
 METADATA = {'.dynamic', '.dynstr', '.note.android.ident', '.note.gnu.build-id'}

@@ -22,10 +22,10 @@ an explicit `DT_NEEDED` entry for `libLiteRt.so`. The OpenCL input is reviewed
 SHA-256 `368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82`,
 16,880,104 bytes. The verifier fingerprints both sampler inputs and reports both
 derived output identities in one fail-closed diagnostic if any pin differs. The reviewed
-derived outputs from producer CI run 48745857130 are OpenCL SHA-256
-`90c26cbf2cce5ae9cad55f57542bde2468f126b684755c807371fa1f5cb4570b`,
-17,753,537 bytes, and WebGPU SHA-256
-`7de2427621fccc4bcdbb5f88904636c0ba26865b5a02449766d2a97b347685fc`,
+derived outputs from producer CI run 48777115503 are OpenCL SHA-256
+`f2314408837ac46c76c1dbe55e0bc6569668449b131dc84a06d82c6d6f690085`,
+17,753,529 bytes, and WebGPU SHA-256
+`74259812a8afa596c793701eaeaef5d891a2fbf17837e1df9a8616249ff19002`,
 17,629,737 bytes. Both output hashes and byte sizes are pinned. The original
 files remain untouched. No sampler
 instructions, constant data, symbol ABI or relocation contents change. This
