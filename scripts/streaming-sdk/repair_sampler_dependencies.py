@@ -9,7 +9,7 @@ import struct
 import subprocess
 
 # Reviewed source-built LiteRT-LM 0.20.1 inputs, observed from producer CI.
-PROVIDER = 'liblitertlm_jni.so'
+PROVIDER = 'libLiteRt.so'
 TOOL_SHA256 = 'b699cb82300dfd08ea6c895d8829b46bea970cfa737fa34188d8256ca89404e5'
 TARGETS = {
     'libLiteRtTopKOpenClSampler.so': '368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82',

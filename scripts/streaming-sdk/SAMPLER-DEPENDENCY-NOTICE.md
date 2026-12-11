@@ -4,13 +4,20 @@ LiteRT-LM 0.20.1 no longer ships the OpenCL and WebGPU TopK samplers as Android
 arm64 prebuilts. The producer builds `libLiteRtTopKOpenClSampler.so` and
 `libLiteRtTopKWebGpuSampler.so` from the pinned source targets. Those outputs import
 `kLiteRtRuntimeBuiltin` without declaring the library that provides it. The
-reviewed source-built `liblitertlm_jni.so` exports this table. Build 1135's actual
-native-load gate failed on all five Android profiles, including API 30 and the
-16 KB profile. This is also described in the upstream report
+0.20.1 source BUILD file marks each dynamic TopK sampler runtime C API module as
+requiring the shared LiteRT runtime `libLiteRt.so` and adds
+`litert_runtime_builtin_none` so the sampler does not define a private copy of
+the table. The `libLiteRt.so` runtime is therefore the sampler's provider; the
+JNI library is not the owner of this LiteRT runtime object. The package recipe
+adds `libLiteRt.so` as `DT_NEEDED`, retains it as an explicit runtime root, and
+checks that its dynamic symbol table exports `kLiteRtRuntimeBuiltin` as an
+`OBJECT GLOBAL DEFAULT` definition. Build 1135's actual native-load gate failed
+on all five Android profiles, including API 30 and the 16 KB profile. This is
+also described in the upstream report
 <https://github.com/google-ai-edge/LiteRT-LM/issues/3000>.
 
 The package recipe verifies exact input identities, then derives fresh copies with
-an explicit `DT_NEEDED` entry for `liblitertlm_jni.so`. The OpenCL input is reviewed
+an explicit `DT_NEEDED` entry for `libLiteRt.so`. The OpenCL input is reviewed
 0.20.1 source-built evidence from producer CI run 48728498204:
 SHA-256 `368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82`,
 16,880,104 bytes. The verifier fingerprints both sampler inputs and reports both

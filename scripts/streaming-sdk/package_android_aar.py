@@ -24,9 +24,9 @@ ROOTS = (['liblitertlm_jni.so', OWNER['normal_library']]
          + [Path(x['path']).name for x in json.loads((HERE / 'android-prebuilts.json').read_text())]
          + ['libLiteRtTopKOpenClSampler.so', 'libLiteRtTopKWebGpuSampler.so',
             # LiteRT-LM 0.20.1's Android dynamic default GPU target resolves
-            # to ml_drift_cl_gl_accelerator_so. libLiteRt.so is then retained
-            # through the accelerator/JNI DT_NEEDED closure.
-            'libLiteRtClGlAccelerator.so', 'libLiteRtWebGpuAccelerator.so'])
+            # to ml_drift_cl_gl_accelerator_so. libLiteRt.so is also an explicit
+            # root because the dynamic TopK samplers depend on its runtime table.
+            'libLiteRtClGlAccelerator.so', 'libLiteRtWebGpuAccelerator.so', PROVIDER])
 
 
 def sha256(path):
@@ -273,10 +273,13 @@ def main():
             raise ValueError('Derived sampler lacks its explicit runtime provider')
     provider_symbols = subprocess.check_output([str(toolchain / 'bin/llvm-readelf'), '--dyn-syms', '--wide',
                                                str(selected[PROVIDER])], text=True)
+    matching_provider_symbols = [line.strip() for line in provider_symbols.splitlines()
+                                 if 'RuntimeBuiltin' in line or 'runtime_builtin' in line.lower()]
     if not any(line.split()[-1:] == ['kLiteRtRuntimeBuiltin'] and 'OBJECT' in line.split() and
                'GLOBAL' in line.split() and 'DEFAULT' in line.split() and 'UND' not in line.split()
                for line in provider_symbols.splitlines()):
-        raise ValueError('Declared sampler provider does not export the builtin runtime table')
+        raise ValueError(f'Declared sampler provider {PROVIDER} does not export the builtin runtime table; '
+                         f'observed matching symbols={matching_provider_symbols}')
     args.out.with_suffix('.sampler-dependencies.json').write_text(json.dumps(derivations, indent=2) + '\n')
 
     spec = importlib.util.spec_from_file_location('jarvis_page_auditor', args.page_auditor)

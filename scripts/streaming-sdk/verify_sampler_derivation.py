@@ -6,7 +6,7 @@ import struct
 import tempfile
 
 from repair_sampler_dependencies import (Elf, TARGETS, TARGET_BYTES, OUTPUTS, OUTPUT_BYTES,
-    TOOL_SHA256, harden_and_verify, repair, sha, relocation_audit,
+    TOOL_SHA256, PROVIDER, harden_and_verify, repair, sha, relocation_audit,
     REVIEWED_RELOCATION_WIDTHS)
 
 
@@ -68,7 +68,7 @@ def verify(input_dir, tool):
                     intermediate.write_bytes(original)
                     import subprocess
                     subprocess.run([str(tool.resolve()), '--page-size', '16384', '--add-needed',
-                                    'liblitertlm_jni.so', str(intermediate)], check=True, timeout=20,
+                                    PROVIDER, str(intermediate)], check=True, timeout=20,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     patched = intermediate.read_bytes()
                     final, receipt = harden_and_verify(original, patched)
@@ -110,7 +110,7 @@ def verify(input_dir, tool):
             intermediate = Path(temp)/(name+'.intermediate')
             intermediate.write_bytes(original)
             subprocess.run([str(tool.resolve()), '--page-size', '16384', '--add-needed',
-                            'liblitertlm_jni.so', str(intermediate)], check=True, timeout=20)
+                            PROVIDER, str(intermediate)], check=True, timeout=20)
             patched = intermediate.read_bytes()
             result, _ = harden_and_verify(original, patched)
             assert result == final and sha(final) == OUTPUTS[name] and len(final) == OUTPUT_BYTES[name]

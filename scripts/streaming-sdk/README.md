@@ -131,7 +131,7 @@ standalone packaged-kotlin-contract.json; test classes never enter the AAR.
 # Sampler runtime dependency repair
 
 The producer now derives the two exact Android TopK sampler prebuilts with an
-explicit dependency on `liblitertlm_jni.so`, which owns the required runtime API
+explicit dependency on `libLiteRt.so`, which owns the LiteRT runtime table required by the sampler
 table. Original and derived hashes, the pinned host tool and hardening evidence
 are recorded and validated by consumers. Twenty-four actual-binary mutation and
 reproducibility checks run before the source build. The existing five-profile
