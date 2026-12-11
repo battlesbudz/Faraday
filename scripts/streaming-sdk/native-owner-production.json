@@ -14,7 +14,7 @@
     "experimental/native_audio_owner_jni_20261006/native_audio_owner_jni.cc": "286a48d717fbaf907a40180f859fa047d29f0f3295542f8d65250a60bd94a419",
     "experimental/native_audio_owner_jni_20261006/NativeAudioOwner.kt": "7cdd89e6e9ecada0c2f5cd832e61092255f2a6981ead741ae04222f39995890a",
     "experimental/native_audio_owner_jni_20261006/BUILD": "bba731936a74867e0e38b0d35438ab8b4465e15829634989c73e020b3695b495",
-    "kotlin/java/com/google/ai/edge/litertlm/Session.kt": "eeaee1370664a4686d25245fb7d4ac1f475a7252a1a4f76d9683e7d21e5374ae",
+    "kotlin/java/com/google/ai/edge/litertlm/Session.kt": "2a77f810129294e78f42c4f1220a7b0da0fc4d0fd77d1bb64707fe599f19b00a",
     "kotlin/java/com/google/ai/edge/litertlm/Conversation.kt": "e3ae352c084fcc6af6c184161b25bdb909c893bf2ad57d02c676c62ff35c6d6d",
     "kotlin/java/com/google/ai/edge/litertlm/Engine.kt": "e07624ce7c58aebf21ac73ead163484421cf6781fc33bc73db31af6c2da9c8e4",
     "kotlin/java/com/google/ai/edge/litertlm/LiteRtLmJni.kt": "0e6583be4318c6cc25a2471fdda59e059357f2a227b1c59d3c1134fee5507ca4",

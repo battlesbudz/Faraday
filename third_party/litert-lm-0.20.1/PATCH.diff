@@ -3289,7 +3289,7 @@ diff --git a/kotlin/java/com/google/ai/edge/litertlm/Session.kt b/kotlin/java/co
 index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c1032918c0d8c3f 100644
 --- a/kotlin/java/com/google/ai/edge/litertlm/Session.kt
 +++ b/kotlin/java/com/google/ai/edge/litertlm/Session.kt
-@@ -24,118 +24,228 @@ import java.util.concurrent.atomic.AtomicBoolean
+@@ -24,134 +24,239 @@
   *
   * @param handle The pointer to the underlying native session object.
   */
@@ -3464,6 +3464,21 @@ index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c103291
 +    requireSessionLifecycleProtocol()
 +    LiteRtLmJni.nativeCancelProcess(handle)
 +  }
++
++  /** Clones this session while preserving lifecycle admission and protocol checks. */
++  fun clone(): Session = lifecycle.operation {
++    requireSessionLifecycleProtocol()
++    Session(LiteRtLmJni.nativeCloneSession(handle))
+   }
+ 
+-  private inner class JniInferenceCallbackImpl(private val callback: ResponseCallback) :
+-    LiteRtLmJni.JniInferenceCallback {
+-    override fun onNext(response: String) {
+-      callback.onNext(response)
++  /** Throws [IllegalStateException] if the session is not alive. */
++  private fun checkIsAlive() {
++    check(isAlive) { "Session is not alive." }
++  }
 +}
 +
 +/** Fail before allocating a Session on an old runtime, or before using a manually supplied handle. */
@@ -3472,7 +3487,7 @@ index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c103291
 +    LiteRtLmJni.nativeSessionLifecycleProtocolVersion()
 +  } catch (error: UnsatisfiedLinkError) {
 +    throw IllegalStateException("Native library does not support checked Session lifecycle.", error)
-   }
++  }
 +  check(version == 1) { "Unsupported checked Session lifecycle protocol: $version" }
 +}
 +
@@ -3494,11 +3509,7 @@ index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c103291
 +  val isPoisoned: Boolean get() = poisoned.get()
 +  fun poison() { poisoned.set(true) }
 +  fun inCallback(action: () -> Unit) = callbackGuard.inCallback(action = action)
- 
--  private inner class JniInferenceCallbackImpl(private val callback: ResponseCallback) :
--    LiteRtLmJni.JniInferenceCallback {
--    override fun onNext(response: String) {
--      callback.onNext(response)
++
 +  fun <T> operation(action: () -> T): T {
 +    callbackGuard.checkCanBlock()
 +    return synchronized(operationLock) {
@@ -3507,15 +3518,23 @@ index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c103291
 +      try { action() } catch (error: Throwable) { poison(); throw error }
      }
 +  }
- 
--    override fun onDone() {
--      callback.onDone()
++
 +  fun cancel(action: () -> Unit) {
 +    callbackGuard.checkCanBlock()
 +    synchronized(handleLock) {
 +      checkAlive()
 +      poison()
 +      action()
++    }
++  }
+ 
+-    override fun onDone() {
+-      callback.onDone()
++  fun awaitIdle(action: () -> Unit) {
++    callbackGuard.checkCanBlock()
++    synchronized(operationLock) {
++      checkAlive()
++      try { action() } catch (error: Throwable) { poison(); throw error }
      }
 +  }
  
@@ -3524,14 +3543,6 @@ index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c103291
 -        callback.onError(CancellationException(message))
 -      } else {
 -        callback.onError(LiteRtLmJniException("Status Code: $statusCode. Message: $message"))
-+  fun awaitIdle(action: () -> Unit) {
-+    callbackGuard.checkCanBlock()
-+    synchronized(operationLock) {
-+      checkAlive()
-+      try { action() } catch (error: Throwable) { poison(); throw error }
-+    }
-+  }
-+
 +  fun close(awaitNative: () -> Unit, deleteNative: () -> Unit) {
 +    callbackGuard.checkCanBlock()
 +    synchronized(operationLock) {
@@ -3583,6 +3594,17 @@ index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c103291
 +    }
    }
  
+-  /**
+-   * Clones the current session into a new [Session] instance sharing the current KV cache state and
+-   * configuration.
+-   *
+-   * @return A new [Session] instance with the cloned state.
+-   * @throws IllegalStateException if the session is not alive.
+-   * @throws LiteRtLmJniException if the native clone operation fails.
+-   */
+-  fun clone(): Session {
+-    checkIsAlive()
+-    return Session(LiteRtLmJni.nativeCloneSession(handle))
 +  private fun fail(error: Throwable) {
 +    terminal = true
 +    lifecycle.poison()
@@ -3591,17 +3613,20 @@ index 7731217e1683aad9019f741af4f489708748cfea..a6674144f32a89383dc6b9cd4c103291
 +    try { callback.onError(error) } catch (_: Throwable) {
 +      // Never recurse into onError or leak its exception onto the native worker.
 +    }
-+  }
-+
+   }
+ 
+-  /** Throws [IllegalStateException] if the session is not alive. */
+-  private fun checkIsAlive() {
+-    check(isAlive) { "Session is not alive." }
 +  override fun onNext(response: String) = dispatch { callback.onNext(response) }
 +  override fun onDone() = dispatch { terminal = true; callback.onDone() }
 +  override fun onError(statusCode: Int, message: String) = dispatch {
 +    fail(if (statusCode == 1) CancellationException(message)
 +      else LiteRtLmJniException("Status Code: $statusCode. Message: $message"))
-   /**
-    * Clones the current session into a new [Session] instance sharing the current KV cache state and
-    * configuration.
-@@ -188,6 +298,29 @@ sealed class InputData {
+   }
+ }
+ 
+@@ -188,6 +293,29 @@
     */
    // TODO(b/439003966): add Android-friendly methods to create image input data.
    data class Image(val bytes: ByteArray) : InputData()

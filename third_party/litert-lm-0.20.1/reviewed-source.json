@@ -3,7 +3,7 @@
   "upstream_url": "https://github.com/google-ai-edge/LiteRT-LM.git",
   "sdk_commit": "e88157cd09316fbc8d55956c9e46a05c61c31f42",
   "litert_commit": "28e1e805d5abc7ecd1951f8cf0fbde739cd6f709",
-  "patch_sha256": "5a67d41d1872ef4f0406864284db901dc4089c744e6a7bd5049b3209d42b85b9",
+  "patch_sha256": "c61ccfd39350ab188ad22454b8ea9fcc4e479ac3ec5a33deebdbbe5098e045c8",
   "files": {
     "experimental/native_audio_owner_20261006/BUILD": "8bd8c8cb0c2dff8b97eb9831c50a41ec82f43142e27fe1aa62186c3a3c891cc7",
     "experimental/native_audio_owner_20261006/lifecycle_tests.cc": "75c4aa2fba26ca4e5e1d0a7a3e0b9bdaef94e1179efcc0e063d24288f8b02a1b",
@@ -22,7 +22,7 @@
     "kotlin/java/com/google/ai/edge/litertlm/Message.kt": "4ec5c70c4522c5cc66da94d7c283076f4a3bbd16844c8d4a63c812dcb5b6da93",
     "kotlin/java/com/google/ai/edge/litertlm/PreprocessedAudio.kt": "9ce0301ede3604ef6c5cc8674dac0397c26e49df5b5a59d531c205f1076810c8",
     "kotlin/java/com/google/ai/edge/litertlm/PreprocessedImage.kt": "96947997a047a06363c6b148e0462c775fea03873ce99957ad53661e8344740f",
-    "kotlin/java/com/google/ai/edge/litertlm/Session.kt": "eeaee1370664a4686d25245fb7d4ac1f475a7252a1a4f76d9683e7d21e5374ae",
+    "kotlin/java/com/google/ai/edge/litertlm/Session.kt": "2a77f810129294e78f42c4f1220a7b0da0fc4d0fd77d1bb64707fe599f19b00a",
     "kotlin/java/com/google/ai/edge/litertlm/jni/BUILD": "189db78d11bf11069a9c69553e84b637d323a71180f09615e418dc91ab05e39e",
     "kotlin/java/com/google/ai/edge/litertlm/jni/litertlm.cc": "e87bd9b8128f21cc3e58524b83e03706f47d9f14ee97cbf60387ff59103b00f3",
     "runtime/components/embedding_lookup/BUILD": "c99429ab5cd752e26f7905f8284d7404bd18b8615b5594aaaa9a5387c32c7690",
