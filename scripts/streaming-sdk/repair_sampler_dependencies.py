@@ -24,6 +24,22 @@ OUTPUTS = {
     'libLiteRtTopKWebGpuSampler.so': '932632f79393440cc9e9ec83248a59191b0949db6dd81284fdabacf73ed3c92b',
 }
 METADATA = {'.dynamic', '.dynstr', '.note.android.ident', '.note.gnu.build-id'}
+# AArch64 dynamic relocations whose writes are fully covered by the target LOAD
+# check below. COPY (1024) is deliberately excluded: its write size is symbol
+# dependent. TLSDESC (1031) writes a 16-byte descriptor; all other admitted
+# non-NONE kinds write one 8-byte slot.
+REVIEWED_RELOCATION_WIDTHS = {
+    0: 0,       # R_AARCH64_NONE
+    257: 8,     # R_AARCH64_ABS64
+    1025: 8,    # R_AARCH64_GLOB_DAT
+    1026: 8,    # R_AARCH64_JUMP_SLOT
+    1027: 8,    # R_AARCH64_RELATIVE
+    1028: 8,    # R_AARCH64_TLS_DTPMOD64
+    1029: 8,    # R_AARCH64_TLS_DTPREL64
+    1030: 8,    # R_AARCH64_TLS_TPREL64
+    1031: 16,   # R_AARCH64_TLSDESC (two-word descriptor)
+    1032: 8,    # R_AARCH64_IRELATIVE
+}
 
 
 def sha(data):
@@ -154,6 +170,32 @@ def dynamic_relocations(elf):
     return relocations
 
 
+def all_dynamic_relocations(elf):
+    relocations = dynamic_relocations(elf)
+    if '.rela.plt' in elf.sections:
+        data = elf.content('.rela.plt')
+        need(len(data) % 24 == 0, 'Malformed PLT relocations')
+        relocations += [(offset, info) for offset, info, _ in struct.iter_unpack('<QQq', data)]
+    return relocations
+
+
+def relocation_audit(elf):
+    """Return kind counts and any targets outside original writable LOADs."""
+    relocations = all_dynamic_relocations(elf)
+    counts = {}
+    violations = []
+    for offset, info in relocations:
+        kind = info & 0xffffffff
+        counts[kind] = counts.get(kind, 0) + 1
+        width = REVIEWED_RELOCATION_WIDTHS.get(kind)
+        if width is None:
+            continue
+        if width and not any(p[0] == 1 and p[1] & 2 and p[3] <= offset and
+                             offset + width <= p[3] + p[6] for p in elf.ph):
+            violations.append({'kind': kind, 'offset': offset, 'width': width})
+    return counts, violations
+
+
 class Elf:
     def __init__(self, data):
         self.data = data
@@ -278,16 +320,13 @@ def harden_and_verify(original, patched):
     for name in before.sections:
         if 'rel' in name and before.section(name)[1] in {4, 9, 19, 0x60000001, 0x60000002}:
             need(before.content(name) == after.content(name), 'Relocation bytes changed')
-    relocations = dynamic_relocations(before)
-    plt = before.content('.rela.plt')
-    need(len(plt) % 24 == 0, 'Malformed PLT relocations')
-    relocations += [(offset, info) for offset, info, _ in struct.iter_unpack('<QQq', plt)]
-    for offset, info in relocations:
-        kind = info & 0xffffffff
-        need(kind in {0, 257, 1025, 1026, 1027}, 'Unreviewed ARM64 relocation kind')
-        if kind:
-            need(any(p[1] & 2 and p[3] <= offset and offset+8 <= p[3]+p[6] for p in old_loads),
-                 'Relocation target outside original writable storage')
+    relocations = all_dynamic_relocations(before)
+    histogram, violations = relocation_audit(before)
+    unreviewed = sorted(kind for kind in histogram if kind not in REVIEWED_RELOCATION_WIDTHS)
+    need(not unreviewed and not violations,
+         f'ARM64 relocation audit failed: unreviewed_kinds={unreviewed}; '
+         f'all_kind_counts={dict(sorted(histogram.items()))}; '
+         f'target_range_violations={violations}')
     need(before.content('.note.android.ident') == after.content('.note.android.ident') and
          before.content('.note.gnu.build-id') == after.content('.note.gnu.build-id'), 'Original notes changed')
     output = bytearray(patched)

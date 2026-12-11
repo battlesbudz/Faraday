@@ -27,6 +27,23 @@ in producer CI run 48734395923: SHA-256
 `SHT_RELA` entries, and ELF64 `SHT_RELR` address/bitmap entries. Each decoded RELR
 target is verified as `R_AARCH64_RELATIVE` (1027).
 
+The reviewed AArch64 dynamic relocation set is `NONE` (0), `ABS64` (257),
+`GLOB_DAT` (1025), `JUMP_SLOT` (1026), `RELATIVE` (1027), `TLS_DTPMOD64`
+(1028), `TLS_DTPREL64` (1029), `TLS_TPREL64` (1030), `TLSDESC` (1031), and
+`IRELATIVE` (1032). `COPY` (1024) remains forbidden because its write size is
+symbol dependent and cannot be bounded by a fixed slot check. The TLS value,
+symbol, relative, and IRELATIVE relocations write one 8-byte slot at `r_offset`;
+`NONE` writes nothing. `TLSDESC` is the exception to the single-slot shape: the
+canonical AArch64 relocation writes a two-word, 16-byte descriptor at
+`r_offset`, so the verifier checks the entire 16-byte range. Every nonzero
+reviewed relocation's complete write range must fit inside an original writable
+`PT_LOAD`. The added metadata `PT_LOAD` is read-only and begins above the end of
+all original allocations, so no relocation can target the added metadata; the
+same original writable `PT_LOAD` range check enforces that invariant. On an
+unreviewed kind, diagnostics include a combined count histogram for all kinds
+from both samplers and identify every target-range violation by sampler, kind,
+offset, and write width.
+
 PatchELF 0.18.0 is obtained from its official pinned NixOS release, with archive
 and executable hashes in `patchelf-tool.json`. It is a GPL-3.0-or-later host build
 tool, not an APK/AAR payload. Its license is

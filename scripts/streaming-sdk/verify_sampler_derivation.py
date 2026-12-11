@@ -6,7 +6,8 @@ import struct
 import tempfile
 
 from repair_sampler_dependencies import (Elf, TARGETS, TARGET_BYTES, OUTPUTS,
-    TOOL_SHA256, harden_and_verify, repair, sha)
+    TOOL_SHA256, harden_and_verify, repair, sha, relocation_audit,
+    REVIEWED_RELOCATION_WIDTHS)
 
 
 def verify(input_dir, tool):
@@ -15,6 +16,7 @@ def verify(input_dir, tool):
         # Fingerprint and attempt the exact transform for both inputs before
         # enforcing any pin. This makes one CI failure useful for the next run.
         reports, failures = {}, []
+        combined_relocation_counts, combined_target_violations = {}, []
         try:
             tool_sha = sha(tool.read_bytes())
             tool_error = None
@@ -40,6 +42,23 @@ def verify(input_dir, tool):
                       'expected_input_sha256': TARGETS[name],
                       'expected_input_bytes': TARGET_BYTES.get(name)}
             reports[name] = report
+            try:
+                counts, violations = relocation_audit(Elf(original))
+                report['relocation_kind_counts'] = dict(sorted(counts.items()))
+                report['relocation_target_violations'] = violations
+                for kind, count in counts.items():
+                    combined_relocation_counts[kind] = combined_relocation_counts.get(kind, 0) + count
+                combined_target_violations.extend(
+                    [{'sampler': name, **violation} for violation in violations])
+                unreviewed = sorted(kind for kind in counts if kind not in REVIEWED_RELOCATION_WIDTHS)
+                if unreviewed:
+                    failures.append(f'{name} unreviewed ARM64 relocation kinds={unreviewed}')
+                if violations:
+                    failures.append(f'{name} relocation target-range violations='
+                                    f'{json.dumps(violations, sort_keys=True)}')
+            except Exception as error:
+                report['relocation_audit_unavailable'] = f'{type(error).__name__}: {error}'
+                failures.append(f'{name} relocation audit unavailable: {type(error).__name__}: {error}')
             if input_sha != TARGETS[name] or (name in TARGET_BYTES and len(original) != TARGET_BYTES[name]):
                 failures.append(f'{name} input: observed sha256={input_sha} bytes={len(original)}; '
                     f'expected sha256={TARGETS[name]} bytes={TARGET_BYTES.get(name, "not pinned")}')
@@ -74,7 +93,11 @@ def verify(input_dir, tool):
             details = '\n'.join(failures)
             inventory = json.dumps(reports, sort_keys=True)
             raise ValueError('Sampler derivation pin audit failed; no output accepted.\n'
-                             + details + '\nObserved sampler inventory: ' + inventory)
+                             + details + '\nAll sampler relocation kind counts: '
+                             + json.dumps(dict(sorted(combined_relocation_counts.items())))
+                             + '\nAll sampler relocation target-range violations: '
+                             + json.dumps(combined_target_violations, sort_keys=True)
+                             + '\nObserved sampler inventory: ' + inventory)
 
         for name in TARGETS:
             original = (input_dir / name).read_bytes()
