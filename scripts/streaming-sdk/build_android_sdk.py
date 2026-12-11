@@ -18,8 +18,8 @@ import urllib.request
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-SDK_PIN = 'b2f686e2ed4718fb84ec398a61dd59ca0f0aff27'
-LITERT_PIN = '26895c9fbcc25c43faa8c1a98cd1fd28951602c3'
+SDK_PIN = 'e88157cd09316fbc8d55956c9e46a05c61c31f42'
+LITERT_PIN = '28e1e805d5abc7ecd1951f8cf0fbde739cd6f709'
 BAZEL = {'filename': 'bazel-7.6.1-linux-x86_64', 'bytes': 57509759,
          'sha256': 'ac6249d1192aea9feaf49dfee2ab50c38cee2454b00cf29bbec985a11795c025',
          'url': 'https://github.com/bazelbuild/bazel/releases/download/7.6.1/bazel-7.6.1-linux-x86_64'}
@@ -96,9 +96,18 @@ def prepare_patchelf(downloads):
 
 def checked_overlay(text):
     old = 'android_ndk_repository(name = "androidndk")'
-    if text.count(old) != 1:
-        raise ValueError('NDK declaration changed; re-review API30 overlay')
-    return text.replace(old, 'android_ndk_repository(name = "androidndk", api_level = 30)')
+    if text.count(old) == 1:
+        return text.replace(old, 'android_ndk_repository(name = "androidndk", api_level = 30)')
+    current = """maybe(
+    android_ndk_repository,
+    name = "androidndk",
+    path = ANDROID_NDK_PATH,
+)"""
+    if text.count(current) == 1:
+        replacement = current.replace('    path = ANDROID_NDK_PATH,',
+                                      '    path = ANDROID_NDK_PATH,\n    api_level = 30,')
+        return text.replace(current, replacement)
+    raise ValueError('NDK declaration changed; re-review API30 overlay')
 
 
 def checked_owner_overlay(text):
@@ -233,11 +242,6 @@ def main():
         download(pin, repo / pin['path'])
     patchelf, patchelf_pin = prepare_patchelf(downloads)
     sampler_contract = out / 'sampler-dependency-contract.json'
-    run([sys.executable, HERE / 'verify_sampler_derivation.py', '--input-dir', repo / 'prebuilt/android_arm64',
-         '--tool', patchelf, '--out', sampler_contract], timeout=60)
-    sampler_checks = json.loads(sampler_contract.read_text())
-    if sampler_checks.get('passed') is not True or sampler_checks.get('check_count') != 24:
-        raise ValueError('Sampler dependency derivation contracts did not pass completely')
     download(BAZEL, downloads / BAZEL['filename'])
     bazel = downloads / BAZEL['filename']
     bazel.chmod(0o755)
@@ -245,7 +249,7 @@ def main():
     for pin in kotlin_pins:
         download(pin, downloads / pin['filename'])
     base_pin = json.loads((HERE / 'official-litert-aar-metadata.json').read_text())
-    base = downloads / 'litertlm-android-0.18.0.aar'
+    base = downloads / 'litertlm-android-0.20.1.aar'
     download(base_pin, base)
     receipt = {'sdk_commit': SDK_PIN, 'litert_commit': LITERT_PIN,
                'reviewed_patch_sha256': args.patch_sha256,
@@ -258,6 +262,9 @@ def main():
                'native_api': 30, 'ndk_revision': '28.1.13356709', 'bazel': BAZEL,
                'java': version.strip(), 'host_clang': subprocess.check_output([cc, '--version'], text=True).strip(),
                'kotlin_dependencies': kotlin_pins, 'runtime_prebuilts': prebuilts,
+               'source_built_runtime_roots': ['//runtime/components:top_k_opencl_sampler_so', '//runtime/components:top_k_webgpu_sampler_so', '//runtime/executor:default_gpu_accelerator',
+                                                '@litert//litert/runtime/accelerators/gpu:ml_drift_cl_gl_accelerator_so',
+                                                '@litert//litert/runtime/accelerators/gpu:ml_drift_webgpu_accelerator_so'],
                'sampler_dependency_tool': patchelf_pin,
                'sampler_dependency_contract': sampler_checks,
                'sampler_dependency_recipe_sha256': {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest()
@@ -271,8 +278,18 @@ def main():
          '--host_jvm_args=-Xmx2048m', 'build', '--config=android_arm64', f'--jobs={args.jobs}',
          '--local_resources=memory=6144', '--remote_executor=', '--remote_cache=', '--noremote_upload_local_results',
          f'--repo_env=CC={cc}', f'--repo_env=CXX={cxx}',
+         '--define=litert_runtime_link_mode=dynamic',
          '--linkopt=-Wl,-z,max-page-size=16384', '--linkopt=-Wl,-z,common-page-size=16384',
-         '//kotlin/java/com/google/ai/edge/litertlm/jni:litertlm_jni', owner_inventory['normal_target']], repo, env)
+         '//kotlin/java/com/google/ai/edge/litertlm/jni:litertlm_jni', owner_inventory['normal_target'],
+         '//runtime/components:top_k_opencl_sampler_so', '//runtime/components:top_k_webgpu_sampler_so',
+         '//runtime/executor:default_gpu_accelerator',
+                                                '@litert//litert/runtime/accelerators/gpu:ml_drift_cl_gl_accelerator_so',
+                                                '@litert//litert/runtime/accelerators/gpu:ml_drift_webgpu_accelerator_so'], repo, env)
+    run([sys.executable, HERE / 'verify_sampler_derivation.py', '--input-dir',
+         repo / 'bazel-bin/runtime/components', '--tool', patchelf, '--out', sampler_contract], timeout=60)
+    sampler_checks = json.loads(sampler_contract.read_text())
+    if sampler_checks.get('passed') is not True or sampler_checks.get('check_count') != 24:
+        raise ValueError('Sampler dependency derivation contracts did not pass completely')
     classes = out / 'kotlin-classes'
     classes.mkdir()
     compiler_cp = ':'.join(str(downloads / p['filename']) for p in kotlin_pins)
@@ -294,9 +311,9 @@ def main():
     command = [sys.executable, HERE / 'package_android_aar.py', '--base-aar', base, '--classes-jar', classes_jar,
                '--ndk', ndk, '--page-auditor', args.page_auditor.resolve(), '--source-receipt', source_receipt,
                '--patchelf', patchelf,
-               '--out', out / 'litertlm-android-0.18.0-sealed-audio-arm64.aar']
+               '--out', out / 'litertlm-android-0.20.1-sealed-audio-arm64.aar']
     owner_native = repo / 'bazel-bin/experimental/native_audio_owner_jni_20261006'
-    for path in [native, owner_native, repo / 'prebuilt/android_arm64', *solib]:
+    for path in [native, owner_native, repo / 'prebuilt/android_arm64', repo / 'bazel-bin/runtime/components', repo / 'bazel-bin/runtime/executor', *solib]:
         command += ['--native-directory', path]
     run(command)
 

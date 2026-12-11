@@ -57,9 +57,7 @@ internal object EmbeddingGpuProbeRunner {
             }
         }
         for ((index, variant) in EmbeddingGpuProbeMatrix.variants.withIndex()) {
-            val cacheRoot = if (variant.cacheLocation == "filesDir/models/embedding-gpu-probe") {
-                File(app.filesDir, "models/embedding-gpu-probe")
-            } else File(app.cacheDir, "embedding-gpu-probe")
+            val cacheRoot = File(app.cacheDir, "embedding-gpu-probe")
             val cache = if (variant.cache) File(cacheRoot, variant.id) else null
             val gemmaPath = File(app.filesDir, "models/gemma-4-E2B-it.litertlm")
             // Exact compiled-cache directory the working Gemma path uses (ModelStore: models/<spec.id>).
@@ -177,9 +175,6 @@ internal object EmbeddingGpuProbeRunner {
                 variant.maxInputLength?.let { putInt("maxInputLength", it) }
                 putString("activation", null)
                 putString("backend", variant.backend)
-                putBoolean("benchmarkFlag", variant.benchmarkFlag)
-                putBoolean("mainThread", variant.mainThread)
-                putBoolean("modelFd", variant.modelFd)
                 putBoolean("afterGemma", variant.afterGemma)
                 putString("gemmaPath", gemmaPath.absolutePath)
                 putString("gemmaCachePath", gemmaCachePath.absolutePath)

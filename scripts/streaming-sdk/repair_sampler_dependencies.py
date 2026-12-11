@@ -8,6 +8,9 @@ from pathlib import Path
 import struct
 import subprocess
 
+# 0.20.1 builds sampler inputs from source; the checked hashes below remain
+# last-known 0.18.0 values until pinned CI can produce reviewed 0.20.1 bytes.
+# Do not replace them with unverified values or bypass this equality check.
 PROVIDER = 'liblitertlm_jni.so'
 TOOL_SHA256 = 'b699cb82300dfd08ea6c895d8829b46bea970cfa737fa34188d8256ca89404e5'
 TARGETS = {
@@ -230,7 +233,9 @@ def harden_and_verify(original, patched):
 def repair(source, destination, tool):
     source, destination, tool = Path(source), Path(destination), Path(tool)
     original = source.read_bytes()
-    need(source.name in TARGETS and sha(original) == TARGETS[source.name], 'Sampler input pin mismatch')
+    observed_sha = sha(original)
+    need(source.name in TARGETS and observed_sha == TARGETS[source.name],
+         f'Sampler input pin mismatch: {source.name} sha256={observed_sha} bytes={len(original)}')
     need(sha(tool.read_bytes()) == TOOL_SHA256, 'PatchELF tool pin mismatch')
     need(not destination.exists(), 'Derived output must be fresh')
     destination.write_bytes(original)
@@ -238,7 +243,9 @@ def repair(source, destination, tool):
                     str(destination.resolve())], check=True, timeout=20)
     rewritten = destination.read_bytes()
     final, receipt = harden_and_verify(original, rewritten)
-    need(sha(final) == OUTPUTS[source.name], 'Derived sampler output pin mismatch')
+    final_sha = sha(final)
+    need(final_sha == OUTPUTS[source.name],
+         f'Derived sampler output pin mismatch: {source.name} sha256={final_sha} bytes={len(final)}')
     destination.write_bytes(final)
     receipt.update(input_sha256=sha(original), input_bytes=len(original),
         intermediate_sha256=sha(rewritten), output_sha256=sha(final), output_bytes=len(final),

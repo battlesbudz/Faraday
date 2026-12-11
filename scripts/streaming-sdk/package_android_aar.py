@@ -20,7 +20,10 @@ from repair_sampler_dependencies import TARGETS as SAMPLERS, PROVIDER, repair
 
 HERE = Path(__file__).resolve().parent
 OWNER = json.loads((HERE / 'native-owner-production.json').read_text())
-ROOTS = ['liblitertlm_jni.so', OWNER['normal_library']] + [Path(x['path']).name for x in json.loads((HERE / 'android-prebuilts.json').read_text())]
+ROOTS = (['liblitertlm_jni.so', OWNER['normal_library']]
+         + [Path(x['path']).name for x in json.loads((HERE / 'android-prebuilts.json').read_text())]
+         + ['libLiteRtTopKOpenClSampler.so', 'libLiteRtTopKWebGpuSampler.so',
+            'libLiteRtGpuAccelerator.so', 'libLiteRtWebGpuAccelerator.so'])
 
 
 def sha256(path):
@@ -106,12 +109,17 @@ def class_methods(data):
 def validate_owner_exports(exports):
     expected = set(OWNER['owner_jni_exports'])
     if set(exports) != expected:
-        raise ValueError('Owner JNI exports do not exactly match the reviewed production methods')
+        raise ValueError('Owner JNI exports do not exactly match the reviewed production methods: '
+                         f'expected={len(expected)} observed={len(exports)} '
+                         f'missing={sorted(expected-set(exports))} extra={sorted(set(exports)-expected)}')
 
 
 def validate_sdk_exports(exports):
-    if set(exports) != set(OWNER['sdk_jni_exports']):
-        raise ValueError('SDK JNI exports do not exactly match the frozen checked lifecycle ABI')
+    expected = set(OWNER['sdk_jni_exports'])
+    if set(exports) != expected:
+        raise ValueError('SDK JNI exports do not exactly match the frozen checked lifecycle ABI: '
+                         f'expected={len(expected)} observed={len(exports)} '
+                         f'missing={sorted(expected-set(exports))} extra={sorted(set(exports)-expected)}')
 
 
 def inspect_classes(data):
@@ -119,10 +127,18 @@ def inspect_classes(data):
     owner_classes = set(OWNER['owner_classes'])
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         names = archive.namelist()
-        if len(names) != len(set(names)) or not required <= set(names):
-            raise ValueError('Incomplete or duplicate SDK/owner class set')
-        if {n for n in names if n.endswith('.class')} != required:
-            raise ValueError('SDK class outside explicit production allowlist')
+        if len(names) != len(set(names)):
+            duplicates = sorted({n for n in names if names.count(n) > 1})
+            raise ValueError(f'Duplicate SDK/owner class entries: observed_class_count={len([n for n in names if n.endswith(".class")])} duplicates={duplicates}')
+        actual_classes = {n for n in names if n.endswith('.class')}
+        if not required <= set(names):
+            raise ValueError('Incomplete SDK/owner class set: '
+                             f'expected_class_count={len(required)} observed_class_count={len(actual_classes)} '
+                             f'missing={sorted(required-set(names))}')
+        if actual_classes != required:
+            raise ValueError('SDK class outside explicit production allowlist: '
+                             f'expected_class_count={len(required)} observed_class_count={len(actual_classes)} '
+                             f'unexpected={sorted(actual_classes-required)}')
         for name in names:
             basename = Path(name).name
             if name.endswith('.so') or (name.endswith('.class') and any(
@@ -138,8 +154,14 @@ def inspect_classes(data):
                 if name.endswith('/LiteRtLmJni.class'):
                     methods = class_methods(content)
                     native = [m for m in methods if m['native']]
-                    if {m['name']: m['descriptor'] for m in native} != OWNER['sdk_jni_methods'] or len(native) != len(OWNER['sdk_jni_methods']):
-                        raise ValueError('SDK native method descriptor drift, including checked Session/Conversation ABI')
+                    actual_methods = {m['name']: m['descriptor'] for m in native}
+                    if actual_methods != OWNER['sdk_jni_methods'] or len(native) != len(OWNER['sdk_jni_methods']):
+                        expected_methods = OWNER['sdk_jni_methods']
+                        raise ValueError('SDK native method descriptor drift, including checked Session/Conversation ABI: '
+                                         f'expected={len(expected_methods)} observed={len(native)} '
+                                         f'missing={sorted(set(expected_methods)-set(actual_methods))} '
+                                         f'extra={sorted(set(actual_methods)-set(expected_methods))} '
+                                         f'descriptor_mismatch={sorted(k for k in set(actual_methods)&set(expected_methods) if actual_methods[k] != expected_methods[k])}')
                 if name in owner_classes:
                     methods = class_methods(content)
                     if any(any(marker in method['name'] for marker in ('Test', 'Fake', 'LifecycleTest')) for method in methods):
@@ -147,7 +169,11 @@ def inspect_classes(data):
                     if name.endswith('/NativeAudioOwnerJni.class'):
                         actual = {m['name']: m['descriptor'] for m in methods if m['native'] and m['static']}
                         if actual != OWNER['owner_jni_methods'] or sum(m['native'] for m in methods) != len(OWNER['owner_jni_methods']):
-                            raise ValueError('Owner native class does not have exactly the reviewed static native methods')
+                            expected_methods = OWNER['owner_jni_methods']
+                            raise ValueError('Owner native class does not have exactly the reviewed static native methods: '
+                                             f'expected={len(expected_methods)} observed={sum(m["native"] for m in methods)} '
+                                             f'missing={sorted(set(expected_methods)-set(actual))} '
+                                             f'extra={sorted(set(actual)-set(expected_methods))}')
     return {'required_owner_classes': sorted(owner_classes), 'owner_jni_methods': OWNER['owner_jni_methods']}
 
 

@@ -1,14 +1,19 @@
 # Android sampler dependency derivation
 
-The exact LiteRT-LM 0.16 Android OpenCL and WebGPU TopK sampler prebuilts import
+LiteRT-LM 0.20.1 no longer ships the OpenCL and WebGPU TopK samplers as Android
+arm64 prebuilts. The producer builds `libLiteRtTopKOpenClSampler.so` and
+`libLiteRtTopKWebGpuSampler.so` from the pinned source targets. Those outputs import
 `kLiteRtRuntimeBuiltin` without declaring the library that provides it. The
 reviewed source-built `liblitertlm_jni.so` exports this table. Build 1135's actual
 native-load gate failed on all five Android profiles, including API 30 and the
 16 KB profile. This is also described in the upstream report
 <https://github.com/google-ai-edge/LiteRT-LM/issues/3000>.
 
-The package recipe verifies the original upstream LFS hashes, then derives fresh
-copies with an explicit `DT_NEEDED` entry for `liblitertlm_jni.so`. The original
+The package recipe verifies exact input identities, then derives fresh copies with
+an explicit `DT_NEEDED` entry for `liblitertlm_jni.so`. The 0.20.1 source-built
+input and output hash pins must be refreshed from the first successful pinned CI
+build; the current legacy hash values fail closed and cannot be accepted as 0.20.1
+evidence. CI will report `Sampler input pin mismatch` until those pins are reviewed. The original
 files remain untouched. Both derived outputs have fixed SHA-256 pins. No sampler
 instructions, constant data, symbol ABI or relocation contents change. This
 explicit plugin-to-JNI dependency is a narrow packaging compatibility measure;

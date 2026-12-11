@@ -1,0 +1,16 @@
+# LiteRT-LM 0.20.1 reviewed source delta
+
+Upstream: https://github.com/google-ai-edge/LiteRT-LM
+
+- SDK commit: `e88157cd09316fbc8d55956c9e46a05c61c31f42`
+- LiteRT dependency: `28e1e805d5abc7ecd1951f8cf0fbde739cd6f709`
+- Source patch and every changed file SHA256: `reviewed-source.json`
+- Upstream license: `LICENSE` (Apache 2.0)
+
+`PATCH.diff` contains the frozen runtime projected-audio path, native PCM owner, normal owner JNI binding, observational timing, checked Session/Conversation lifecycle changes, and focused source regression tests. It contains no model weights, materialized Git-LFS objects, host binaries, compiled classes, or research scratch logs.
+
+Apply only to the exact upstream commit. The source manifest validates every resulting changed file before compilation. The producer applies two checked transformations after source verification: API30 on the reviewed Android NDK repository declaration, and Android-only static linking for the normal native-owner JNI target.
+
+0.20.1 provides only `libGemmaModelConstraintProvider.so` and `libwebgpu_dawn.so` as Android arm64 prebuilts. TopK sampler shared libraries are built from `//runtime/components:top_k_opencl_sampler_so` and `//runtime/components:top_k_webgpu_sampler_so`; the dynamic GPU accelerator is supplied by the pinned LiteRT dependency through `//runtime/executor:default_gpu_accelerator`. Include runtime outputs as explicit roots and verify their complete DT_NEEDED closure.
+
+The official AAR license and third-party notices are retained. This candidate is not proof of Android execution, GPU initialization, trained-model quality, or physical audio.
