@@ -7,16 +7,28 @@ import org.junit.Test
 import java.nio.file.Files
 
 class EmbeddingGpuProbeStateTest {
-    @Test fun matrixHasExactOrderedGpuVariants() {
+    @Test fun matrixTwoHasExactOrderedControlAndGpuVariants() {
         assertEquals(listOf(
-            "current-8192-nocache-default", "len1024-nocache-default", "len8192-cache-default",
-            "len1024-cache-default", "len1024-cache-float32", "len1024-cache-float16",
-            "len-omitted-cache-default", "len512-cache-default",
+            "cpu-control-len1024-cache", "gpu-len128-cache", "gpu-len1024-filescache",
+            "gpu-benchmark-flag-len1024-cache", "gpu-main-thread-len1024-cache",
+            "gpu-modelfd-len1024-cache", "gpu-after-gemma-len1024-cache",
         ), EmbeddingGpuProbeMatrix.variants.map { it.id })
-        assertEquals(listOf(8192, 1024, 8192, 1024, 1024, 1024, null, 512), EmbeddingGpuProbeMatrix.variants.map { it.maxInputLength })
-        assertEquals(listOf(false, false, true, true, true, true, true, true), EmbeddingGpuProbeMatrix.variants.map { it.cache })
-        assertTrue(EmbeddingGpuProbeMatrix.variants.all { it.summary().contains("backend=GPU") })
-        assertEquals(listOf(null, null, null, null, "FLOAT32", "FLOAT16", null, null), EmbeddingGpuProbeMatrix.variants.map { it.activation })
+        assertEquals("embedding-gpu-matrix-2", EmbeddingGpuProbeMatrix.VERSION)
+        assertEquals(listOf(1024, 128, 1024, 1024, 1024, 1024, 1024), EmbeddingGpuProbeMatrix.variants.map { it.maxInputLength })
+        assertTrue(EmbeddingGpuProbeMatrix.variants.all { it.cache })
+        assertEquals(1, EmbeddingGpuProbeMatrix.variants.count { it.backend == "CPU" })
+        assertEquals("CPU-CONTROL (diagnostic only)", EmbeddingGpuProbeMatrix.variants.first().summary().substringAfter("backend=").substringBefore(","))
+        assertTrue(EmbeddingGpuProbeMatrix.variants.drop(1).all { it.backend == "GPU" && it.summary().contains("backend=GPU") })
+        assertTrue(EmbeddingGpuProbeMatrix.variants.first().summary().contains("maxInputLength=1024,cache=fresh-cacheDir"))
+        assertTrue(EmbeddingGpuProbeMatrix.variants[1].summary().contains("maxInputLength=128"))
+        assertTrue(EmbeddingGpuProbeMatrix.variants[2].summary().contains("cache=fresh-filesDir/models/embedding-gpu-probe"))
+        assertTrue(EmbeddingGpuProbeMatrix.variants[3].summary().contains("benchmarkFlag=true"))
+        assertTrue(EmbeddingGpuProbeMatrix.variants[4].summary().contains("thread=main"))
+        assertTrue(EmbeddingGpuProbeMatrix.variants[5].summary().contains("modelSource=modelFd"))
+        assertTrue(EmbeddingGpuProbeMatrix.variants[6].summary().contains("afterGemma=gpu-initialized"))
+        val oldFingerprint = "1+2|${EmbeddingModelCatalog.default.id}|${EmbeddingModelCatalog.default.expectedSha256}|embedding-gpu-matrix-1"
+        val newFingerprint = "1+2|${EmbeddingModelCatalog.default.id}|${EmbeddingModelCatalog.default.expectedSha256}|${EmbeddingGpuProbeMatrix.VERSION}"
+        assertFalse(EmbeddingGpuProbeState.isCompleteFor(EmbeddingGpuProbeState(status = "complete", fingerprint = oldFingerprint), newFingerprint))
     }
 
     @Test fun stateRoundTripsCompletionFingerprintAndExitEvidence() {

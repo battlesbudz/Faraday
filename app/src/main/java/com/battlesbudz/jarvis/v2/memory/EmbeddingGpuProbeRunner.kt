@@ -57,12 +57,19 @@ internal object EmbeddingGpuProbeRunner {
             }
         }
         for ((index, variant) in EmbeddingGpuProbeMatrix.variants.withIndex()) {
-            val cache = if (variant.cache) File(app.cacheDir, "embedding-gpu-probe/${variant.id}") else null
+            val cacheRoot = if (variant.cacheLocation == "filesDir/models/embedding-gpu-probe") {
+                File(app.filesDir, "models/embedding-gpu-probe")
+            } else File(app.cacheDir, "embedding-gpu-probe")
+            val cache = if (variant.cache) File(cacheRoot, variant.id) else null
+            val gemmaPath = File(app.filesDir, "models/gemma-4-E2B-it.litertlm")
+            // Exact compiled-cache directory the working Gemma path uses (ModelStore: models/<spec.id>).
+            val gemmaCachePath = File(app.filesDir, "models/Gemma-4-E2B-it")
             update(index) { it.copy(outcome = "running", elapsedMs = null, lastStage = "bind_start", reason = persistenceFailure, exitEvidence = null) }
             val attemptStart = SystemClock.elapsedRealtime()
             val result = runCatching {
                 if (cache != null) { cache.deleteRecursively(); check(cache.mkdirs() || cache.isDirectory) { "Cannot create probe cache" } }
-                attempt(app, store.fileFor(spec), cache, variant, spec.outputDimension) { newStage ->
+                if (variant.afterGemma) check(gemmaCachePath.mkdirs() || gemmaCachePath.isDirectory) { "Cannot create Gemma cache directory" }
+                attempt(app, store.fileFor(spec), cache, variant, spec.outputDimension, gemmaPath, gemmaCachePath) { newStage ->
                     update(index) { it.copy(lastStage = newStage) }
                 }
             }.getOrElse { AttemptResult("bind_failed", null, "cache_or_bind", clean("${it.javaClass.simpleName}: ${it.message}"), null) }
@@ -98,7 +105,7 @@ internal object EmbeddingGpuProbeRunner {
 
     private data class AttemptResult(val outcome: String, val elapsed: Long?, val stage: String?, val reason: String?, val pid: Int? = null, val exitEvidence: String? = null, val binderDied: AtomicBoolean = AtomicBoolean(false), val processGone: AtomicBoolean = AtomicBoolean(false), val serviceBound: AtomicBoolean = AtomicBoolean(false))
 
-    private fun attempt(context: Context, model: File, cache: File?, variant: EmbeddingGpuProbeVariant, dimension: Int, onStage: (String) -> Unit): AttemptResult {
+    private fun attempt(context: Context, model: File, cache: File?, variant: EmbeddingGpuProbeVariant, dimension: Int, gemmaPath: File, gemmaCachePath: File, onStage: (String) -> Unit): AttemptResult {
         val thread = HandlerThread("EmbeddingGpuProbeClient").apply { start() }
         val stageLock = Any()
         var stage: String? = null
@@ -168,10 +175,19 @@ internal object EmbeddingGpuProbeRunner {
                 putString("variantId", variant.id); putString("modelPath", model.absolutePath); putString("cachePath", cache?.absolutePath.orEmpty())
                 putInt("dimension", dimension); putBoolean("hasLength", variant.maxInputLength != null)
                 variant.maxInputLength?.let { putInt("maxInputLength", it) }
-                putString("activation", variant.activation)
+                putString("activation", null)
+                putString("backend", variant.backend)
+                putBoolean("benchmarkFlag", variant.benchmarkFlag)
+                putBoolean("mainThread", variant.mainThread)
+                putBoolean("modelFd", variant.modelFd)
+                putBoolean("afterGemma", variant.afterGemma)
+                putString("gemmaPath", gemmaPath.absolutePath)
+                putString("gemmaCachePath", gemmaCachePath.absolutePath)
             }
             try { remote.send(request) } catch (_: Throwable) { return AttemptResult("process_died", SystemClock.elapsedRealtime() - overallStart, "handshake", "Probe process died before attempt", pid, binderDied = dead, processGone = processGone, serviceBound = serviceBound) }
-            if (!result.await(90, TimeUnit.SECONDS)) return AttemptResult(if (dead.get()) "process_died" else "timed_out", SystemClock.elapsedRealtime() - overallStart, stage, if (dead.get()) "Probe process died" else "GPU probe exceeded 90 seconds", pid, binderDied = dead, processGone = processGone, serviceBound = serviceBound)
+            // Gemma GPU initialization compiles/loads a second model before the embedding attempt.
+            val timeoutSeconds = if (variant.afterGemma) 180L else 90L
+            if (!result.await(timeoutSeconds, TimeUnit.SECONDS)) return AttemptResult(if (dead.get()) "process_died" else "timed_out", SystemClock.elapsedRealtime() - overallStart, stage, if (dead.get()) "Probe process died" else "GPU probe exceeded $timeoutSeconds seconds", pid, binderDied = dead, processGone = processGone, serviceBound = serviceBound)
             return final ?: AttemptResult(if (dead.get()) "process_died" else "failed", SystemClock.elapsedRealtime() - overallStart, stage, "Probe ended without a result", pid, binderDied = dead, processGone = processGone, serviceBound = serviceBound)
         } catch (error: Throwable) {
             return AttemptResult("bind_failed", SystemClock.elapsedRealtime() - overallStart, stage, clean("${error.javaClass.simpleName}: ${error.message}"), pid, binderDied = dead, processGone = processGone, serviceBound = serviceBound)

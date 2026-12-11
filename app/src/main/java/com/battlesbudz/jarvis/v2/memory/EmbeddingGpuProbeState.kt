@@ -4,27 +4,42 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** The matrix is ordered and versioned because its order is part of the evidence. */
+/**
+ * Round 2 follows the initialize-time deaths in every round-1 GPU variant. The ordered matrix
+ * bisects loading path, cache location, global benchmark flag, thread, modelFd, and GPU-stack-first.
+ */
 internal data class EmbeddingGpuProbeVariant(
     val id: String,
     val maxInputLength: Int?,
     val cache: Boolean,
-    val activation: String? = null,
+    val backend: String = "GPU",
+    val cacheLocation: String = "cacheDir",
+    val benchmarkFlag: Boolean = false,
+    val mainThread: Boolean = false,
+    val modelFd: Boolean = false,
+    val afterGemma: Boolean = false,
 ) {
-    fun summary(): String = "maxInputLength=${maxInputLength ?: "omitted"},cache=${if (cache) "fresh" else "null"},activation=${activation ?: "default"},backend=GPU"
+    fun summary(): String = buildString {
+        append("maxInputLength=").append(maxInputLength ?: "omitted")
+        append(",cache=").append(if (cache) "fresh-$cacheLocation" else "null")
+        append(",activation=default,backend=").append(if (backend == "CPU") "CPU-CONTROL (diagnostic only)" else backend)
+        if (benchmarkFlag) append(",benchmarkFlag=true")
+        if (mainThread) append(",thread=main")
+        if (modelFd) append(",modelSource=modelFd")
+        if (afterGemma) append(",afterGemma=gpu-initialized")
+    }
 }
 
 internal object EmbeddingGpuProbeMatrix {
-    const val VERSION = "embedding-gpu-matrix-1"
+    const val VERSION = "embedding-gpu-matrix-2"
     val variants = listOf(
-        EmbeddingGpuProbeVariant("current-8192-nocache-default", 8192, false),
-        EmbeddingGpuProbeVariant("len1024-nocache-default", 1024, false),
-        EmbeddingGpuProbeVariant("len8192-cache-default", 8192, true),
-        EmbeddingGpuProbeVariant("len1024-cache-default", 1024, true),
-        EmbeddingGpuProbeVariant("len1024-cache-float32", 1024, true, "FLOAT32"),
-        EmbeddingGpuProbeVariant("len1024-cache-float16", 1024, true, "FLOAT16"),
-        EmbeddingGpuProbeVariant("len-omitted-cache-default", null, true),
-        EmbeddingGpuProbeVariant("len512-cache-default", 512, true),
+        EmbeddingGpuProbeVariant("cpu-control-len1024-cache", 1024, true, backend = "CPU"),
+        EmbeddingGpuProbeVariant("gpu-len128-cache", 128, true),
+        EmbeddingGpuProbeVariant("gpu-len1024-filescache", 1024, true, cacheLocation = "filesDir/models/embedding-gpu-probe"),
+        EmbeddingGpuProbeVariant("gpu-benchmark-flag-len1024-cache", 1024, true, benchmarkFlag = true),
+        EmbeddingGpuProbeVariant("gpu-main-thread-len1024-cache", 1024, true, mainThread = true),
+        EmbeddingGpuProbeVariant("gpu-modelfd-len1024-cache", 1024, true, modelFd = true),
+        EmbeddingGpuProbeVariant("gpu-after-gemma-len1024-cache", 1024, true, afterGemma = true),
     )
 }
 
