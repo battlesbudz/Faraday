@@ -130,8 +130,10 @@ tail and resource/action progress are retained even if compilation fails.
 
 ## Fresh input chain
 
-- Official LiteRT-LM 0.18 commit b2f686e2ed4718fb84ec398a61dd59ca0f0aff27;
-  its WORKSPACE LiteRT pin 26895c9fbcc25c43faa8c1a98cd1fd28951602c3.
+- Official LiteRT-LM 0.20.1 commit e88157cd09316fbc8d55956c9e46a05c61c31f42;
+  its WORKSPACE LiteRT pin 28e1e805d5abc7ecd1951f8cf0fbde739cd6f709. The source patch and
+  reviewed inventory are third_party/litert-lm-0.20.1/PATCH.diff and
+  third_party/litert-lm-0.20.1/reviewed-source.json.
 - Full public bundle from the official HF revision
   6e5c4f1e395deb959c494953478fa5cec4b8008f, 2,588,147,712 bytes,
   SHA256 181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c.

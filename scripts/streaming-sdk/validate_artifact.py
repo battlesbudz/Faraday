@@ -12,10 +12,19 @@ import zipfile
 from build_android_sdk import SDK_PIN, LITERT_PIN
 from producer_identity import workflow_identity
 from package_android_aar import ROOTS, OWNER, inspect_classes, sha256
-from repair_sampler_dependencies import TARGETS as SAMPLER_INPUTS, OUTPUTS as SAMPLER_OUTPUTS, PROVIDER, TOOL_SHA256
+from repair_sampler_dependencies import (TARGETS as SAMPLER_INPUTS, OUTPUTS as SAMPLER_OUTPUTS,
+    OUTPUT_BYTES as SAMPLER_OUTPUT_BYTES, PROVIDER, TOOL_SHA256)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+
+
+def require_same_inventory(label, expected, observed):
+    expected, observed = set(expected), set(observed)
+    if expected != observed:
+        raise ValueError(f'{label} inventory mismatch: expected_count={len(expected)} '
+                         f'observed_count={len(observed)} missing={sorted(expected-observed)} '
+                         f'unexpected={sorted(observed-expected)}')
 
 
 def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
@@ -65,12 +74,12 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
     for key, value in (identity or {}).items():
         if not value or source.get('workflow_identity', {}).get(key) != value:
             raise ValueError(f'SDK artifact is not from this exact workflow identity: {key}')
-    if set(provenance.get('sdk_jni_exports', [])) != set(OWNER['sdk_jni_exports']):
-        raise ValueError('Checked Session/Conversation JNI evidence missing')
-    if set(provenance.get('owner_jni_exports', [])) != set(OWNER['owner_jni_exports']):
-        raise ValueError('Normal owner JNI evidence missing')
-    if set(provenance.get('explicit_dlopen_roots', [])) != set(ROOTS):
-        raise ValueError('Explicit GPU/runtime root inventory drift')
+    require_same_inventory('Checked Session/Conversation JNI export', OWNER['sdk_jni_exports'],
+                           provenance.get('sdk_jni_exports', []))
+    require_same_inventory('Normal owner JNI export', OWNER['owner_jni_exports'],
+                           provenance.get('owner_jni_exports', []))
+    require_same_inventory('Explicit GPU/runtime root', ROOTS,
+                           provenance.get('explicit_dlopen_roots', []))
     with zipfile.ZipFile(aar) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)):
@@ -87,8 +96,8 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
             raise ValueError('SDK class bytes do not match provenance')
         inspect_classes(classes)
         native = {n.removeprefix('jni/arm64-v8a/'): n for n in names if n.startswith('jni/')}
-        if set(native) != set(provenance['native_sha256']) or not set(ROOTS) <= set(native):
-            raise ValueError('Unexpected ABI or incomplete native closure')
+        require_same_inventory('Packaged native closure', provenance['native_sha256'], native)
+        require_same_inventory('Packaged runtime roots', ROOTS, set(ROOTS) & set(native))
         for name, entry in native.items():
             if hashlib.sha256(archive.read(entry)).hexdigest() != provenance['native_sha256'][name]:
                 raise ValueError(f'Native bytes changed: {name}')
@@ -96,8 +105,7 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
         if 'libc++_shared.so' in system:
             raise ValueError('The C++ runtime cannot be treated as a platform library')
         dependencies = provenance['native_dependencies']
-        if set(dependencies) != set(native):
-            raise ValueError('Incomplete dependency evidence')
+        require_same_inventory('Native dependency evidence', native, dependencies)
         if any(dep not in native and dep not in system for deps in dependencies.values() for dep in deps):
             raise ValueError('Unresolved packaged runtime dependency')
         derivations = provenance.get('sampler_dependency_derivations', {})
@@ -106,6 +114,8 @@ def validate(aar, provenance_path, reviewed_path, patch_path, expected_aar=None,
         for name, input_sha in SAMPLER_INPUTS.items():
             value = derivations[name]
             if (value.get('input_sha256') != input_sha or value.get('output_sha256') != SAMPLER_OUTPUTS[name]
+                    or value.get('output_bytes') != SAMPLER_OUTPUT_BYTES[name]
+                    or len(archive.read(native[name])) != SAMPLER_OUTPUT_BYTES[name]
                     or provenance['native_sha256'][name] != SAMPLER_OUTPUTS[name]
                     or value.get('provider') != PROVIDER or dependencies[name] != value.get('derived_needed')
                     or dependencies[name] != [PROVIDER] + value.get('original_needed', [])
@@ -145,8 +155,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--aar', type=Path, required=True)
     parser.add_argument('--provenance', type=Path, required=True)
-    parser.add_argument('--reviewed-source', type=Path, default=ROOT / 'third_party/litert-lm-0.18.0/reviewed-source.json')
-    parser.add_argument('--patch', type=Path, default=ROOT / 'third_party/litert-lm-0.18.0/PATCH.diff')
+    parser.add_argument('--reviewed-source', type=Path, default=ROOT / 'third_party/litert-lm-0.20.1/reviewed-source.json')
+    parser.add_argument('--patch', type=Path, default=ROOT / 'third_party/litert-lm-0.20.1/PATCH.diff')
     parser.add_argument('--expected-aar-sha256')
     parser.add_argument('--expected-provenance-sha256')
     parser.add_argument('--source-receipt', type=Path)

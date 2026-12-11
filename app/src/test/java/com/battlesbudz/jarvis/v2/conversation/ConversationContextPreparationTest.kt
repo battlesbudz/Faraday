@@ -29,11 +29,14 @@ class ConversationContextPreparationTest {
         var adoptions = 0
         var captureReads = 0
         var cutoffReads = 0
+        var snapshotCalls = 0
         var packet = "approved packet"
         val cappedCalls = mutableListOf<Triple<String, Int, Int>>()
-        override fun approvedSnapshot(query: String, maxChars: Int): MemoryTurnContext? =
-            if (available) MemoryTurnContext(packet, "token", query, null, 1,
+        override fun approvedSnapshot(query: String, maxChars: Int): MemoryTurnContext? {
+            snapshotCalls++
+            return if (available) MemoryTurnContext(packet, "token", query, null, 1,
                 hasApprovedMemories = true, currentEpoch = { 1 }) else null
+        }
         override fun approvedSnapshotCapped(query: String, maxChars: Int, maxEntryChars: Int): MemoryTurnContext? {
             cappedCalls.add(Triple(query, maxChars, maxEntryChars))
             return approvedSnapshot(query, maxChars)
@@ -133,6 +136,46 @@ class ConversationContextPreparationTest {
         assertTrue(routed.actionPlan is ActionTurnPlan.NotAction)
         assertSame(cold, routed.frontDoor)
         assertEquals(listOf(request.prompt to "new topic"), seen)
+    }
+
+    @Test fun matchingEarlyFrontDoorIsConsumedAndDivergedEarlyVerdictIsReclassified() = runBlocking {
+        val f = Fixture()
+        val early = FrontDoorVerdict(FrontDoorDecision("CHAT", .1, .1, .8,
+            false, false, true, false, false), false, "early")
+        val seen = mutableListOf<String>()
+        val router = ConversationRouting({ f.currentHistory }, TurnOrchestrator(ReferenceGroundingClient()),
+            f.models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}),
+            frontDoor = { current, _ -> seen += current; early })
+        val actions = ConversationActions({ error("No Android executor") }, { _, _ -> error("No action admission") },
+            { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
+        suspend fun route(text: String, partial: String) = router.route(
+            ConversationTurnRequest(text, null, emptyList(), "conversation", false, false, false, false,
+                null, null, false, EarlyTurnPrepResult(partial, null, early, 0, 7, 1)),
+            f.reply, actions) {}
+
+        val matching = requireNotNull(route("what is the weather please", "what is the weather"))
+        assertSame(early, matching.frontDoor)
+        assertTrue(seen.isEmpty())
+        val diverged = requireNotNull(route("what is tomorrow's weather", "what is the weather"))
+        assertSame(early, diverged.frontDoor)
+        assertEquals(listOf("what is tomorrow's weather"), seen)
+    }
+
+    @Test fun matchingEarlyMemorySkipsSnapshotAndDivergedMemoryFetchesAgain() = runBlocking {
+        val f = Fixture()
+        val earlyContext = MemoryTurnContext("early approved", "early-token", "what is the weather",
+            null, 1, hasApprovedMemories = true, currentEpoch = { 1 })
+        suspend fun prepare(text: String, partial: String) {
+            val request = ConversationTurnRequest(text, null, emptyList(), "conversation", false, false,
+                false, false, null, null, false,
+                EarlyTurnPrepResult(partial, earlyContext, null, 3, 0, 1))
+            f.stage.prepare(request, RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT),
+                ActionTurnPlan.NotAction, null), f.reply, f.prompt, 10_000) { ticket, _ -> f.bound.add(ticket) }
+        }
+        prepare("what is the weather?", "what is the weather")
+        assertEquals(0, f.memory.snapshotCalls)
+        prepare("what will the weather be?", "what is the weather")
+        assertEquals(1, f.memory.snapshotCalls)
     }
 
     @Test fun directAudioFrontDoorUsesOnlyFinalAsrAndOrdinaryTurnsKeepPromptRouting() = runBlocking {

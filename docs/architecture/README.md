@@ -38,6 +38,7 @@ for the decision to keep package/collaborator boundaries before adding build mod
 | `work/ProcessConversationAdmission` | One shared atomic admission owner for conversation and model-file operations; `ConversationWork` is its compatibility view |
 | `conversation/ConversationCoordinator` | Typed invocation admission, ordered stages and exact returned child-job cleanup; native resource release waits for this job |
 | `conversation/FrontDoorClassifier` | EmbeddingGemma classification head, nonblocking warmup and fail-open tool-routing verdict; exact-approval veto and completion-claim guard remain in generation |
+| `conversation/EarlyTurnPrepper` | Best-effort parallel approved-memory snapshot and FrontDoor work on admitted partial voice transcripts; final-turn matching gates all consumption |
 | `conversation/PromptSurfaceGovernance` | Prompt template placeholder and system/tool separation checks, plus pinned source-byte inventory validation; prompt assembly stays in the existing conversation seams |
 | `voice/JarvisModelSetupWorker` | Foreground WorkManager download/setup surviving activity recreation and backgrounding |
 | `memory/AndroidMemoryOs` | Process access to private SQLite memory/source storage and archive-expiry maintenance |
@@ -151,9 +152,9 @@ playback evidence; unplayed generated text must not become heard conversation co
 | `ai/` | Model catalog/compatibility, LiteRT adapters, prompt/context policies and supplied/network references | `ModelCatalog`, `ModelStore`, `LiteRtLmEngine`, `ConversationPromptBuilder`, `TurnOrchestrator` |
 | `ai/storage/` | Download transport, hash/integrity and Android Downloads lookup | `ModelDownloader`, `ModelFileHash`, `DownloadedModelLookup` |
 | `chat/` | Persistent threads, shared context and display/speech text formatting | `ConversationHistory`, `ShortTermConversationContext`, `AssistantText` |
-| `voice/` | Capture/ASR, turn timing, wake/interruption, call resource leases, synthesis/playback and saved call evidence | `AudioTurnCapture`, `VoiceCallResources`, `VoiceSession`, `PiperVoiceOutput` |
+| `voice/` | Capture/ASR, turn timing, wake/interruption, call resource leases, synthesis/playback and saved call evidence; `ProvisionalAudioPrefill` owns a guest prefill and ordered provisional-row lifetime for eligible fresh direct-audio turns | `AudioTurnCapture`, `GemmaStreamingAudioCapture`, `ProvisionalAudioPrefill`, `VoiceCallResources`, `VoiceSession`, `PiperVoiceOutput` |
 | `voice/smartturn/` / `CaptureShadowObserver` / `SmartTurnBenchmarkTelemetry` | Installed-model endpoint observation through one retained worker and bounded immutable PCM; DEADLINE captures fuse sane current-pause probability with adaptive transcript completeness between 300 ms and 600 ms, while legacy arbitration and ASR-text mode stay unchanged; capture-first follow-ups still require exact old-reply drain | `SmartTurnCallOwner`, `SmartTurnCaptureObserver`, `SmartTurnEndpointPolicy`, `NativeSmartTurnBackend` |
-| `ai/audio/` and native audio capture | Pinned local graph reconstruction, immutable artifact leases and bounded PCM-to-native worker; sealed inputs enter ordinary Conversation | `GemmaStreamingArtifactStore`, `WeightlessEncoderRecipe`, `RetainedPcmEncoderWorker`, `GemmaStreamingAudioCapture` |
+| `ai/audio/` and native audio capture | Pinned local graph reconstruction, immutable artifact leases and bounded PCM-to-native worker; sealed inputs remain authoritative, and `projectedRows()` supplies the final matrix for the guest prefill path | `GemmaStreamingArtifactStore`, `WeightlessEncoderRecipe`, `RetainedPcmEncoderWorker`, `GemmaStreamingAudioCapture` |
 | `voice/comparison/` | Explicit live comparison trial data; does not replace normal turn ownership | `LiveComparison` |
 | `actions/` | Strict action contracts, complete plans, authority/approval, Android effects and durable journals | `ActionTurnPlan`, `ActionTurnRunner`, `JournaledActionPipeline`, `AndroidMobileActionExecutor` |
 | `actions/ToolFolders.kt` | Owns the fixed model-visible tool bundles and pure per-turn picker; direct-audio conversation setup filters the already runtime-gated catalog, and the certified folder stays fixed through turn retries. | `ToolFolders`, `ToolFolder` |
@@ -179,7 +180,7 @@ unfinished drafts do not authorize effects.
 | --- | --- |
 | Admit/sequence | `VoiceTurnRunner`: one active turn, typed queue claim, ordered stages, bounded error/rearm policy |
 | Typed input | `TypedVoiceInputStage` and `VoiceTypedInputOwnership`: final queued message, exact native child and claim/terminal handoff |
-| Prepare | `VoiceTurnPreparation`: acquire/reuse selected native/model/microphone/output/prefill/capture resources |
+| Prepare | `VoiceTurnPreparation`: acquire/reuse selected native/model/microphone/output/prefill/capture resources and submit admitted partial transcripts to `EarlyTurnPrepper` |
 | Recognize | `VoiceTurnRecognition`: endpoint, echo, captions and controls become final recognition/audio/action evidence |
 | Accepted follow-up | `AcceptedVoiceFollowupStage`: bounded capture/report pump; process `AcceptedVoiceActionCoordinator` retains the accepted tasks |
 | Ordinary reply | `OrdinaryVoiceReplyStage`: frozen conversation dispatch, valid-memory token/TTS delivery and final direct-audio caption update |
@@ -254,8 +255,8 @@ inputs and narrow collaborators, not the process runtime.
 
 | Stage | Owner and boundary |
 | --- | --- |
-| Route | `ConversationRouting`: complete literal actions, status and integrity before memory/lookup; classifier verdict supplements NotAction routing; returns `RoutedConversation` or a terminal reply |
-| Context | `ConversationContextPreparation`: approved memory snapshot, cutoff/capture/recall and reference context; returns `PreparedConversation` |
+| Route | `ConversationRouting`: complete literal actions, status and integrity before memory/lookup; classifier verdict supplements NotAction routing, consuming early work only when `EarlyPrepMatch` accepts the final transcript; returns `RoutedConversation` or a terminal reply |
+| Context | `ConversationContextPreparation`: approved memory snapshot, cutoff/capture/recall and reference context; matching early snapshots re-enter the same adoption/fence path; returns `PreparedConversation` |
 | Session/prompt | `ConversationModelSession`: resident engine/context budget and bounded summary; `ConversationPrompt`: assembled prompt/compaction policy |
 | Generate | `ConversationGeneration`: selected multimodal input, safe stream/draft, front-door tool proposals and completion honesty guard, strict native-tool receipt compatibility; returns `ConversationDraft` |
 | Recover | `ConversationRecovery`: bounded read-only factuality/reference/repetition work; cannot admit phone effects |

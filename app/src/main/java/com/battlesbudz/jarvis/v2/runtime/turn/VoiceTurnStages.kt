@@ -59,6 +59,13 @@ internal data class FinalizedVoiceTurn(
     val sealedVoiceAudio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings? = null,
     val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null,
     val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
+    val earlyPrep: com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepResult? = null,
+    val provisionalAudioSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null,
+    val provisionalAudioPrompt: String? = null,
+    val provisionalAudioRowsFed: Int = 0,
+    val provisionalAudioChunks: Int = 0,
+    val provisionalAudioReason: String? = null,
+    val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
 )
 
 /** Intentional quiet/echo/control exits are distinct from stage exceptions/cancellation. */

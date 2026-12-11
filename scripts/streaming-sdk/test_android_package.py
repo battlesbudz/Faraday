@@ -7,10 +7,18 @@ import unittest
 import zipfile
 
 from build_android_sdk import checked_overlay, checked_owner_overlay, verify_owner_sources
-from package_android_aar import OWNER, ROOTS, dependency_closure, index_libraries, inspect_classes, library_name, write_archive, validate_owner_exports, validate_sdk_exports
+from package_android_aar import OWNER, ROOTS, dependency_closure, exports_builtin_runtime_table, index_libraries, inspect_classes, library_name, write_archive, validate_owner_exports, validate_sdk_exports
 
 
 class AndroidPackagingContracts(unittest.TestCase):
+    def test_builtin_runtime_table_accepts_elf_version_suffix(self):
+        versioned = ('  490: 00000000005dc010  1464 OBJECT  GLOBAL DEFAULT 21 '
+                     'kLiteRtRuntimeBuiltin@@VERS_1.0')
+        self.assertTrue(exports_builtin_runtime_table(versioned))
+        self.assertFalse(exports_builtin_runtime_table(
+            '  490: 00000000005dc010  1464 OBJECT GLOBAL DEFAULT UND '
+            'kLiteRtRuntimeBuiltin@@VERS_1.0'))
+
     def test_closure_keeps_explicit_dlopen_roots_and_transitive_non_system_libraries(self):
         available = {n: n for n in ['libjni.so', 'libgpu.so', 'libprovider.so', 'libc++_shared.so']}
         needs = {'libjni.so': ['libprovider.so', 'libc.so'], 'libgpu.so': ['libc++_shared.so'],
@@ -95,6 +103,9 @@ class AndroidPackagingContracts(unittest.TestCase):
 
     def test_normal_owner_is_an_explicit_root_and_test_library_is_rejected(self):
         self.assertIn('libnative_audio_owner_jni.so', ROOTS)
+        self.assertIn('libLiteRtClGlAccelerator.so', ROOTS)
+        self.assertIn('libLiteRt.so', ROOTS)
+        self.assertNotIn('libLiteRtGpuAccelerator.so', ROOTS)
         with self.assertRaisesRegex(ValueError, 'Test owner library'):
             library_name('libnative_audio_owner_jni_test.so')
         with self.assertRaises(ValueError):
@@ -133,7 +144,7 @@ class AndroidPackagingContracts(unittest.TestCase):
 
     def test_unknown_owner_class_and_truncated_class_are_rejected(self):
         name = 'com/google/ai/edge/litertlm/NativeAudioUnreviewed.class'
-        with self.assertRaisesRegex(ValueError, 'explicit production allowlist'):
+        with self.assertRaisesRegex(ValueError, 'reviewed production allowlist.*missing=.*unexpected='):
             inspect_classes(self.classes({name:self.class_bytes()}))
         name = 'com/google/ai/edge/litertlm/NativeAudioOwnerJni.class'
         with self.assertRaisesRegex(ValueError, 'Truncated'):

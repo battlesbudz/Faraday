@@ -7,8 +7,8 @@ import time
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
-SDK_PIN = 'b2f686e2ed4718fb84ec398a61dd59ca0f0aff27'
-LITERT_PIN = '26895c9fbcc25c43faa8c1a98cd1fd28951602c3'
+SDK_PIN = 'e88157cd09316fbc8d55956c9e46a05c61c31f42'
+LITERT_PIN = '28e1e805d5abc7ecd1951f8cf0fbde739cd6f709'
 BUNDLE = dict(bytes=2588147712, sha256='181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c',
     revision='6e5c4f1e395deb959c494953478fa5cec4b8008f',
     url='https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/6e5c4f1e395deb959c494953478fa5cec4b8008f/gemma-4-E2B-it.litertlm')
@@ -81,6 +81,16 @@ def download(pin, output, seconds=600):
 
 def verify_recipe_sources():
     manifest = load(HERE/'SOURCE-MANIFEST.json')
+    source = manifest['sdk_source']
+    reviewed_path = HERE.parents[1]/'third_party/litert-lm-0.20.1/reviewed-source.json'
+    patch_path = HERE.parents[1]/'third_party/litert-lm-0.20.1/PATCH.diff'
+    reviewed = load(reviewed_path)
+    need(source == {'sdk_commit': SDK_PIN, 'litert_commit': LITERT_PIN,
+                    'patch_sha256': reviewed['patch_sha256'],
+                    'reviewed_source_sha256': hashlib.sha256(reviewed_path.read_bytes()).hexdigest()},
+         'SDK source manifest differs from producer')
+    need(hashlib.sha256(patch_path.read_bytes()).hexdigest() == source['patch_sha256'],
+         'SDK source patch differs from reviewed inventory')
     for relative, pin in manifest['files'].items():
         p = Path(relative)
         need(not p.is_absolute() and '..' not in p.parts, 'Unsafe source manifest path')
@@ -91,7 +101,7 @@ def verify_recipe_sources():
 def sdk_snapshot(sdk):
     sdk = Path(sdk)
     head = subprocess.check_output(['git', '-C', str(sdk), 'rev-parse', 'HEAD'], text=True).strip()
-    need(head == SDK_PIN, 'SDK HEAD differs from exact 0.16 pin')
+    need(head == SDK_PIN, 'SDK HEAD differs from exact 0.20.1 pin')
     need(LITERT_PIN in (sdk/'WORKSPACE').read_text(), 'LiteRT dependency pin changed')
     files = subprocess.check_output(['git', '-C', str(sdk), 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).decode().split('\0')
     # Every source/config input, including staged probe sources. Large prebuilt

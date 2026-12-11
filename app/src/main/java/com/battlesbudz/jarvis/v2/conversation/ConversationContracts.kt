@@ -41,7 +41,15 @@ internal data class ConversationInvocation(
      */
     val asrTranscript: String? = null,
     /** Final sealed-capture timing belongs to this accepted turn, not process-global state. */
-    val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null
+    val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null,
+    val earlyPrep: EarlyTurnPrepResult? = null,
+    val provisionalAudioSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null,
+    val provisionalAudioPrompt: String? = null,
+    val provisionalAudioRowsFed: Int = 0,
+    val provisionalAudioChunks: Int = 0,
+    val provisionalAudioReason: String? = null,
+    val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
+    val provisionalAudioOutcomeSink: (String) -> Unit = {}
 ) {
     val userText: ConversationUserText
         get() = if (directVoiceAudio) ConversationUserText.AudioOnly(replyIdentity ?: "unknown_capture")

@@ -1,10 +1,10 @@
 # Reviewed streaming SDK producer
 
-This directory builds one pinned LiteRT-LM 0.18.0 Kotlin/JNI pair for Android
+This directory builds one pinned LiteRT-LM 0.20.1 Kotlin/JNI pair for Android
 ARM64, with the native PCM owner and checked Session/Conversation lifecycle ABI.
 It is consumed only as an explicit local AAR. There is no stock Maven fallback.
 
-See [the SDK review contract](../../third_party/litert-lm-0.18.0/README.md) and
+See [the SDK review contract](../../third_party/litert-lm-0.20.1/README.md) and
 [release integration coverage](../../docs/verification/streaming-sdk.md).
 
 Run the dependency-free helper tests:
@@ -131,7 +131,7 @@ standalone packaged-kotlin-contract.json; test classes never enter the AAR.
 # Sampler runtime dependency repair
 
 The producer now derives the two exact Android TopK sampler prebuilts with an
-explicit dependency on `liblitertlm_jni.so`, which owns the required runtime API
+explicit dependency on `libLiteRt.so`, which owns the LiteRT runtime table required by the sampler
 table. Original and derived hashes, the pinned host tool and hardening evidence
 are recorded and validated by consumers. Twenty-four actual-binary mutation and
 reproducibility checks run before the source build. The existing five-profile

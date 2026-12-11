@@ -35,6 +35,13 @@ internal fun snapshotVisionCapability(supportsVision: Boolean, comparisonTrial: 
                                       videoToggleOn: Boolean): Boolean =
     supportsVision && (!comparisonTrial || videoToggleOn)
 
+/** Pause drafting shares prefill's ASR-contention ceiling; capture completeness is checked at sealing. */
+internal fun speculationAdmissible(directAudio: Boolean, hasCorrection: Boolean,
+                                  earlyReady: Boolean, backlogMs: Long, thermalStatus: Int): Boolean =
+    directAudio && !hasCorrection && earlyReady &&
+        backlogMs <= com.battlesbudz.jarvis.v2.voice.VoiceWorkScheduler.PREFILL_BACKLOG_LIMIT_MS &&
+        thermalStatus < 5
+
 internal data class CallEngineResidency(val outcome: String, val reason: String, val rebuild: Boolean)
 
 /** The call borrows the conversation owner's resident engine when its frozen capabilities can serve it. */
@@ -66,7 +73,8 @@ internal class VoiceTurnPreparation(
     private val dialogue: VoiceDialogueContext,
     private val promptBuilder: ConversationPromptBuilder,
     private val memory: VoiceMemoryAccess,
-    private val diagnosticRecorder: DiagnosticRecorder
+    private val diagnosticRecorder: DiagnosticRecorder,
+    private val earlyPrepFactory: ((kotlinx.coroutines.CoroutineScope, () -> Boolean) -> com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepper?)? = null
 ) {
     companion object {
         private val nativePauseGenerations = java.util.concurrent.atomic.AtomicLong()
@@ -328,13 +336,25 @@ internal class VoiceTurnPreparation(
             nativeState.characters = 0
         }
         if (correction?.origin == com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED) directAudioTurn = false
+        val earlyAdmission = {
+            val thermal = if (android.os.Build.VERSION.SDK_INT >= 29)
+                context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
+            val allowed = !directAudioTurn && selectedSpec.incrementalGemmaInput &&
+                models.workScheduler.admitPrefill(input.bufferedAudioMs, thermal)
+            diagnosticRecorder.record("Voice early prep scheduler: allowed=$allowed reason=${models.workScheduler.reason} " +
+                "thermal=$thermal cutoff=5 backlogMs=${input.bufferedAudioMs}")
+            allowed
+        }
+        val earlyPrepper = if (!directAudioTurn && correction == null)
+            earlyPrepFactory?.invoke(lifetime.scope, earlyAdmission).also { lifetime.earlyPrep = it }
+        else null
+        val previousUser = voiceHistory.lastOrNull { it.role == "You" }?.text
         observation.benchmark.configuration("call_session_reuse",
             if (callSessionReusable) "persistent_native_conversation" else "fresh_conversation")
         val earlyPreparationJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
-        // Fixed-preface preparation requires a pristine tools-off
-        // conversation; a persistent call conversation is neither, so early
-        // preparation (and the speculation it warms up for) does not run on
-        // reusable turns. The capture's own encoder seal is unaffected.
+        // KEEP persistent-call exclusion: fixed-preface preparation requires a
+        // pristine tools-off conversation, while a reusable call holds resident
+        // context. The capture's own encoder seal is unaffected.
         val earlyGemma = if (directAudioTurn && correction == null && selectedSpec.incrementalGemmaInput &&
             !callSessionReusable)
             com.battlesbudz.jarvis.v2.voice.EarlyGemmaPreparationGate {
@@ -365,8 +385,33 @@ internal class VoiceTurnPreparation(
                 throw error
             }
         } else null
+        var nativePreviewForTurn: com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview? = null
+        // KEEP E2B-only: the only admitted streaming encoder artifact and
+        // WeightlessEncoderRecipe are SHA-pinned to the E2B recipe.
+        // KEEP correction/typed exclusion: these inputs have no fresh spoken
+        // candidate from this capture for the frozen-pause mechanism to seal.
         if (directAudioTurn && selectedSpec == com.battlesbudz.jarvis.v2.ai.ModelCatalog.gemma4E2b &&
             correction == null) {
+            val freshPreview = if (!callSessionReusable) conversation.previewNativeAudioPrompt() else null
+            nativePreviewForTurn = freshPreview
+            val thermalAtAdmission = if (android.os.Build.VERSION.SDK_INT >= 29)
+                context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
+            val feeder = if (freshPreview != null && thermalAtAdmission < 5) {
+                com.battlesbudz.jarvis.v2.voice.ProvisionalAudioPrefill(
+                    freshPreview.exactPrompt, engine::createVoicePrefillSession, freshPreview.isCurrent
+                ).also {
+                    lifetime.provisionalAudio = it
+                    it.start()
+                }
+            } else null
+            if (freshPreview == null) {
+                lifetime.provisionalAudioAdmissionReason = if (callSessionReusable) "persistent_call" else "no_preview"
+                observation.benchmark.configuration("provisional_audio_admission",
+                    if (callSessionReusable) "disabled_persistent_call" else "disabled_no_preview")
+            } else if (thermalAtAdmission >= 5) {
+                lifetime.provisionalAudioAdmissionReason = "thermal_ge_5"
+                observation.benchmark.configuration("provisional_audio_admission", "disabled_thermal")
+            }
             val preparationContext = kotlin.coroutines.coroutineContext
             val exactModelLease = lifetime.modelLease
             val exactTurnJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
@@ -393,6 +438,7 @@ internal class VoiceTurnPreparation(
                     onEncoderPreparationWait = { waitMs ->
                         observation.benchmark.metric("native_encoder_early_prefill_wait_ms", waitMs)
                     }, cancelEncoderPreparation = { earlyGemma?.cancel() },
+                    onProvisionalRows = feeder?.let { value -> value::onRows } ?: {},
                     onEncoderWork = { work ->
                         observation.benchmark.configuration("native_encoder_work_scope", "append_and_seal_api_wall_all_candidates_not_llm_prefill_or_individual_graph_steps")
                         observation.benchmark.metric("native_encoder_busy", if (work.busy) 1 else 0)
@@ -414,33 +460,68 @@ internal class VoiceTurnPreparation(
         }
         val nativePauseGeneration = nativePauseGenerations.incrementAndGet().also { check(it > 0) }
         val nativeCapture = lifetime.nativeAudioCapture
-        // A speculative draft generates on (and its rollback resets) a
-        // pristine conversation, and on tools-enabled turns it can never be
-        // promoted; constructing it on a persistent turn would let a draft
-        // destroy the resident call context for no possible gain.
-        val nativePreview = if (nativeCapture != null && !callSessionReusable)
-            conversation.previewNativeAudioPrompt() else null
-        if (nativeCapture != null && nativePreview != null) {
+        // KEEP persistent-call exclusion: a speculative draft generates on and
+        // rollback resets the native conversation, which holds resident call
+        // persona, memory and prior turns on reusable sessions.
+        val nativePreview = if (nativeCapture != null && !callSessionReusable) nativePreviewForTurn else null
+        // These two consumers cannot share one encoder candidate: a live
+        // guest prefill owns it, so the pause proposal observer stays absent.
+        val provisionalAudioOwnsCapture = lifetime.provisionalAudio?.isAlive == true
+        if (nativeCapture != null && nativePreview != null && !provisionalAudioOwnsCapture) {
             val exactTurnJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
+            val speculationAdmissibility = {
+                val thermal = context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0
+                val backlogMs = input.bufferedAudioMs
+                val earlyReady = earlyGemma == null || earlyGemma.ready
+                val allowed = speculationAdmissible(directAudioTurn, correction != null,
+                    earlyReady, backlogMs, thermal)
+                diagnosticRecorder.recordSummary("Voice speculation turn=${request.asrTurnId} " +
+                    "native_speculation_eligibility eligible=$allowed backlogMs=$backlogMs " +
+                    "backlogLimit=${com.battlesbudz.jarvis.v2.voice.VoiceWorkScheduler.PREFILL_BACKLOG_LIMIT_MS} " +
+                    "thermal=$thermal earlyReady=$earlyReady correction=${correction != null} " +
+                    "persistentCall=kept toolsPromotion=no_tools_only model=E2B_only typed=excluded")
+                allowed
+            }
+            // Record the turn's initial decision even if no pause proposal arrives;
+            // the same lambda re-samples dynamic backlog/thermal at proposal time.
+            speculationAdmissibility()
             lifetime.nativeSpeculation = com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation(
                 lifetime.scope, expectedCallId, request.asrTurnId, nativePauseGeneration,
                 com.battlesbudz.jarvis.v2.voice.NativeSpeculativeAudioDriver(engine, nativeCapture), nativePreview,
-                admissible = {
-                    val thermal = context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0
-                    directAudioTurn && correction == null &&
-                        (earlyGemma == null || earlyGemma.ready) && input.bufferedAudioMs == 0L && thermal < 5
-                }, ownerIsCurrent = {
+                admissible = speculationAdmissibility, ownerIsCurrent = {
                     exactTurnJob?.isActive == true && lifetime.modelLease.owned &&
                         call.controller.currentCallId() == expectedCallId && call.state.armed
                 }, observe = { event ->
                     observation.benchmark.mark(event.substringBefore(' '))
                     diagnosticRecorder.recordSummary("Voice speculation turn=${request.asrTurnId} $event")
                 })
+            lifetime.provisionalAudio?.disable("disabled_speculation")
+            if (lifetime.provisionalAudio?.deadReason == "disabled_speculation") {
+                lifetime.provisionalAudioAdmissionReason = "disabled_speculation"
+                observation.benchmark.configuration("provisional_audio_admission", "disabled_speculation")
+            }
             observation.benchmark.configuration("native_speculation", "frozen_pause_exact_prompt_v1")
+            observation.benchmark.configuration("native_speculation_eligibility",
+                "backlog_limit_ms=${com.battlesbudz.jarvis.v2.voice.VoiceWorkScheduler.PREFILL_BACKLOG_LIMIT_MS},thermal_lt_5,persistent_call=excluded,tools_promotion=no_tools_only,model=gemma4_e2b_only,correction=excluded")
             observation.benchmark.configuration("native_speculation_budget", "attempts=1,draft_ms=1500,held_chars=4096,held_utf8_bytes=16384,estimated_tokens=1024,callbacks=64,tts_pcm_bytes=0")
-        } else observation.benchmark.configuration("native_speculation",
-            if (callSessionReusable) "ineligible_call_session_persistent"
-            else "ineligible_no_native_capture_or_current_context")
+        } else {
+            val ineligibleReason = when {
+                provisionalAudioOwnsCapture -> "ineligible_provisional_audio_prefill"
+                callSessionReusable -> "ineligible_call_session_persistent"
+                else -> "ineligible_no_native_capture_or_current_context"
+            }
+            observation.benchmark.configuration("native_speculation", ineligibleReason)
+            val backlogMs = input.bufferedAudioMs
+            val thermal = if (android.os.Build.VERSION.SDK_INT >= 29)
+                context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
+            val eligibility = "eligible=false reason=$ineligibleReason backlogMs=$backlogMs " +
+                "backlogLimit=${com.battlesbudz.jarvis.v2.voice.VoiceWorkScheduler.PREFILL_BACKLOG_LIMIT_MS} " +
+                "thermal=$thermal persistentCall=${if (callSessionReusable) "kept" else "not_applicable"} " +
+                "toolsPromotion=no_tools_only model=E2B_only correction=excluded typed=excluded"
+            observation.benchmark.configuration("native_speculation_eligibility", eligibility)
+            diagnosticRecorder.recordSummary("Voice speculation turn=${request.asrTurnId} " +
+                "native_speculation_eligibility $eligibility")
+        }
         val exactShadowTurnJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
         val shadowTelemetry = com.battlesbudz.jarvis.v2.diagnostics.SmartTurnBenchmarkTelemetry(observation.benchmark) { category, evidence ->
             diagnosticRecorder.recordTurnEvidence(request.asrTurnId, category, evidence)
@@ -484,6 +565,7 @@ internal class VoiceTurnPreparation(
             onMetrics = { metrics, text -> observation.telemetry.recordAsr(metrics, text, lifetime.capture) },
             onPartialTranscript = { text ->
                 if (!directAudioTurn) incremental.submit(text)
+                if (earlyPrepper != null && earlyAdmission()) earlyPrepper.submit(text, previousUser)
                 call.events.post {
                     if (call.state.capture === lifetime.capture) call.events.transcript("You", text, false)
                 }
