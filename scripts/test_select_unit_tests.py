@@ -77,6 +77,7 @@ class SelectUnitTestsTest(unittest.TestCase):
         for path in ("app/build.gradle.kts", "build.gradle.kts", "settings.gradle.kts",
                      "gradle.properties", "gradle/wrapper/gradle-wrapper.properties",
                      ".github/workflows/android.yml", "scripts/select_unit_tests.py",
+                     "scripts/shard_unit_tests.py",
                      "scripts/ci_gradle.sh", "app/src/main/AndroidManifest.xml",
                      "scripts/verification/acoustic_scenarios.json"):
             self.assertEqual("full", self.decide(path)["mode"], path)

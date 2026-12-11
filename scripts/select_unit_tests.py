@@ -96,6 +96,7 @@ FULL_FILES = {
     "app/src/main/AndroidManifest.xml",
     "app/proguard-rules.pro",
     "scripts/select_unit_tests.py",
+    "scripts/shard_unit_tests.py",
     "scripts/ci_gradle.sh",
     ACOUSTIC_CONTRACT,
     ".github/workflows/android.yml",
