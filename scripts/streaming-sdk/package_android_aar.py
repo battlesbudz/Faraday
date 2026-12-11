@@ -23,7 +23,10 @@ OWNER = json.loads((HERE / 'native-owner-production.json').read_text())
 ROOTS = (['liblitertlm_jni.so', OWNER['normal_library']]
          + [Path(x['path']).name for x in json.loads((HERE / 'android-prebuilts.json').read_text())]
          + ['libLiteRtTopKOpenClSampler.so', 'libLiteRtTopKWebGpuSampler.so',
-            'libLiteRtGpuAccelerator.so', 'libLiteRtWebGpuAccelerator.so'])
+            # LiteRT-LM 0.20.1's Android dynamic default GPU target resolves
+            # to ml_drift_cl_gl_accelerator_so. libLiteRt.so is then retained
+            # through the accelerator/JNI DT_NEEDED closure.
+            'libLiteRtClGlAccelerator.so', 'libLiteRtWebGpuAccelerator.so'])
 
 
 def sha256(path):

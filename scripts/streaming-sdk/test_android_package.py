@@ -95,6 +95,8 @@ class AndroidPackagingContracts(unittest.TestCase):
 
     def test_normal_owner_is_an_explicit_root_and_test_library_is_rejected(self):
         self.assertIn('libnative_audio_owner_jni.so', ROOTS)
+        self.assertIn('libLiteRtClGlAccelerator.so', ROOTS)
+        self.assertNotIn('libLiteRtGpuAccelerator.so', ROOTS)
         with self.assertRaisesRegex(ValueError, 'Test owner library'):
             library_name('libnative_audio_owner_jni_test.so')
         with self.assertRaises(ValueError):
