@@ -1,32 +1,14 @@
 [
   {
     "path": "prebuilt/linux_x86_64/libGemmaModelConstraintProvider.so",
-    "sha256": "f5970d283f648f15531361bff2ad110d5bcb972563bd560483fc65fffb01f3d3",
-    "bytes": 22627960,
-    "url": "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/b2f686e2ed4718fb84ec398a61dd59ca0f0aff27/prebuilt/linux_x86_64/libGemmaModelConstraintProvider.so"
-  },
-  {
-    "path": "prebuilt/linux_x86_64/libLiteRt.so",
-    "sha256": "88beda3e49caf68332d4b2ff418f7f42f34830e4ec54587f3b3e381d4462ab2d",
-    "bytes": 11001488,
-    "url": "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/b2f686e2ed4718fb84ec398a61dd59ca0f0aff27/prebuilt/linux_x86_64/libLiteRt.so"
-  },
-  {
-    "path": "prebuilt/linux_x86_64/libLiteRtTopKWebGpuSampler.so",
-    "sha256": "19085a022eb53ae6e9911b6dea6e47d195ec1e2ba2c6905fc24eea0457b4ca6b",
-    "bytes": 14512528,
-    "url": "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/b2f686e2ed4718fb84ec398a61dd59ca0f0aff27/prebuilt/linux_x86_64/libLiteRtTopKWebGpuSampler.so"
-  },
-  {
-    "path": "prebuilt/linux_x86_64/libLiteRtWebGpuAccelerator.so",
-    "sha256": "53ad6325120c90f5efa2383a4163a3bc0284ad00fb3db0bb07e879b18b08adbf",
-    "bytes": 9116000,
-    "url": "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/b2f686e2ed4718fb84ec398a61dd59ca0f0aff27/prebuilt/linux_x86_64/libLiteRtWebGpuAccelerator.so"
+    "sha256": "fc4e17a9e84712be278da4ba49b7accdf5ba35aff2515426cddf7cef670239b6",
+    "bytes": 22497392,
+    "url": "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/e88157cd09316fbc8d55956c9e46a05c61c31f42/prebuilt/linux_x86_64/libGemmaModelConstraintProvider.so"
   },
   {
     "path": "prebuilt/linux_x86_64/libwebgpu_dawn.so",
-    "sha256": "f4f932cace524639b3610a2a97039b69bf2308825c9fc65e7a0ee24fa3a5a379",
-    "bytes": 13806536,
-    "url": "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/b2f686e2ed4718fb84ec398a61dd59ca0f0aff27/prebuilt/linux_x86_64/libwebgpu_dawn.so"
+    "sha256": "fcf370b0e6b0758c6ca95955aee47cd6a199fd0afef8310a2f86d26168fba9b5",
+    "bytes": 13790416,
+    "url": "https://media.githubusercontent.com/media/google-ai-edge/LiteRT-LM/e88157cd09316fbc8d55956c9e46a05c61c31f42/prebuilt/linux_x86_64/libwebgpu_dawn.so"
   }
 ]
