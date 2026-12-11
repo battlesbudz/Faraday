@@ -298,9 +298,18 @@ def run_compile(command, sdk, out, *, wall_seconds=COMPILE_WALL_SECONDS,
 
 def checked_overlay(text):
     old = 'android_ndk_repository(name = "androidndk")'
-    if text.count(old) != 1:
-        raise ValueError('NDK declaration changed; re-review API30 overlay')
-    return text.replace(old, 'android_ndk_repository(name = "androidndk", api_level = 30)')
+    if text.count(old) == 1:
+        return text.replace(old, 'android_ndk_repository(name = "androidndk", api_level = 30)')
+    current = """maybe(
+    android_ndk_repository,
+    name = "androidndk",
+    path = ANDROID_NDK_PATH,
+)"""
+    if text.count(current) == 1:
+        replacement = current.replace('    path = ANDROID_NDK_PATH,',
+                                      '    path = ANDROID_NDK_PATH,\n    api_level = 30,')
+        return text.replace(current, replacement)
+    raise ValueError('NDK declaration changed; re-review API30 overlay')
 
 def checked_owner_overlay(text):
     """Keep the tested Linux owner topology, statically link Android dependencies."""

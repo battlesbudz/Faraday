@@ -69,6 +69,14 @@ class IdentityTests(unittest.TestCase):
         w='android_ndk_repository(name = "androidndk")'
         self.assertIn('api_level = 30',build_probes.checked_overlay(w))
         with self.assertRaises(ValueError):build_probes.checked_overlay(build_probes.checked_overlay(w))
+        maybe='''maybe(
+    android_ndk_repository,
+    name = "androidndk",
+    path = ANDROID_NDK_PATH,
+)'''
+        maybe_out=build_probes.checked_overlay(maybe)
+        self.assertIn('    path = ANDROID_NDK_PATH,\n    api_level = 30,',maybe_out)
+        with self.assertRaises(ValueError):build_probes.checked_overlay(maybe_out)
         owner='    name = "libnative_audio_owner_jni.so",\n    linkstatic = False,\n# Deliberately separate test library:\n    linkstatic = False,'
         out=build_probes.checked_owner_overlay(owner)
         self.assertEqual(out.count('    linkstatic = False,'),1)
