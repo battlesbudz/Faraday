@@ -45,5 +45,6 @@ class WhisperQnnPackageTest(unittest.TestCase):
         self.assertIn('inputs.dir(rootProject.file("app/src/main/cpp/whisperqnn"))', build)
         self.assertIn('com.qualcomm.qti:onnxruntime-android-qnn:2.6.0@aar', build)
         self.assertIn('com.qualcomm.qti:qnn-runtime:2.50.0@aar', build)
-        self.assertNotIn('com.microsoft.onnxruntime:onnxruntime-android', build)
+        # Probe branch exception: this is the sole ORT runtime.
+        self.assertEqual(build.count('implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")'), 1)
         self.assertNotIn('pickFirst', build)
