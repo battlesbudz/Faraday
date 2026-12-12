@@ -49,4 +49,10 @@ class MicrophoneInterruptionPolicyTest {
         assertTrue(policy.update(false, 4000))
         assertFalse(policy.update(false, 6000))
     }
+    @Test fun resetClearsTheQuietIntervalImmediately() {
+        val policy = MicrophoneInterruptionPolicy()
+        assertTrue(policy.update(true, 0))
+        policy.reset()
+        assertFalse(policy.update(false, 1, ownReleased = false))
+    }
 }

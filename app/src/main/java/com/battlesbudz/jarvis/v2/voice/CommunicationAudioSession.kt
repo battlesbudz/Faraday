@@ -16,6 +16,7 @@ internal class CommunicationAudioSession private constructor(
 ) : AutoCloseable {
     private lateinit var lease: DuplexRouteLease
     private var target = -1
+    private var toleratedAtOpen: Set<Int> = emptySet()
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -28,7 +29,9 @@ internal class CommunicationAudioSession private constructor(
     val valid: Boolean get() = MicrophoneHandoff.withRecorderLock { current === this@CommunicationAudioSession && lease.valid }
     suspend fun awaitReady() = withTimeout(2000) {
         while (!valid) {
-            check(MicrophoneHandoff.withRecorderLock { current === this@CommunicationAudioSession } && !MicrophoneHandoff.shouldYield) {
+            check(MicrophoneHandoff.withRecorderLock {
+                current === this@CommunicationAudioSession && !MicrophoneHandoff.dictationRequested && !MicrophoneHandoff.priorityHoldActive()
+            }) {
                 "Communication route ownership was lost."
             }
             delay(25)
@@ -42,6 +45,7 @@ internal class CommunicationAudioSession private constructor(
             try {
                 lease.close()
                 log("duplex_route_released mode=${audio.mode} ownRequestCleared=true")
+                if (MicrophoneHandoff.backgroundRecorders.get() == 0) MicrophoneHandoff.revokeToleratedForeignSessions(toleratedAtOpen)
             } catch (error: Throwable) {
                 log("duplex_route_release_failed mode=${audio.mode} reason=${error.javaClass.simpleName}")
                 throw error
@@ -57,11 +61,17 @@ internal class CommunicationAudioSession private constructor(
             current?.let { owner -> runCatching { owner.close() }.onFailure { owner.log("duplex_release_failed reason=${it.javaClass.simpleName}") } }
         }
         fun openSpeaker(audio: AudioManager, log: (String) -> Unit): CommunicationAudioSession = MicrophoneHandoff.withRecorderLock {
-            check(current == null && !MicrophoneHandoff.shouldYield && !audio.isMicrophoneMute &&
-                audio.activeRecordingConfigurations.isEmpty() && MicrophoneHandoff.backgroundRecorders.get() == 0) {
+            val configs = runCatching { audio.activeRecordingConfigurations.map { it.toSnapshot() } }.getOrDefault(emptyList())
+            MicrophoneHandoff.pruneRecentOwnSessions(configs.map { it.sessionId }.toSet())
+            val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds())
+            val communication = MicrophonePolicy.externalCommunication(audio.mode, ownsMode())
+            MicrophoneHandoff.updateArbitrationState(foreign, communication, audio.isMicrophoneMute)
+            check(current == null && !MicrophoneHandoff.dictationRequested && !communication && !audio.isMicrophoneMute &&
+                !MicrophoneHandoff.priorityHoldFor(foreign) && MicrophoneHandoff.backgroundRecorders.get() == 0) {
                 "Another microphone user has priority over the communication route."
             }
             val owner = CommunicationAudioSession(audio, log)
+            owner.toleratedAtOpen = foreign.map { it.sessionId }.toSet()
             owner.lease = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val speaker = audio.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                     ?: error("No communication speaker is available.")
@@ -94,6 +104,8 @@ internal class CommunicationAudioSession private constructor(
                     override fun abandonFocus() { audio.abandonAudioFocusRequest(owner.focus) }
                 }, LEGACY_SPEAKER_TARGET)
             }
+            MicrophoneHandoff.tolerateForeignSessions(owner.toleratedAtOpen)
+            if (foreign.isNotEmpty()) log("duplex_route_holder_tolerated holder=${MicrophoneArbitration.describeHolder(foreign)} sessions=${owner.toleratedAtOpen.sorted()}")
             current = owner // Claim before changing mode; the monitor cannot observe a half-owned transition.
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -106,6 +118,7 @@ internal class CommunicationAudioSession private constructor(
                 owner
             } catch (error: Throwable) {
                 runCatching { owner.close() }.onFailure { error.addSuppressed(it) }
+                MicrophoneHandoff.revokeToleratedForeignSessions(owner.toleratedAtOpen)
                 throw error
             }
         }

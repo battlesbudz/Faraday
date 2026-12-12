@@ -151,32 +151,66 @@ class AndroidAudioInput(
                     "deviceChannels=${config?.format?.channelCount} deviceEncoding=${config?.format?.encoding}")
             }
         }
+        var toleratedByAttempt: Set<Int> = emptySet()
+        var foreignAtStartIds: Set<Int> = emptySet()
         try {
             created.registerAudioRecordingCallback(java.util.concurrent.Executor { it.run() }, callback)
             MicrophoneHandoff.withRecorderLock {
                 MicrophoneHandoff.registerOwnSession(created.audioSessionId)
-                if (!dictation) {
-                    if (MicrophoneHandoff.shouldYield) throw MicrophoneBusyException()
-                    MicrophoneHandoff.registerRecorder(created,
-                        recording = { created.recordingState == AudioRecord.RECORDSTATE_RECORDING },
-                        stop = {
-                            priorityLost.set(true)
-                            runCatching { created.stop() }
-                            log("capture_priority_stop session=${created.audioSessionId}")
-                        })
+                val configSnapshot = audioManager?.let { manager ->
+                    runCatching { manager.activeRecordingConfigurations.map { it.toSnapshot() } }
                 }
+                val configs = configSnapshot?.getOrDefault(emptyList()).orEmpty()
+                if (configSnapshot?.isSuccess == true) MicrophoneHandoff.pruneRecentOwnSessions(configs.map { it.sessionId }.toSet())
+                val foreignAtStart = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds())
+                foreignAtStartIds = foreignAtStart.map { it.sessionId }.toSet()
+                val communication = audioManager?.let { MicrophonePolicy.externalCommunication(it.mode, CommunicationAudioSession.ownsMode()) } ?: false
+                val muted = audioManager?.isMicrophoneMute ?: false
+                MicrophoneHandoff.updateArbitrationState(foreignAtStart, communication, muted)
+                if (!dictation) {
+                    if (MicrophoneHandoff.dictationRequested || communication || muted || MicrophoneHandoff.priorityHoldFor(foreignAtStart))
+                        throw MicrophoneBusyException()
+                    toleratedByAttempt = foreignAtStart.map { it.sessionId }.toSet() - MicrophoneHandoff.toleratedSessionIds()
+                    MicrophoneHandoff.tolerateForeignSessions(foreignAtStart.map { it.sessionId }.toSet())
+                }
+                MicrophoneHandoff.registerRecorder(created,
+                    recording = { created.recordingState == AudioRecord.RECORDSTATE_RECORDING },
+                    dictation = dictation,
+                    stop = {
+                        priorityLost.set(true)
+                        runCatching { created.stop() }
+                        log("capture_priority_stop session=${created.audioSessionId}")
+                    })
                 created.startRecording()
                 check(created.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "The microphone did not start recording." }
                 applyMicrophonePreference(created, created.routedDevice)
             }
+            if (!dictation && foreignAtStartIds.isNotEmpty()) {
+                repeat(10) {
+                    kotlinx.coroutines.delay(100)
+                }
+                val silenced = created.activeRecordingConfiguration?.isClientSilenced == true
+                MicrophoneHandoff.ownRecorderSilenced = silenced
+                if (silenced) {
+                    val configs = audioManager?.let { manager -> runCatching { manager.activeRecordingConfigurations.map { it.toSnapshot() } }.getOrDefault(emptyList()) }.orEmpty()
+                    val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds())
+                    val holder = MicrophoneArbitration.describeHolder(foreign)
+                    MicrophoneHandoff.revokeToleratedForeignSessions(toleratedByAttempt)
+                    MicrophoneHandoff.requestRecheck()
+                    stop()
+                    throw MicrophoneUnavailableException("Android silenced Faraday's microphone while another recording is active ($holder). End that recording and try again; if nothing else is recording, export diagnostics so the holder can be identified.")
+                }
+                log("capture_unsilenced_despite_holder holder=${MicrophoneArbitration.describeHolder(MicrophoneHandoff.foreignHolders())} silenced=false session=${created.audioSessionId} actualClientSource=${created.activeRecordingConfiguration?.clientAudioSource}")
+            }
         } catch (error: Throwable) {
+            MicrophoneHandoff.revokeToleratedForeignSessions(toleratedByAttempt)
             MicrophoneHandoff.withRecorderLock {
                 created.unregisterAudioRecordingCallback(callback)
                 aec?.release()
                 suppressor?.release()
                 created.release()
                 MicrophoneHandoff.unregisterOwnSession(created.audioSessionId)
-                if (!dictation) MicrophoneHandoff.unregisterRecorder(created)
+                MicrophoneHandoff.unregisterRecorder(created)
             }
             throw error
         }
@@ -184,7 +218,8 @@ class AndroidAudioInput(
             "actualClientSource=${created.activeRecordingConfiguration?.clientAudioSource} " +
             "requestedRate=${format.sampleRateHz} actualRate=${created.sampleRate} actualChannels=${created.channelCount} actualEncoding=${created.audioFormat} " +
             "routeType=${created.routedDevice?.type} routeId=${created.routedDevice?.id} session=${created.audioSessionId} " +
-            "silenced=${created.activeRecordingConfiguration?.isClientSilenced} pcmScope=after_platform_effects")
+            "silenced=${created.activeRecordingConfiguration?.isClientSilenced} foreignHolder=${MicrophoneArbitration.describeHolder(MicrophoneHandoff.foreignHolders())} " +
+            "ownSessions=${MicrophoneHandoff.ownSessionIds().sorted()} pcmScope=after_platform_effects")
         val ready = CompletableDeferred<Unit>()
         recorder = created
         ownsRecorder = true
@@ -240,7 +275,8 @@ class AndroidAudioInput(
                     suppressor?.release()
                     created.release()
                     MicrophoneHandoff.unregisterOwnSession(created.audioSessionId)
-                    if (!dictation) MicrophoneHandoff.unregisterRecorder(created)
+                    MicrophoneHandoff.unregisterRecorder(created)
+                    MicrophoneHandoff.revokeToleratedForeignSessions(toleratedByAttempt)
                 }
                 log("capture_released session=${created.audioSessionId}")
                 if (recorder === created) { recorder = null; ownsRecorder = false }
@@ -252,14 +288,31 @@ class AndroidAudioInput(
     }
 
     private fun busy(record: AudioRecord?): Boolean = MicrophoneHandoff.withRecorderLock {
-        if (!dictation && (priorityLost.get() || MicrophoneHandoff.shouldYield)) return@withRecorderLock true
-        val manager = audioManager ?: return@withRecorderLock false
+        val priority = priorityLost.get() || MicrophoneHandoff.priorityHoldActive()
+        if (!dictation && (priority || MicrophoneHandoff.dictationRequested)) return@withRecorderLock true
+        val manager = audioManager
+        if (manager == null) return@withRecorderLock dictation &&
+            (MicrophoneHandoff.foreignHolders().isNotEmpty() || MicrophoneHandoff.ownRecorderSilenced)
         val configs = runCatching { manager.activeRecordingConfigurations.map { it.toSnapshot() } }.getOrDefault(emptyList())
+        MicrophoneHandoff.pruneRecentOwnSessions(configs.map { it.sessionId }.toSet())
         val foreign = MicrophoneArbitration.foreignConfigs(configs, MicrophoneHandoff.ownSessionIds())
+        val externalComm = MicrophonePolicy.externalCommunication(manager.mode, CommunicationAudioSession.ownsMode())
+        val muted = manager.isMicrophoneMute
+        MicrophoneHandoff.updateArbitrationState(foreign, externalComm, muted)
+        MicrophoneHandoff.pruneToleratedForeignSessions(foreign.map { it.sessionId }.toSet())
+        val untolerated = MicrophoneArbitration.untolerated(foreign, MicrophoneHandoff.toleratedSessionIds())
         val silenced = record?.activeRecordingConfiguration?.isClientSilenced == true
-        val externalComm = MicrophonePolicy.externalCommunication(manager.mode, CommunicationAudioSession.ownsMode()) || manager.isMicrophoneMute
-        val occupied = foreign.isNotEmpty() || silenced || externalComm
-        if (occupied && !dictation) MicrophoneHandoff.requestInterruption("capture_detected_contention")
+        if (!dictation && silenced) MicrophoneHandoff.ownRecorderSilenced = true
+        val occupied = if (dictation) {
+            foreign.isNotEmpty() || silenced || externalComm || muted
+        } else if (record == null) {
+            externalComm || muted || MicrophoneHandoff.priorityHoldFor(foreign)
+        } else {
+            externalComm || muted || MicrophoneHandoff.priorityHoldFor(foreign) || silenced ||
+                MicrophoneHandoff.ownRecorderSilenced || untolerated.isNotEmpty()
+        }
+        if (!dictation && record != null && (untolerated.isNotEmpty() || silenced || MicrophoneHandoff.ownRecorderSilenced || externalComm || muted))
+            MicrophoneHandoff.requestInterruption("capture_detected_contention")
         occupied
     }
 
