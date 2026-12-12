@@ -252,9 +252,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build-release:
-    name: Build signed release APK
-    needs: build-streaming-sdk
+  select-unit-tests:
+    name: Select unit-test scope
     if: >-
       (github.event_name == 'push' &&
        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/PR1' ||
@@ -264,38 +263,23 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    # 90, not the historical 45: in selector mode=full this one job runs the
-    # whole JVM unit suite (~36 min measured) plus assembleRelease,
-    # assembleReleaseAndroidTest and lintRelease, on top of this job's own
-    # setup and the compact-APK build further down. The sum outgrew the
-    # 45-minute cap and full-mode runs died at it (2026-12-04); 90 fits the
-    # measured sum with headroom for slow runners. (CI mechanics fix.)
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      actions: read
+    outputs:
+      mode: ${{ steps.unit-test-selection.outputs.mode }}
+      packages: ${{ steps.unit-test-selection.outputs.packages }}
+      gradle_test_args: ${{ steps.unit-test-selection.outputs.gradle_test_args }}
+      reason: ${{ steps.unit-test-selection.outputs.reason }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          # Full history: the per-package unit-test selector below diffs this
-          # push against its base commit (engineering SOP, Battles 2026-10-21:
-          # only test packages that change).
           fetch-depth: 0
-
       - name: Restore per-package unit-test pass markers
         uses: actions/cache@v4
         with:
-          # Marker JSONs written by scripts/select_unit_tests.py after green
-          # runs: one per package, keyed by that package's content hash.
-          # Provenance/logging only; a flagged package always re-tests (see
-          # the selector's header). Gradle's own build cache stays with
-          # gradle/actions/setup-gradle further down.
           path: .ci-test-cache
           key: unit-test-markers-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             unit-test-markers-v1-
-
       - name: Select unit-test packages for this change
         id: unit-test-selection
         env:
@@ -305,6 +289,145 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then BASE="$PR_BASE_SHA"; else BASE="$PUSH_BEFORE"; fi
           python3 scripts/select_unit_tests.py --base "$BASE" --head "$GITHUB_SHA" --repo "$GITHUB_WORKSPACE" --cache-dir .ci-test-cache
+
+  unit-test-shards:
+    name: Unit tests shard ${{ matrix.shard }}
+    needs: [build-streaming-sdk, select-unit-tests]
+    if: needs.select-unit-tests.outputs.mode == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Select this run's successful SDK producer artifact
+        id: sdk-input
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PRODUCER_ARTIFACT_ID: ${{ needs.build-streaming-sdk.outputs.artifact_id }}
+          SDK_ARTIFACT_NAME: ${{ needs.build-streaming-sdk.outputs.artifact_name }}
+          STREAMING_PRODUCER_ATTEMPT: ${{ needs.build-streaming-sdk.outputs.producer_attempt }}
+        run: |
+          set -euo pipefail
+          python3 scripts/verification/artifacts.py fetch --out streaming-sdk-manifest.json --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"
+          python3 scripts/streaming-sdk/producer_identity.py --manifest streaming-sdk-manifest.json --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" \
+            --kind sdk --artifact-name "$SDK_ARTIFACT_NAME" --artifact-id "$PRODUCER_ARTIFACT_ID" \
+            --producer-attempt "$STREAMING_PRODUCER_ATTEMPT" --current-attempt "$GITHUB_RUN_ATTEMPT" --github-output "$GITHUB_OUTPUT"
+      - name: Download exact producer artifact ID
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/verification/artifacts.py download --manifest streaming-sdk-manifest.json --artifact-ids "${{ steps.sdk-input.outputs.artifact_ids }}" --out streaming-sdk-input --layout flat
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install speech runtime NDK
+        run: |
+          test -s "${ANDROID_HOME}/licenses/android-sdk-license"
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" < /dev/null
+      - name: Cache shared speech runtime
+        uses: actions/cache@v4
+        with:
+          path: app/build/sherpa-native
+          key: sherpa-arm64-137-${{ runner.os }}-${{ github.repository }}-${{ hashFiles('scripts/build_sherpa.py', 'scripts/sherpa_jni_profile.py', 'app/src/main/cpp/smartturn/**', 'app/src/main/cpp/whisperqnn/**') }}
+      - name: Cache vision ORT JNI bridge
+        uses: actions/cache@v4
+        with:
+          path: phoneinference/build/vision-ort-sdk
+          key: vision-ort-jni-1271-${{ runner.os }}-${{ hashFiles('scripts/build_ort_vision_jni.py') }}
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+          cache-read-only: false
+      - name: Prepare release signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/jarvis-release.keystore"
+      - name: Prepare shard filters
+        id: shard
+        run: python3 scripts/shard_unit_tests.py --repo "$GITHUB_WORKSPACE" --shard "${{ matrix.shard }}" --of 4 --expected-out "expected-classes-${{ matrix.shard }}.json" --github-output
+      - name: Run release unit-test shard
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ format('{0}/jarvis-release.keystore', runner.temp) }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 0.1.0-build.${{ github.run_number }}
+          STREAMING_AAR_SHA256: ${{ needs.build-streaming-sdk.outputs.aar_sha256 }}
+          STREAMING_PROVENANCE_SHA256: ${{ needs.build-streaming-sdk.outputs.provenance_sha256 }}
+          STREAMING_SOURCE_RECEIPT_SHA256: ${{ needs.build-streaming-sdk.outputs.source_receipt_sha256 }}
+          STREAMING_PRODUCER_ATTEMPT: ${{ needs.build-streaming-sdk.outputs.producer_attempt }}
+        run: |
+          set -euo pipefail
+          AAR="$GITHUB_WORKSPACE/streaming-sdk-input/litertlm-android-0.20.1-sealed-audio-arm64.aar"
+          PROVENANCE="$GITHUB_WORKSPACE/streaming-sdk-input/litertlm-android-0.20.1-sealed-audio-arm64.provenance.json"
+          python3 scripts/streaming-sdk/validate_artifact.py --aar "$AAR" --provenance "$PROVENANCE" --source-receipt "$GITHUB_WORKSPACE/streaming-sdk-input/source-receipt.json" --expected-source-receipt-sha256 "$STREAMING_SOURCE_RECEIPT_SHA256" --expected-aar-sha256 "$STREAMING_AAR_SHA256" --expected-provenance-sha256 "$STREAMING_PROVENANCE_SHA256" --require-digests --check-workflow --producer-attempt "$STREAMING_PRODUCER_ATTEMPT" --app-ndk "$ANDROID_HOME/ndk/27.2.12479018"
+          GRADLE_PROPS=(-PlitertLmBridgeAar="$AAR" -PlitertLmBridgeProvenance="$PROVENANCE" -PlitertLmBridgeSha256="$STREAMING_AAR_SHA256" -PlitertLmBridgeProvenanceSha256="$STREAMING_PROVENANCE_SHA256" -PlitertLmBridgeProducerAttempt="$STREAMING_PRODUCER_ATTEMPT")
+          read -ra TEST_ARGS <<< "${{ steps.shard.outputs.gradle_test_args }}"
+          bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" :app:testReleaseUnitTest "${TEST_ARGS[@]}"
+      - name: Retain shard test results and expected classes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-unit-tests-shard-${{ matrix.shard }}
+          path: |
+            app/build/test-results/testReleaseUnitTest/
+            app/build/reports/tests/testReleaseUnitTest/
+            expected-classes-${{ matrix.shard }}.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-release:
+    name: Build signed release APK
+    needs: [build-streaming-sdk, select-unit-tests]
+    if: >-
+      (github.event_name == 'push' &&
+       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/PR1' ||
+        github.ref == 'refs/heads/feature-tools' ||
+        startsWith(github.ref, 'refs/heads/feature/'))) ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # Keep 90 minutes for SDK validation, release/Android-test assembly,
+    # lint, and this job's native/helper checks. Full JVM tests now run on four
+    # parallel shard jobs; this job no longer carries their serial runtime.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          # Keep a full checkout for build provenance and source-derived checks.
+          fetch-depth: 0
+
+      - name: Restore unit-test markers for successful package recording
+        uses: actions/cache@v4
+        with:
+          path: .ci-test-cache
+          key: unit-test-markers-v1-${{ github.run_id }}-${{ github.run_attempt }}-recorded
+          restore-keys: |
+            unit-test-markers-v1-
 
       - name: Select this run's successful SDK producer artifact
         id: sdk-input
@@ -420,21 +543,14 @@ jobs:
           # :app:assembleReleaseAndroidTest, build 1549), and
           # :phoneinference has no test sources to filter. The assemble
           # invocation below is then identical to the historical one.
-          # mode=full runs the same two-invocation shape (2026-12-04,
-          # CI mechanics fix): the historical single invocation — full
-          # suite + assemble + lint in one Gradle run — plus this job's
-          # setup and compact-APK build outgrew the old 45-minute job cap
-          # and full-mode runs died at it. Full mode keeps the unscoped
-          # testReleaseUnitTest task (every module, no --tests filters);
-          # only the invocation split and the job timeout above changed.
-          echo "Unit-test selection mode: ${{ steps.unit-test-selection.outputs.mode }}"
-          echo "Unit-test selection reason: ${{ steps.unit-test-selection.outputs.reason }}"
+          # Full mode runs in parallel on the four unit-test shard jobs.
+          echo "Unit-test selection mode: ${{ needs.select-unit-tests.outputs.mode }}"
+          echo "Unit-test selection reason: ${{ needs.select-unit-tests.outputs.reason }}"
           GRADLE_PROPS=(-PlitertLmBridgeAar="$AAR" -PlitertLmBridgeProvenance="$PROVENANCE" -PlitertLmBridgeSha256="$STREAMING_AAR_SHA256" -PlitertLmBridgeProvenanceSha256="$STREAMING_PROVENANCE_SHA256" -PlitertLmBridgeProducerAttempt="$STREAMING_PRODUCER_ATTEMPT")
-          if [ "${{ steps.unit-test-selection.outputs.mode }}" = "full" ]; then
-            bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" testReleaseUnitTest
+          if [ "${{ needs.select-unit-tests.outputs.mode }}" = "full" ]; then
             bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" assembleRelease assembleReleaseAndroidTest lintRelease
           else
-            read -ra TEST_ARGS <<< "${{ steps.unit-test-selection.outputs.gradle_test_args }}"
+            read -ra TEST_ARGS <<< "${{ needs.select-unit-tests.outputs.gradle_test_args }}"
             bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" :app:testReleaseUnitTest "${TEST_ARGS[@]}"
             bash scripts/ci_gradle.sh release "${GRADLE_PROPS[@]}" assembleRelease assembleReleaseAndroidTest lintRelease
           fi
@@ -455,8 +571,8 @@ jobs:
         continue-on-error: true
         run: |
           python3 scripts/select_unit_tests.py --mark-passed \
-            --mode "${{ steps.unit-test-selection.outputs.mode }}" \
-            --packages "${{ steps.unit-test-selection.outputs.packages }}" \
+            --mode "${{ needs.select-unit-tests.outputs.mode }}" \
+            --packages "${{ needs.select-unit-tests.outputs.packages }}" \
             --repo "$GITHUB_WORKSPACE" --cache-dir .ci-test-cache --head "$GITHUB_SHA"
 
       - name: Upload release instrumentation APK
@@ -470,7 +586,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jarvis-release-unit-tests
+          name: jarvis-release-unit-tests-raw
           path: |
             app/build/test-results/testReleaseUnitTest/
             app/build/reports/tests/testReleaseUnitTest/
@@ -621,6 +737,79 @@ jobs:
           if-no-files-found: warn
 
 
+  unit-test-results:
+    name: Consolidate unit-test results
+    needs: [select-unit-tests, build-release, unit-test-shards]
+    if: >-
+      always() && needs.select-unit-tests.result == 'success' &&
+      needs.build-release.result == 'success' &&
+      (needs.unit-test-shards.result == 'success' ||
+       (needs.unit-test-shards.result == 'skipped' &&
+        needs.select-unit-tests.outputs.mode != 'full'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Fetch and select exact successful unit-test artifacts
+        id: unit-test-artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/verification/artifacts.py fetch --out artifact-manifest.json --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"
+          if [ "${{ needs.select-unit-tests.outputs.mode }}" = "full" ]; then
+            python3 scripts/verification/artifacts.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" \
+              --require 'jarvis-unit-tests-shard-0=Unit tests shard 0' \
+              --require 'jarvis-unit-tests-shard-1=Unit tests shard 1' \
+              --require 'jarvis-unit-tests-shard-2=Unit tests shard 2' \
+              --require 'jarvis-unit-tests-shard-3=Unit tests shard 3' \
+              --require-success --github-output "$GITHUB_OUTPUT"
+          else
+            python3 scripts/verification/artifacts.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" \
+              --require 'jarvis-release-unit-tests-raw=Build signed release APK' \
+              --require-success --github-output "$GITHUB_OUTPUT"
+          fi
+      - name: Download exact selected unit-test artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/verification/artifacts.py download --manifest artifact-manifest.json --artifact-ids "${{ steps.unit-test-artifacts.outputs.artifact_ids }}" --out unit-test-inputs --layout named
+      - name: Verify complete shard coverage
+        if: needs.select-unit-tests.outputs.mode == 'full'
+        run: |
+          python3 scripts/shard_unit_tests.py --verify \
+            --results-dir unit-test-inputs/jarvis-unit-tests-shard-0/app/build/test-results/testReleaseUnitTest --expected unit-test-inputs/jarvis-unit-tests-shard-0/expected-classes-0.json \
+            --results-dir unit-test-inputs/jarvis-unit-tests-shard-1/app/build/test-results/testReleaseUnitTest --expected unit-test-inputs/jarvis-unit-tests-shard-1/expected-classes-1.json \
+            --results-dir unit-test-inputs/jarvis-unit-tests-shard-2/app/build/test-results/testReleaseUnitTest --expected unit-test-inputs/jarvis-unit-tests-shard-2/expected-classes-2.json \
+            --results-dir unit-test-inputs/jarvis-unit-tests-shard-3/app/build/test-results/testReleaseUnitTest --expected unit-test-inputs/jarvis-unit-tests-shard-3/expected-classes-3.json
+      - name: Upload consolidated full-suite results
+        if: needs.select-unit-tests.outputs.mode == 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-release-unit-tests
+          path: |
+            unit-test-inputs/jarvis-unit-tests-shard-0/app/build/test-results/testReleaseUnitTest/
+            unit-test-inputs/jarvis-unit-tests-shard-0/app/build/reports/tests/testReleaseUnitTest/
+            unit-test-inputs/jarvis-unit-tests-shard-1/app/build/test-results/testReleaseUnitTest/
+            unit-test-inputs/jarvis-unit-tests-shard-1/app/build/reports/tests/testReleaseUnitTest/
+            unit-test-inputs/jarvis-unit-tests-shard-2/app/build/test-results/testReleaseUnitTest/
+            unit-test-inputs/jarvis-unit-tests-shard-2/app/build/reports/tests/testReleaseUnitTest/
+            unit-test-inputs/jarvis-unit-tests-shard-3/app/build/test-results/testReleaseUnitTest/
+            unit-test-inputs/jarvis-unit-tests-shard-3/app/build/reports/tests/testReleaseUnitTest/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload selected-mode results
+        if: needs.select-unit-tests.outputs.mode != 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-release-unit-tests
+          path: unit-test-inputs/jarvis-release-unit-tests-raw/
+          if-no-files-found: error
+          retention-days: 14
+
   prepare-upgrade-baseline:
     name: Prepare upgrade baseline
     runs-on: ubuntu-latest
@@ -726,7 +915,7 @@ jobs:
   verification-receipt:
     name: Consolidate exact-build verification evidence
     if: always() && needs.build-release.result != 'skipped'
-    needs: [build-streaming-sdk, verify-streaming-quality, build-release, prepare-upgrade-baseline, verify-release, verify-native-pages, verify-recorded-audio]
+    needs: [build-streaming-sdk, verify-streaming-quality, build-release, unit-test-results, prepare-upgrade-baseline, verify-release, verify-native-pages, verify-recorded-audio]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -752,7 +941,7 @@ jobs:
           python3 scripts/streaming-sdk/producer_identity.py --manifest artifact-manifest.json --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" \
             --kind quality --artifact-name "$QUALITY_ARTIFACT_NAME" --artifact-id "$QUALITY_ARTIFACT_ID" \
             --producer-attempt "$QUALITY_PRODUCER_ATTEMPT" --current-attempt "$GITHUB_RUN_ATTEMPT"
-          python3 scripts/verification/profiles.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" --scope-file verification-scope/jarvis-journey-scope/scope.json --require 'jarvis-release-unit-tests=Build signed release APK' --require 'jarvis-verification-test-apk=Build signed release APK' --require 'jarvis-os-v2-release-apk=Build signed release APK' --require 'jarvis-native-page-sizes=Verify native 16 KB compatibility' --require 'jarvis-recorded-audio=Recorded speech recognition' --require 'jarvis-previous-release=Prepare upgrade baseline' --require 'jarvis-streaming-sdk-consumer=Build signed release APK' --require "$QUALITY_ARTIFACT_NAME=Verify full-E2B native audio quality" --github-output "$GITHUB_OUTPUT"
+          python3 scripts/verification/profiles.py select --manifest artifact-manifest.json --run-id "$GITHUB_RUN_ID" --head-sha "$EXPECTED_HEAD" --scope-file verification-scope/jarvis-journey-scope/scope.json --require 'jarvis-release-unit-tests=Consolidate unit-test results' --require 'jarvis-verification-test-apk=Build signed release APK' --require 'jarvis-os-v2-release-apk=Build signed release APK' --require 'jarvis-native-page-sizes=Verify native 16 KB compatibility' --require 'jarvis-recorded-audio=Recorded speech recognition' --require 'jarvis-previous-release=Prepare upgrade baseline' --require 'jarvis-streaming-sdk-consumer=Build signed release APK' --require "$QUALITY_ARTIFACT_NAME=Verify full-E2B native audio quality" --github-output "$GITHUB_OUTPUT"
           profile_ids="$(tail -n 1 "$GITHUB_OUTPUT" | cut -d= -f2)"
           echo "artifact_ids=$scope_id,$profile_ids" >> "$GITHUB_OUTPUT"
       - name: Download exact same-run evidence
@@ -790,13 +979,19 @@ jobs:
   publish:
     name: Publish signed release APK
     if: >-
-      github.event_name == 'push' ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+      always() &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository)) &&
+      needs.build-release.result == 'success' &&
+      (needs.unit-test-shards.result == 'success' ||
+       (needs.unit-test-shards.result == 'skipped' &&
+        needs.select-unit-tests.outputs.mode != 'full')) &&
+      needs.unit-test-results.result == 'success'
     # Fast lane (Battles 2026-12-03): publish on build+unit+lint only.
     # Journeys and the other verification jobs still run in this workflow
     # and are verified per-object afterwards; they no longer gate publish.
-    needs: [build-release]
+    needs: [build-release, select-unit-tests, unit-test-shards, unit-test-results]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -828,11 +1023,17 @@ jobs:
 
   publish-memory-test:
     name: Publish Memory OS test APK
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/memory-os-v2'
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/feature/memory-os-v2' &&
+      needs.build-release.result == 'success' &&
+      (needs.unit-test-shards.result == 'success' ||
+       (needs.unit-test-shards.result == 'skipped' &&
+        needs.select-unit-tests.outputs.mode != 'full')) &&
+      needs.unit-test-results.result == 'success'
     # Fast lane (Battles 2026-12-03): publish on build+unit+lint only.
     # Journeys and the other verification jobs still run in this workflow
     # and are verified per-object afterwards; they no longer gate publish.
-    needs: [build-release]
+    needs: [build-release, select-unit-tests, unit-test-shards, unit-test-results]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -873,11 +1074,17 @@ jobs:
 
   publish-pr-test:
     name: Publish permanent PR test APK
-    if: github.event_name == 'push' && github.ref == 'refs/heads/PR1'
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/PR1' &&
+      needs.build-release.result == 'success' &&
+      (needs.unit-test-shards.result == 'success' ||
+       (needs.unit-test-shards.result == 'skipped' &&
+        needs.select-unit-tests.outputs.mode != 'full')) &&
+      needs.unit-test-results.result == 'success'
     # Fast lane (Battles 2026-12-03): publish on build+unit+lint only.
     # Journeys and the other verification jobs still run in this workflow
     # and are verified per-object afterwards; they no longer gate publish.
-    needs: [build-release]
+    needs: [build-release, select-unit-tests, unit-test-shards, unit-test-results]
     runs-on: ubuntu-latest
     permissions:
       contents: write

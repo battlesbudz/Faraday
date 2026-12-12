@@ -399,7 +399,7 @@ class QualityEvidenceBinding(unittest.TestCase):
         self.assertEqual(2,release.count('-PlitertLmBridgeSha256="$STREAMING_AAR_SHA256"'))
         self.assertIn('PRODUCER_ARTIFACT_ID',release)
         self.assertIn('scripts/streaming-sdk/producer_identity.py',release)
-        self.assertIn('needs: build-streaming-sdk',release)
+        self.assertIn('needs: [build-streaming-sdk, select-unit-tests]',release)
         self.assertNotIn('needs: [build-streaming-sdk, verify-streaming-quality]',release)
         self.assertIn('artifact/UNVERIFIED-CANDIDATE.txt',release)
         self.assertIn('Authoritative run:',release)
@@ -416,17 +416,32 @@ class QualityEvidenceBinding(unittest.TestCase):
         upload = release.split('- name: Upload unverified APK build artifacts',1)[1].split('\n      - ',1)[0]
         self.assertIn('artifact/packaged-encoder-assets.json',upload)
         self.assertIn('--apk artifact/app-release.apk --apk artifact/app-compact.apk',release)
-        # Fast lane (Battles 2026-12-03): publish jobs gate on build-release
-        # only. The verification jobs must still exist in the workflow and
-        # run, but they must not appear in any publish job's header again.
+        # Fast lane (Battles 2026-12-03): publish jobs gate on the build+unit lane.
+        # Journeys and other verification jobs still run and are verified per-object.
         for section in ('publish:', 'publish-memory-test:', 'publish-pr-test:'):
             publishing=workflow.split('  '+section,1)[1].split('    steps:',1)[0]
-            self.assertIn('needs: [build-release]',publishing)
+            self.assertIn('needs: [build-release, select-unit-tests, unit-test-shards, unit-test-results]',publishing)
+            self.assertIn("needs.build-release.result == 'success'",publishing)
+            self.assertIn("needs.unit-test-shards.result == 'success'",publishing)
+            self.assertIn("needs.unit-test-shards.result == 'skipped'",publishing)
+            self.assertIn("needs.unit-test-results.result == 'success'",publishing)
             self.assertNotIn('verify-streaming-quality',publishing)
             self.assertNotIn('verify-release',publishing)
             self.assertNotIn('verification-receipt',publishing)
         self.assertIn('  verify-release:',workflow)
         self.assertIn('  verification-receipt:',workflow)
+        self.assertIn('  unit-test-shards:',workflow)
+        self.assertIn('  unit-test-results:',workflow)
+        self.assertIn("jarvis-release-unit-tests=Consolidate unit-test results",workflow)
+        consolidated = workflow.split('  unit-test-results:',1)[1].split('\n  prepare-upgrade-baseline:',1)[0]
+        self.assertIn('scripts/verification/artifacts.py fetch',consolidated)
+        self.assertIn('scripts/verification/artifacts.py select',consolidated)
+        self.assertIn('--require-success',consolidated)
+        self.assertIn('jarvis-unit-tests-shard-0=Unit tests shard 0',consolidated)
+        self.assertIn('jarvis-unit-tests-shard-3=Unit tests shard 3',consolidated)
+        self.assertIn('jarvis-release-unit-tests-raw=Build signed release APK',consolidated)
+        self.assertIn('--layout named',consolidated)
+        self.assertNotIn('actions/download-artifact@v4',consolidated)
         self.assertIn('journey_gate',workflow)
         self.assertEqual(3,workflow.count('files: dist/*.apk'))
 
