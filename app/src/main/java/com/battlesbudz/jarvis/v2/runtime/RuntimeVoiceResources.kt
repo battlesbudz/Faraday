@@ -38,6 +38,7 @@ internal class RuntimeVoiceResources(
                 recordDiagnostic("Microphone: capture_profile=${profile.id} requestedSource=${if (useCommunication) "VOICE_COMMUNICATION" else "VOICE_RECOGNITION"} requestedNoiseSuppression=${profile.noiseSuppression} appliesTo=recorder_lifetime")
                 val input = AndroidAudioInput(scope, echoCancellation = true, noiseSuppression = profile.noiseSuppression,
                     communicationInput = useCommunication, audioManager = manager,
+                    soloVoiceCallPath = true, soloVoiceContext = context.applicationContext,
                     onLevel = onLevel,
                     log = { recordDiagnostic("Microphone: $it") })
                 val source = if (duplexRoute) RoutedAudioInput(input, acquire = {

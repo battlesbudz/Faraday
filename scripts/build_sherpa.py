@@ -96,7 +96,8 @@ def build(output, ndk=None):
         native = output / 'jni/arm64-v8a'
         native.mkdir(parents=True, exist_ok=True)
         shutil.copy2(next(cmake_dir.rglob('libsherpa-onnx-jni.so')), native)
-        shutil.copy2(lib / 'libonnxruntime.so', native)
+        # Probe branch: the ONNX Runtime AAR supplies the sole libonnxruntime.so;
+        # Sherpa JNI links its soname and must not package a second copy.
         # This standalone CMake build uses c++_shared; Gradle does not discover
         # its STL dependency when consuming the result through jniLibs.
         runtimes = list((ndk / 'toolchains/llvm/prebuilt').glob(

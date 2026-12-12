@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine
 
 /**
  * Android microphone adapter. It emits bounded PCM chunks and owns only the
@@ -32,7 +33,9 @@ class AndroidAudioInput(
     private val onLevel: (Float) -> Unit = {},
     private val evidence: DuplexAudioEvidence? = null,
     private val communicationInput: Boolean = false,
-    private val log: (String) -> Unit = {}
+    private val log: (String) -> Unit = {},
+    private val soloVoiceCallPath: Boolean = false,
+    private val soloVoiceContext: android.content.Context? = null
 ) : AudioInput {
     override val sampleRateHz: Int = format.sampleRateHz
     override val channelCount: Int = format.channelCount
@@ -66,6 +69,7 @@ class AndroidAudioInput(
 
     override suspend fun start() {
         if (captureJob?.isActive == true) return
+        if (soloVoiceCallPath) soloVoiceContext?.let { runCatching { SoloVoiceEngine.beginCall(it.applicationContext) } }
         check(format.channelCount == 1 && format.bitsPerSample == 16) {
             "AndroidAudioInput currently requires PCM16 mono input."
         }
@@ -248,9 +252,11 @@ class AndroidAudioInput(
                             }
                             onLevel((kotlin.math.sqrt(squares / (count / 2).coerceAtLeast(1)) / 4000.0).toFloat().coerceIn(0f, 1f))
                             assembler.accept(pcm, count) { chunk ->
-                                queuedBytes.addAndGet(chunk.size.toLong())
-                                if (!emittedChunks.trySend(CapturedChunk(chunk, System.nanoTime() / 1_000_000)).isSuccess) {
-                                    queuedBytes.addAndGet(-chunk.size.toLong())
+                                val emitted = if (soloVoiceCallPath) runCatching { SoloVoiceEngine.processChunk(chunk) }
+                                    .getOrElse { chunk } else chunk
+                                queuedBytes.addAndGet(emitted.size.toLong())
+                                if (!emittedChunks.trySend(CapturedChunk(emitted, System.nanoTime() / 1_000_000)).isSuccess) {
+                                    queuedBytes.addAndGet(-emitted.size.toLong())
                                     throw AudioBacklogException()
                                 }
                             }

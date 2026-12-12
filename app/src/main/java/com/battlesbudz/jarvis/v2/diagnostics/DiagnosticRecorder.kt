@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.diagnostics
 
 import android.content.SharedPreferences
 import org.json.JSONArray
+import com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceDiagnostics
 
 class DiagnosticRecorder(
     private val preferences: SharedPreferences,
@@ -189,6 +190,7 @@ class DiagnosticRecorder(
         return buildString {
             append(body).append("\n\n").append(backendSection)
             if (section != null) append("\n\n").append(section)
+            append("\n\n").append(SoloVoiceDiagnostics.snapshot())
         }
     }
 
@@ -213,6 +215,7 @@ class DiagnosticRecorder(
                 put("recentAudioEvents", JSONArray().also { array -> entries.takeLast(100).forEach(array::put) })
                 put("engineBackends", EngineBackendLog.json())
                 put("liveSection", section ?: org.json.JSONObject.NULL)
+                put("soloVoice", SoloVoiceDiagnostics.snapshot())
             }
         }
     }

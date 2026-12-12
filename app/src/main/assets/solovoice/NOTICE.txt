@@ -1,0 +1,22 @@
+SoloVoice probe model and runtime notices
+
+VoxLock / voxlock-distill / REAL-TSE (WeSep) / SpeechBrain ECAPA lineage
+The enroll.onnx and chunk_q8_mlp.onnx model files are distributed under the
+Apache License, Version 2.0. Lineage and attribution:
+
+* VoxLock: Arbaz Siddiqui and VoxLock contributors
+  https://github.com/arbazsiddiqui/voxlock
+* Distilled and quantized checkpoints: YamiSukkehirho
+  https://huggingface.co/YamiSukkehirho/voxlock-distill
+* REAL-TSE architecture/checkpoint lineage: Ke Zhang; WeSep project
+  https://github.com/wenet-e2e/wesep
+* SpeechBrain ECAPA-TDNN speaker embedding lineage
+  https://github.com/speechbrain/speechbrain
+
+ONNX Runtime Android
+Copyright Microsoft Corporation. Distributed under the MIT License.
+https://github.com/microsoft/onnxruntime
+
+The model files are provided as third-party assets. This notice summarizes
+their attribution and license lineage; consult the upstream repositories for
+the complete license texts and notices.

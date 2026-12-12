@@ -177,7 +177,7 @@ android {
     }
     // The sandbox rootfs asset must stay stored uncompressed: the installer
     // reads its length via openFd to compute the extraction fraction.
-    androidResources { noCompress += "xz" }
+    androidResources { noCompress += listOf("xz", "onnx") }
     // Optional smaller sideload download. Android extracts these libraries at install;
     // the normal artifact keeps direct APK loading and lower installed storage.
     packaging.jniLibs.useLegacyPackaging = providers.gradleProperty("compactApk")
@@ -192,6 +192,8 @@ android {
     buildFeatures { compose = true; buildConfig = true }
 }
 dependencies {
+    // Probe branch SoloVoice Java API; matches Sherpa ORT 1.27.1 API level 27.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
     whisperQnnProvider("com.qualcomm.qti:onnxruntime-android-qnn:2.6.0@aar")
     whisperQnnRuntime("com.qualcomm.qti:qnn-runtime:2.50.0@aar")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

@@ -70,6 +70,14 @@ internal object VoiceCallOverlay {
     // bubble with no way to end it.
     callInFlight: Boolean = active,
 ) {
+    val soloVoiceContext = androidx.compose.ui.platform.LocalContext.current
+    var soloVoiceEnabled by remember { mutableStateOf(false) }
+    LaunchedEffect(callInFlight, active) {
+        if (callInFlight) {
+            com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.initialize(soloVoiceContext)
+            soloVoiceEnabled = com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.enabled
+        }
+    }
     // Only the orb and its opaque control pill paint over the chat. The live
     // transcript belongs to the conversation, rather than a duplicate overlay.
     Box(Modifier.fillMaxSize().testTag("voice_call_overlay_layer")) {
@@ -100,6 +108,13 @@ internal object VoiceCallOverlay {
                             Text("End call", color = MaterialTheme.colorScheme.error)
                         }
                         if (active) {
+                            TextButton(onClick = {
+                                com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.setEnabled(!soloVoiceEnabled)
+                                soloVoiceEnabled = com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.enabled
+                            }, modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                                .testTag("solovoice_call_toggle")) {
+                                Text("SoloVoice: ${if (soloVoiceEnabled) "On" else "Off"}", style = MaterialTheme.typography.labelSmall)
+                            }
                             TextButton(onClick = onToggleMicrophone,
                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                                     .testTag("voice_call_pause").semantics {
