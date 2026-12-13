@@ -637,13 +637,16 @@ class ConversationGenerationTest {
         assertNull(draft.actionResultMessage)
     }
 
-    @Test fun invalidDirectAudioToolCallWithoutRecognizedIntentFailsClosed() = runBlocking {
+    @Test fun invalidDirectAudioToolCallWithoutRecognizedIntentRetriesAsTextWithoutDispatch() = runBlocking {
         val audio = byteArrayOf(1, 2, 3)
         val (draft, backend) = generate(audio)
-        assertEquals(1, backend.requests.size)
+        assertEquals(2, backend.requests.size)
         assertSame(audio, backend.requests.first().audio)
+        assertSame(audio, backend.requests.last().audio)
         assertEquals(listOf(true), backend.tools)
-        assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
+        assertTrue(backend.requests.last().prompt.contains("The previous output contained an invalid tool call."))
+        assertTrue(draft.generated.toolCalls.isEmpty())
+        assertNull(draft.actionResultMessage)
     }
 
     @Test fun speakerIneligibleTurnDiscardsModelToolCallAndKeepsGeneratedAnswer() = runBlocking {

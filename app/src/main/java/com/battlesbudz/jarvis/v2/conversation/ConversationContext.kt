@@ -119,7 +119,9 @@ internal class ConversationContextPreparation(
         val limit = ConversationPrompt.contextLimit(modelSession.selectedModel().contextTokens, false)
         val context = memory.approvedSnapshot("", (limit / 5).coerceIn(240, 1_200)) ?: return null
         if (!context.isCurrent()) return null
-        val history = historyAfterCutoff()
+        val history = historyAfterCutoff().filterNot {
+            GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text)
+        }
         val preview = ConversationPrompt(builder, true, { modelSession.selectedModel().contextTokens }, { context })
         preview.continuityContext = TurnContinuity.section("[Audio-only request]", history.map { it.role to it.text },
             maxChars = (limit / 6).coerceIn(300, 1600))
@@ -202,7 +204,9 @@ internal class ConversationContextPreparation(
                 if (!persistentCallTurn) modelSession.reset()
                 // Expiry-token adoption can publish a fresh persistent cutoff. Reload
                 // before any recall/retry prompt observes retained dialogue.
-                safeHistory = historyAfterCutoff()
+                safeHistory = historyAfterCutoff().filterNot {
+                    request.directVoiceAudio && GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text)
+                }
             }
             val memoryDeliveryTicket = memory.deliveryFence.ticket(memoryTurnContext!!.expiresAtMs)
             reply.bindMemory(memoryTurnContext!!, memoryDeliveryTicket)

@@ -196,7 +196,11 @@ internal class ConversationGeneration(
         val nativeMode = nativeCertificate.mode
         // A mode or folder transition mutates the native owner borrowed by pause
         // speculation. Same-folder turns leave the certified session untouched.
-        if (modelSession.modeWillChange(engine, nativeMode, folder))
+        val nativeModeWillChange = modelSession.modeWillChange(engine, nativeMode, folder)
+        // A tools-enabled direct-audio turn cannot promote speculation. Drain
+        // it before ensureMode can change the native tool policy or reset the
+        // conversation, even when the mode/folder certificate is unchanged.
+        if (nativeModeWillChange || allowTools)
             invocation.nativeSpeculation?.beforeNativeMutation()
         val previousFolder = engine.liveToolFolder
         val modeChanged = modelSession.ensureMode(engine, nativeMode, folder)
@@ -592,8 +596,21 @@ internal class ConversationGeneration(
                 return@mapNotNull null
             }
             if (!nativeToolIntentAllows(invocation, request)) {
-                diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
-                    "reason=does_not_match_current_intent")
+                val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() }
+                if (recognized != null && request.name != "run_in_sandbox") {
+                    when (val decision = FinalVoiceToolGuard.evaluate(recognized, request.name, request.arguments)) {
+                        is FinalVoiceToolGuard.Decision.Rejected -> {
+                            val target = request.arguments["app"].orEmpty()
+                            diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
+                                "reason=does_not_match_current_intent basis=${decision.basis} target=$target transcript=$recognized")
+                            recordToolRejection(draft, call.name, call.arguments, decision.basis)
+                        }
+                        is FinalVoiceToolGuard.Decision.Allowed -> Unit
+                    }
+                } else {
+                    recordToolRejection(draft, call.name, call.arguments,
+                        "the tool call did not match the recognized request")
+                }
                 return@mapNotNull null
             }
             val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() }
@@ -748,19 +765,13 @@ internal class ConversationGeneration(
             frontDoorPlanFromCalls(draft) else null
         val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
         if (plan == null) {
-            // No-ASR direct-audio handback is reserved for a call draft that
-            // failed strict decoding. A well-formed call rejected by intent
-            // admission is dropped without manufacturing an action result.
-            val undecodableNoTranscriptDirectAudioCall = invocation.directVoiceAudio &&
-                invocation.asrTranscript.isNullOrBlank() &&
-                draft.generated.toolCalls.isNotEmpty() &&
-                AssistantText.forDisplay(draft.generated.text).isBlank() &&
-                draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it) == null }
-            // Battery keeps its explicit no-ASR handback even when the model
-            // also produced answer text.
+            // A well-formed call rejected by intent admission is dropped
+            // without manufacturing an action result; the text retry below
+            // can still answer safely. Battery keeps its explicit no-ASR
+            // handback even when the model also produced answer text.
             val unverifiedBatteryCall = invocation.directVoiceAudio && invocation.asrTranscript.isNullOrBlank() &&
                 draft.generated.toolCalls.any { NativeActionDecoder.decodeStrict(it)?.name == "read_battery" }
-            if (undecodableNoTranscriptDirectAudioCall || unverifiedBatteryCall) {
+            if (unverifiedBatteryCall) {
                 draft.actionResultMessage = "I couldn't verify the requested phone actions."
             }
             return ExecutedActions(emptyList(), emptyList())
@@ -769,12 +780,9 @@ internal class ConversationGeneration(
             draft.actionResultMessage = "I couldn't verify the requested phone actions."
             return ExecutedActions(plan.steps, emptyList())
         }
-        val allowed = if (invocation.voiceAudio != null) {
-            plan.steps.all { nativeToolIntentAllows(invocation, it.request) }
-        } else {
-            (invocation.frozenVoiceFinal.not()) || plan.steps.all { step ->
-                FinalVoiceToolGuard.allows(step.sourceClause, step.request.name, step.request.arguments)
-            }
+        val allowed = plan.steps.all { step ->
+            if (invocation.voiceAudio != null) nativeToolIntentAllows(invocation, step.request)
+            else FinalVoiceToolGuard.allows(step.sourceClause, step.request.name, step.request.arguments)
         }
         if (!allowed) {
             draft.actionResultMessage = "I couldn't verify the requested phone actions."
@@ -875,27 +883,24 @@ internal class ConversationGeneration(
         val recognizedVoiceCall = invocation.voiceAudio != null &&
             invocation.asrTranscript?.isNotBlank() == true &&
             draft.actionName == null && draft.generated.toolCalls.isNotEmpty()
-        val rejectedRecognizedVoiceCall = recognizedVoiceCall &&
+        val speakerEligible = invocation.speakerActionEligible
+        val rejectedRecognizedVoiceCall = speakerEligible && recognizedVoiceCall &&
             draft.generated.toolCalls.all { NativeActionDecoder.decodeStrict(it) != null } &&
-            draft.answer.routed.frontDoor?.toolsOffered == true
+            draft.answer.toolCallsAllowed
         // Native speculation cannot stand in for the tools-enabled
         // authoritative pass. Preserve its pre-gate retry behavior even when
         // the speculative draft's rejected calls or verdict do not satisfy
         // the ordinary recognized-ASR retry gates.
-        val rejectedSpeculativeVoiceCall = recognizedVoiceCall &&
+        val rejectedSpeculativeVoiceCall = speakerEligible && recognizedVoiceCall &&
             invocation.nativeSpeculation != null
         val recognizedVoiceRetryEligible = rejectedRecognizedVoiceCall || rejectedSpeculativeVoiceCall
         val rejectedVoiceCallWithoutAnswer =
             recognizedVoiceRetryEligible &&
                 AssistantText.forDisplay(draft.generated.text).isBlank()
-        val rejectedUnrecognizedVoiceCall = invocation.voiceAudio != null &&
-            invocation.asrTranscript.isNullOrBlank() && draft.actionName == null &&
-            draft.generated.toolCalls.isNotEmpty()
         if (draft.generated.toolCalls.isEmpty() ||
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
             (invocation.voiceAudio != null && invocation.asrTranscript?.isNotBlank() == true &&
                 !recognizedVoiceRetryEligible) ||
-            rejectedUnrecognizedVoiceCall ||
             AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
         val answer = draft.answer
         diagnostics.summary("Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=false")

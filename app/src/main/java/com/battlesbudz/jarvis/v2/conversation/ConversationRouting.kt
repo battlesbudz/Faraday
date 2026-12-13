@@ -93,7 +93,8 @@ internal class ConversationRouting(
                       phoneActions: ConversationActions,
                       onPhonePlanFinished: (ActionTurnRunner.Outcome) -> Unit): RoutedConversation? {
         val prompt = request.prompt
-        val planningText = if (request.directVoiceAudio) request.recognizedText.orEmpty() else prompt
+        val planningText = if (request.directVoiceAudio)
+            (request.recognizedText ?: request.asrTranscript).orEmpty() else prompt
         val recordPrompt = if (request.directVoiceAudio) "[Audio-only request]" else prompt
         val history = request.history
         val benchmark = reply.benchmark
@@ -113,7 +114,7 @@ internal class ConversationRouting(
         var safeHistory = historyAfterCutoff().filterNot {
             request.directVoiceAudio && GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text)
         }
-        val turnPlan = if (request.directVoiceAudio || request.imageAttached || request.audioAttached)
+        val turnPlan = if (request.imageAttached || request.audioAttached)
             TurnPlan(TurnKind.NORMAL_CHAT)
             else turnOrchestrator.plan(planningText, safeHistory.map { it.role to it.text })
         // Parse the completed request before any direct shortcut, lookup, or model side effect.
