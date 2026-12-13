@@ -110,7 +110,7 @@ android {
     sourceSets.getByName("main").assets.srcDir(webShellDir)
     sourceSets.getByName("main").jniLibs.srcDir(sherpaNativeDir.map { it.dir("jni") })
     namespace = "com.battlesbudz.jarvis.v2"
-    compileSdk = 35
+    compileSdk = 37
     ndkVersion = "27.2.12479018"
     externalNativeBuild { cmake { path = file("src/main/cpp/microwakeword/CMakeLists.txt"); version = "3.22.1" } }
     val buildVersionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1
