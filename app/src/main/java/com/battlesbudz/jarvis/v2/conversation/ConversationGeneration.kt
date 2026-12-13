@@ -203,13 +203,15 @@ internal class ConversationGeneration(
         // A mode or folder transition mutates the native owner borrowed by pause
         // speculation. Same-folder turns leave the certified session untouched.
         val nativeModeWillChange = modelSession.modeWillChange(engine, nativeMode, folder)
-        // A tools-enabled direct-audio turn cannot promote speculation. Drain
-        // it before ensureMode can change the native tool policy or reset the
-        // conversation, even when the mode/folder certificate is unchanged.
-        if (nativeModeWillChange || allowTools)
+        // Ordinary turns cannot promote, so settle before changing the native
+        // owner. Direct audio decides promotion below; its rejection path must
+        // drain before ensureMode is allowed to mutate native mode or tools.
+        if (!directAudio && nativeModeWillChange)
             invocation.nativeSpeculation?.beforeNativeMutation()
         val previousFolder = engine.liveToolFolder
-        val modeChanged = modelSession.ensureMode(engine, nativeMode, folder)
+        if (directAudio && nativeModeWillChange) modelSession.clearContextAccounting()
+        val modeChanged = if (directAudio && nativeModeWillChange) false
+            else modelSession.ensureMode(engine, nativeMode, folder)
         if (directAudio && previousFolder != null && previousFolder != folder) {
             diagnostics.summary("Tool folder reconfigured from=${previousFolder.name.lowercase()} " +
                 "to=${folder.name.lowercase()} before_first_submission=true")
@@ -328,8 +330,13 @@ internal class ConversationGeneration(
             // promote still drains and rolls back before the fallback.
             val onToken: (String) -> Unit = { token -> telemetry.token(token); stream.accept(token) }
             val promoted = if (directAudio) input.tryPromote(submission.text, onToken,
-                ordinaryReplyAccepted = !allowTools) else null
+                ordinaryReplyAccepted = !allowTools && !nativeModeWillChange) else null
             if (promoted == null && !directAudio) invocation.nativeSpeculation?.beforeNativeMutation()
+            if (promoted == null && directAudio && nativeModeWillChange) {
+                // A rejected promotion has completed its speculation drain.
+                // Only now may mode setup reset the native owner or tool set.
+                modelSession.ensureMode(engine, nativeMode, folder)
+            }
             turnOwnership?.checkCurrent()
             diagnostics.record("Generation tool policy allowed=$allowTools source=current_action_intent")
             promoted ?: try {
@@ -380,7 +387,8 @@ internal class ConversationGeneration(
             }
             throw error
         }
-        if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY) {
+        if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY &&
+            generated.toolCalls.isEmpty()) {
             diagnostics.summary("Generation outcome=EMPTY recovery=one_full_seed_resubmission")
             modelSession.resetForRetry(engine, nativeMode, "empty_generation_retry", folder)
             generated = try {
@@ -394,7 +402,8 @@ internal class ConversationGeneration(
                     routedPlanSteps = (routed.actionPlan as? ActionTurnPlan.Ready)?.steps?.size ?: 0,
                     turnOwnership = turnOwnership)
             }
-            if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY) {
+            if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY &&
+                generated.toolCalls.isEmpty()) {
                 modelSession.resetForRetry(engine, nativeMode, "empty_generation_finalizer", folder)
                 // Local-first turns can enter the reference recovery ladder,
                 // but only after there is a usable draft to judge. A pair of
@@ -409,7 +418,8 @@ internal class ConversationGeneration(
                         { token -> telemetry.token(token); stream.accept(token) })
                 }
             }
-            if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY) {
+            if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY &&
+                generated.toolCalls.isEmpty()) {
                 modelSession.resetForConfirmedHistory("empty_generation_finalizer")
                 val fallback = com.battlesbudz.jarvis.v2.voice.VoiceSessionController.EMPTY_REPLY_FALLBACK
                 fallback.forEach { stream.accept(it.toString()) }
