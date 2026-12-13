@@ -71,17 +71,56 @@ internal data class FinalizedVoiceTurn(
 )
 
 /** Sole admission decision between finalized recognition and either reply stage. */
-internal data class VoiceSpeakerAdmission(val proceed: Boolean, val decision: com.battlesbudz.jarvis.v2.voice.speaker.SpeakerDecision?)
+internal data class VoiceSpeakerAdmission(
+    val proceed: Boolean,
+    val decision: com.battlesbudz.jarvis.v2.voice.speaker.SpeakerDecision?,
+    val sessionAdmitted: Boolean = false,
+)
+
+/**
+ * In-call speaker trust: short utterances score noisily around the chat
+ * threshold (build 2317 alternated NO_MATCH 0.413/0.445 with MATCH
+ * 0.570/0.472 in one call), so once a turn in this call session MATCHes,
+ * later chat turns in the same session are admitted instead of silently
+ * dropped. Trust is keyed by call id — a new call's first turn is gated
+ * again — and it never grants action eligibility, which stays per-turn
+ * against the action threshold.
+ */
+internal class SpeakerSessionTrust {
+    @Volatile private var trustedCallId: String? = null
+
+    fun isTrusted(callId: String?): Boolean = callId != null && trustedCallId == callId
+
+    fun recordMatch(callId: String?) {
+        if (callId != null) trustedCallId = callId
+    }
+
+    fun clear() { trustedCallId = null }
+}
 
 internal object VoiceSpeakerAdmissionGate {
     fun evaluate(
         spoken: Boolean,
         wav: ByteArray,
+        callId: String? = null,
+        sessionTrust: SpeakerSessionTrust? = null,
         evaluate: (ByteArray) -> com.battlesbudz.jarvis.v2.voice.speaker.SpeakerDecision,
     ): VoiceSpeakerAdmission {
         if (!spoken) return VoiceSpeakerAdmission(true, null)
         val decision = evaluate(wav)
-        return VoiceSpeakerAdmission(decision.admitted, decision)
+        if (decision.state == com.battlesbudz.jarvis.v2.voice.speaker.SpeakerState.MATCH)
+            sessionTrust?.recordMatch(callId)
+        val sessionAdmitted = !decision.admitted &&
+            decision.state == com.battlesbudz.jarvis.v2.voice.speaker.SpeakerState.NO_MATCH &&
+            sessionTrust?.isTrusted(callId) == true
+        if (!sessionAdmitted) return VoiceSpeakerAdmission(decision.admitted, decision)
+        // Session trust admits chat only; actions still need this turn's
+        // own score to clear the action threshold.
+        return VoiceSpeakerAdmission(
+            proceed = true,
+            decision = decision.copy(admitted = true, actionEligible = false),
+            sessionAdmitted = true,
+        )
     }
 }
 

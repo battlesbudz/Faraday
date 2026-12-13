@@ -40,6 +40,7 @@ data class ConversationThread(
 /** One app-owned thread across text, calls, model switches and process recreation. */
 class ConversationHistory(private val preferences: SharedPreferences) {
     private val threads = linkedMapOf<String, ConversationThread>()
+    private val encodedThreads = mutableMapOf<String, Pair<List<ConversationMessage>, String>>()
     private val _current = MutableStateFlow(ConversationThread(UUID.randomUUID().toString()))
     val current = _current.asStateFlow()
     private var lastProgressSave = 0L
@@ -234,22 +235,27 @@ class ConversationHistory(private val preferences: SharedPreferences) {
         if (durable || now - lastProgressSave >= 500) { persist(); lastProgressSave = now }
     }
     private fun persist() {
-        val array = JSONArray()
         // Private threads are ephemeral: never written to disk.
         val durableThreads = threads.values.filter { !it.isPrivate }
         val activeId = _current.value.id.takeIf { id -> durableThreads.any { it.id == id } }
             ?: durableThreads.lastOrNull()?.id
-        durableThreads.forEach { thread ->
-            val messages = JSONArray()
-            thread.messages.forEach { m -> messages.put(JSONObject().put("id", m.id).put("role", m.role)
-                .put("text", m.text).put("spoken", m.spoken).put("callId", m.callId)
-                .put("contextText", m.contextText).put("complete", m.complete).put("sourceTimestampMs", m.sourceTimestampMs)
-                .put("metrics", m.metrics?.json()).put("sourceReplyId", m.sourceReplyId)
-                .put("attachment", m.attachment?.let { JSONObject().put("uri", it.uri).put("kind", it.kind.name) })
-                .put("actions", JSONArray().also { actions -> m.actions.forEach { action -> actions.put(JSONObject().put("name", action.name).put("message", action.message).put("succeeded", action.succeeded)) } })) }
-            array.put(JSONObject().put("id", thread.id).put("messages", messages))
+        val encoded = durableThreads.map { thread ->
+            encodedThreads[thread.id]?.takeIf { it.first == thread.messages }?.second ?: run {
+                val messages = JSONArray()
+                thread.messages.forEach { m -> messages.put(JSONObject().put("id", m.id).put("role", m.role)
+                    .put("text", m.text).put("spoken", m.spoken).put("callId", m.callId)
+                    .put("contextText", m.contextText).put("complete", m.complete).put("sourceTimestampMs", m.sourceTimestampMs)
+                    .put("metrics", m.metrics?.json()).put("sourceReplyId", m.sourceReplyId)
+                    .put("attachment", m.attachment?.let { JSONObject().put("uri", it.uri).put("kind", it.kind.name) })
+                    .put("actions", JSONArray().also { actions -> m.actions.forEach { action -> actions.put(JSONObject().put("name", action.name).put("message", action.message).put("succeeded", action.succeeded)) } })) }
+                JSONObject().put("id", thread.id).put("messages", messages).toString().also {
+                    encodedThreads[thread.id] = thread.messages to it
+                }
+            }
         }
-        preferences.edit().putString("active", activeId).putString("threads", array.toString()).apply()
+        val durableIds = durableThreads.mapTo(hashSetOf()) { it.id }
+        encodedThreads.keys.retainAll(durableIds)
+        preferences.edit().putString("active", activeId).putString("threads", encoded.joinToString(prefix = "[", postfix = "]", separator = ",")).apply()
     }
 }
 

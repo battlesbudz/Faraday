@@ -77,6 +77,8 @@ internal class VoiceTurnRunner(
                 val speakerAdmission = VoiceSpeakerAdmissionGate.evaluate(
                     spoken = prepared.correction?.origin != com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED,
                     wav = finalized.audioBytes,
+                    callId = prepared.expectedCallId,
+                    sessionTrust = call.state.speakerSessionTrust,
                     evaluate = prepared.speakerGate::evaluate)
                 if (speakerAdmission.decision != null) {
                     val decision = requireNotNull(speakerAdmission.decision)
@@ -85,7 +87,8 @@ internal class VoiceTurnRunner(
                     val chatThreshold = "%.2f".format(java.util.Locale.ROOT, decision.chatThreshold)
                     val actionThreshold = "%.2f".format(java.util.Locale.ROOT, decision.actionThreshold)
                     diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "speaker_gate",
-                        "speaker_gate state=${decision.state} score=$score chatThreshold=$chatThreshold actionThreshold=$actionThreshold admitted=${decision.admitted} actionEligible=${decision.actionEligible}")
+                        "speaker_gate state=${decision.state} score=$score chatThreshold=$chatThreshold actionThreshold=$actionThreshold admitted=${decision.admitted} actionEligible=${decision.actionEligible}" +
+                            if (speakerAdmission.sessionAdmitted) " session_admitted=true" else "")
                     if (!speakerAdmission.proceed) {
                         observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.REJECTED
                         observation.failure = "speaker_no_match"

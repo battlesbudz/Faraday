@@ -16,10 +16,15 @@ import kotlinx.coroutines.Job
 
 /** Process-held state of the one user-armed call; turn resources have a shorter owner. */
 internal class VoiceCallState {
+    /** Speaker-gate trust for the current call session; see [SpeakerSessionTrust]. */
+    val speakerSessionTrust = SpeakerSessionTrust()
     @Volatile var armed = false
         set(value) {
             field = value
-            if (!value) VoiceSessionUi.liveTranscript.value = ""
+            if (!value) {
+                VoiceSessionUi.liveTranscript.value = ""
+                speakerSessionTrust.clear()
+            }
             VoiceSessionUi.armed.value = value
         }
     @Volatile var turnJob: Job? = null

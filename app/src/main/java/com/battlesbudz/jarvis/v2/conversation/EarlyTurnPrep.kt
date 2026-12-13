@@ -26,7 +26,8 @@ internal class EarlyTurnPrepper(
     private val frontDoor: suspend (String, String?) -> FrontDoorVerdict?,
     private val contextLimit: () -> Int,
     private val admit: () -> Boolean,
-    private val log: (String) -> Unit
+    private val log: (String) -> Unit,
+    private val directAudio: Boolean = false
 ) {
     @Volatile private var latest: EarlyTurnPrepResult? = null
     private var latestJob: Job? = null
@@ -56,7 +57,12 @@ internal class EarlyTurnPrepper(
                     val retrieval = async {
                         val started = System.nanoTime()
                         val context = try {
-                            memory.approvedSnapshot(partial, (contextLimit() / 5).coerceIn(240, 1_200))
+                            // Direct-audio turns consume this snapshot under the voice
+                            // packet caps, so fetch it capped exactly as the final path does.
+                            if (directAudio) memory.approvedSnapshotCapped(partial,
+                                (contextLimit() / 5).coerceIn(240, ConversationContextPreparation.VOICE_MEMORY_BUDGET_MAX_CHARS),
+                                ConversationContextPreparation.VOICE_MEMORY_ENTRY_MAX_CHARS)
+                            else memory.approvedSnapshot(partial, (contextLimit() / 5).coerceIn(240, 1_200))
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Throwable) {

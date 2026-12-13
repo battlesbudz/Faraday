@@ -74,7 +74,7 @@ internal class VoiceTurnPreparation(
     private val promptBuilder: ConversationPromptBuilder,
     private val memory: VoiceMemoryAccess,
     private val diagnosticRecorder: DiagnosticRecorder,
-    private val earlyPrepFactory: ((kotlinx.coroutines.CoroutineScope, () -> Boolean) -> com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepper?)? = null
+    private val earlyPrepFactory: ((kotlinx.coroutines.CoroutineScope, () -> Boolean, Boolean) -> com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepper?)? = null
 ) {
     companion object {
         private val nativePauseGenerations = java.util.concurrent.atomic.AtomicLong()
@@ -128,6 +128,7 @@ internal class VoiceTurnPreparation(
         diagnosticRecorder.record("Voice ASR selected engine=${request.asrEngine.id} model=${request.asrEngine.modelVersion} turn=${request.asrTurnId}")
         check(modelStore.verifyIntegrity(modelStore.selectedModel())) { "The selected model failed integrity verification." }
         val selectedSpec = modelStore.selectedModel()
+        val smartTurnModelFile = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(context).availableFile()
         val comparisonLoadStarted = System.nanoTime()
         observation.benchmark.mark("llm_setup_started")
         // Snapshot synthesis: the turn's engine must be vision-capable
@@ -236,6 +237,13 @@ internal class VoiceTurnPreparation(
         val expectedCallId = call.controller.currentCallId()
             ?: throw kotlinx.coroutines.CancellationException("voice_call_ended_during_preparation")
         lifetime.expectedResourceCall = expectedCallId
+        val smartTurnPreparationJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
+        resources.smartTurn.prepareCall(
+            expectedCallId = expectedCallId,
+            model = smartTurnModelFile,
+            ownerIsCurrent = { smartTurnPreparationJob?.isActive == true && call.state.armed &&
+                call.controller.currentCallId() == expectedCallId },
+        )
         lifetime.capturedInputBoundary = call.state.inputQueue.captionBoundary(expectedCallId)
         lifetime.capturedInputRevision = call.controller.currentInputRevision(expectedCallId)
         observation.benchmark.configuration("capture_profile", resources.appliedSpeechCaptureProfile.id)
@@ -340,14 +348,14 @@ internal class VoiceTurnPreparation(
         val earlyAdmission = {
             val thermal = if (android.os.Build.VERSION.SDK_INT >= 29)
                 context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
-            val allowed = !directAudioTurn && selectedSpec.incrementalGemmaInput &&
+            val allowed = selectedSpec.incrementalGemmaInput &&
                 models.workScheduler.admitPrefill(input.bufferedAudioMs, thermal)
             diagnosticRecorder.record("Voice early prep scheduler: allowed=$allowed reason=${models.workScheduler.reason} " +
                 "thermal=$thermal cutoff=5 backlogMs=${input.bufferedAudioMs}")
             allowed
         }
-        val earlyPrepper = if (!directAudioTurn && correction == null)
-            earlyPrepFactory?.invoke(lifetime.scope, earlyAdmission).also { lifetime.earlyPrep = it }
+        val earlyPrepper = if (correction == null)
+            earlyPrepFactory?.invoke(lifetime.scope, earlyAdmission, directAudioTurn).also { lifetime.earlyPrep = it }
         else null
         val previousUser = voiceHistory.lastOrNull { it.role == "You" }?.text
         observation.benchmark.configuration("call_session_reuse",
@@ -530,7 +538,7 @@ internal class VoiceTurnPreparation(
         observation.benchmark.configuration("smart_turn_capture_route", if (directAudioTurn) "gemma_direct_audio" else "whisper_text")
         val shadowObserver = try { resources.smartTurn.beginCapture(
             expectedCallId, request.asrTurnId, nativePauseGeneration,
-            model = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(context).availableFile(),
+            model = smartTurnModelFile,
             telemetry = shadowTelemetry,
             ownerIsCurrent = { exactShadowTurnJob?.isActive == true && call.state.armed &&
                 call.controller.currentCallId() == expectedCallId },

@@ -161,6 +161,17 @@ class ConversationContextPreparationTest {
         val diverged = requireNotNull(route("what is tomorrow's weather", "what is the weather"))
         assertSame(early, diverged.frontDoor)
         assertEquals(listOf("what is tomorrow's weather"), seen)
+
+        val direct = ConversationTurnRequest(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST,
+            "what is the weather please", emptyList(), "conversation", false, false, true, true,
+            null, null, false, EarlyTurnPrepResult("what is the weather", null, early, 0, 7, 1))
+        val reusedDirect = requireNotNull(router.route(direct, f.reply, actions) {})
+        assertSame(early, reusedDirect.frontDoor)
+        assertEquals(listOf("what is tomorrow's weather"), seen)
+        val divergedDirect = direct.copy(asrTranscript = "what is tomorrow's weather",
+            earlyPrep = EarlyTurnPrepResult("what is the weather", null, early, 0, 7, 1))
+        router.route(divergedDirect, f.reply, actions) {}
+        assertEquals(listOf("what is tomorrow's weather", "what is tomorrow's weather"), seen)
     }
 
     @Test fun matchingEarlyMemorySkipsSnapshotAndDivergedMemoryFetchesAgain() = runBlocking {
@@ -178,6 +189,24 @@ class ConversationContextPreparationTest {
         assertEquals(0, f.memory.snapshotCalls)
         prepare("what will the weather be?", "what is the weather")
         assertEquals(1, f.memory.snapshotCalls)
+    }
+
+    @Test fun matchingDirectAudioMemoryUsesEarlySnapshotAndDivergenceReadsFinalTranscript() = runBlocking {
+        val f = Fixture()
+        val earlyContext = MemoryTurnContext("early approved", "early-token", "what is the weather",
+            null, 1, hasApprovedMemories = true, currentEpoch = { 1 })
+        suspend fun prepare(transcript: String, partial: String) {
+            val request = ConversationTurnRequest(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST,
+                transcript, emptyList(), "conversation", false, false, true, true, null, null, false,
+                EarlyTurnPrepResult(partial, earlyContext, null, 3, 0, 1))
+            f.stage.prepare(request, RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT),
+                ActionTurnPlan.NotAction, null), f.reply, f.prompt, 10_000) { ticket, _ -> f.bound.add(ticket) }
+        }
+        prepare("what is the weather?", "what is the weather")
+        assertEquals(0, f.memory.snapshotCalls)
+        prepare("what will the weather be?", "what is the weather")
+        assertEquals(1, f.memory.snapshotCalls)
+        assertEquals("what will the weather be?", f.memory.cappedCalls.last().first)
     }
 
     @Test fun directAudioFrontDoorUsesOnlyFinalAsrAndOrdinaryTurnsKeepPromptRouting() = runBlocking {

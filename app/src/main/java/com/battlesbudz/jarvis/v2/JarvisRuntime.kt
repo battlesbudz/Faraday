@@ -1090,13 +1090,14 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 ttsModels, runtimeVoiceResources, conversationHistory,
                 VoiceDialogueContext(shortTermContext, turnOrchestrator, sessionPreferences, diagnosticRecorder::recordImportant),
                 promptBuilder, memory, diagnosticRecorder,
-                earlyPrepFactory = { scope, admit ->
+                earlyPrepFactory = { scope, admit, directAudio ->
                     com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepper(
                         scope, conversationMemoryAccess,
                         frontDoor = { current, previous -> frontDoorClassifier.classify(current, previous) },
                         contextLimit = { ConversationPrompt.contextLimit(modelStore.selectedModel().contextTokens, false) },
                         admit = admit,
-                        log = diagnosticRecorder::recordSummary
+                        log = diagnosticRecorder::recordSummary,
+                        directAudio = directAudio
                     )
                 })::prepare,
             recognition = VoiceTurnRecognition(call, conversation, runtimeVoiceResources, conversationHistory, memory,

@@ -16,17 +16,38 @@ class SharedPreferencesVoiceCallStore(
     private val preferences: SharedPreferences,
     private val key: String = "voice_calls"
 ) : VoiceCallStore {
-    override fun list(): List<VoiceCallRecord> = decode(preferences.getString(key, null).orEmpty())
+    private var cachedCalls: MutableList<VoiceCallRecord>? = null
+    private val encodedById = mutableMapOf<String, Pair<VoiceCallRecord, String>>()
+
+    @Synchronized
+    override fun list(): List<VoiceCallRecord> = calls().toList()
 
     @Synchronized
     override fun save(call: VoiceCallRecord) {
-        val updated = list().filterNot { it.id == call.id } + call
-        preferences.edit().putString(key, encode(updated)).apply()
+        val updated = calls()
+        updated.removeAll { it.id == call.id }
+        updated += call
+        encodedById[call.id] = call to encode(listOf(call)).removeSurrounding("[", "]")
+        write(updated)
     }
 
     @Synchronized
     override fun delete(callId: String) {
-        preferences.edit().putString(key, encode(list().filterNot { it.id == callId })).apply()
+        val updated = calls()
+        updated.removeAll { it.id == callId }
+        encodedById.remove(callId)
+        write(updated)
+    }
+
+    private fun calls(): MutableList<VoiceCallRecord> = cachedCalls ?: decode(preferences.getString(key, null).orEmpty()).toMutableList()
+        .also { cachedCalls = it }
+
+    private fun write(calls: List<VoiceCallRecord>) {
+        val value = calls.joinToString(prefix = "[", postfix = "]", separator = ",") { call ->
+            encodedById[call.id]?.takeIf { it.first == call }?.second
+                ?: encode(listOf(call)).removeSurrounding("[", "]").also { encodedById[call.id] = call to it }
+        }
+        preferences.edit().putString(key, value).apply()
     }
 
     companion object {

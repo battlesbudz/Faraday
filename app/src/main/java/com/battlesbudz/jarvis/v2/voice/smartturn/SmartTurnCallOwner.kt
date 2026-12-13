@@ -14,6 +14,31 @@ internal class SmartTurnCallOwner(
     private var closing = false
     private var disposed = false
 
+    /** Prepares the call-owned backend without attaching a capture observer. */
+    @Synchronized fun prepareCall(expectedCallId: String, model: File?, ownerIsCurrent: () -> Boolean): Boolean {
+        if (!runCatching(ownerIsCurrent).getOrDefault(false) || disposed) return false
+        if (callId != null && (callId != expectedCallId || model == null)) revoke()
+        if (closing) {
+            if (shadow?.awaitClosed(0) == false) return false
+            shadow = null; callId = null; closing = false
+        }
+        if (model == null || !runCatching(ownerIsCurrent).getOrDefault(false)) return false
+        return try {
+            if (shadow == null) {
+                shadow = createShadow(model)
+                callId = expectedCallId
+            }
+            shadow!!.warmUp()
+            true
+        } catch (_: Exception) {
+            revoke()
+            false
+        } catch (_: LinkageError) {
+            revoke()
+            false
+        }
+    }
+
     @Synchronized fun beginCapture(
         expectedCallId: String, turnId: String, captureGeneration: Long,
         model: File?, telemetry: SmartTurnTelemetry,
