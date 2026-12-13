@@ -11,7 +11,7 @@ class CoalescingVoiceCallStoreTest {
         data class Task(val action: () -> Unit, var cancelled: Boolean = false)
         val tasks = mutableListOf<Task>()
         fun schedule(delay: Long, action: () -> Unit): AutoCloseable {
-            assertEquals(500L, delay)
+            assertEquals(1_500L, delay)
             val task = Task(action)
             tasks += task
             return AutoCloseable { task.cancelled = true }

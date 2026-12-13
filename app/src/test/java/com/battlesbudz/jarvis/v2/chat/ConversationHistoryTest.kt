@@ -8,6 +8,27 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class ConversationHistoryTest {
+    @Test fun cachedThreadJsonRoundTripsUnchangedAndInvalidatesChangedMessages() {
+        val values = mutableMapOf<String, Any?>()
+        val prefs = preferences(values)
+        val history = ConversationHistory(prefs)
+        val firstId = history.current.value.id
+        history.appendUser("First thread")
+        history.updateReply(firstId, "reply", "First answer", true)
+        history.newConversation()
+        val secondId = history.current.value.id
+        history.appendUser("Second thread")
+        history.updateReply(secondId, "reply", "Second answer", true)
+        val persisted = values["threads"]
+        history.select(secondId)
+        assertEquals(persisted, values["threads"])
+        val restored = ConversationHistory(prefs)
+        assertEquals(2, restored.list().size)
+        restored.appendUser("Changed second thread")
+        assertNotEquals(persisted, values["threads"])
+        assertTrue((values["threads"] as String).contains("Changed second thread"))
+    }
+
     @Test fun personalStatementSurvivesThirtyTurnsButEraseBoundaryStillWins() {
         val history = ConversationHistory(preferences())
         history.appendUser("I like apricots")
@@ -207,8 +228,7 @@ class ConversationHistoryTest {
         assertEquals(1, Regex("Battery is at 73 percent.").findAll(history.context().single().text).count())
     }
 
-    private fun preferences(): SharedPreferences {
-        val values = mutableMapOf<String, Any?>()
+    private fun preferences(values: MutableMap<String, Any?> = mutableMapOf()): SharedPreferences {
         lateinit var editor: SharedPreferences.Editor
         editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) { _, method, args ->
             when (method.name) {

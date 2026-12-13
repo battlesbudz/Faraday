@@ -65,6 +65,7 @@ internal class SmartTurnShadow(
     private var active: Request? = null
     private var result: SmartTurnShadowResult? = null
     private var backend: SmartTurnBackend? = null
+    private var warmUpRequested = false
     private val timer = if (enabled) Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "jarvis-smart-turn-deadline").apply { isDaemon = true }
     } else null
@@ -106,6 +107,13 @@ internal class SmartTurnShadow(
 
     fun isBusy(): Boolean = synchronized(lock) { active != null }
 
+    /** Queues construction only; a warm-up failure is retried by the first real inference. */
+    fun warmUp() = synchronized(lock) {
+        if (closed || !enabled || active != null || backend != null) return@synchronized
+        warmUpRequested = true
+        lock.notifyAll()
+    }
+
     /** Consume only on the capture owner's serialized lane, immediately before recording telemetry. */
     fun takeResult(current: SmartTurnGeneration): SmartTurnShadowResult? = synchronized(lock) {
         if (closed || current != generation) return@synchronized null
@@ -144,9 +152,21 @@ internal class SmartTurnShadow(
         try {
             while (true) {
                 val request = synchronized(lock) {
-                    while (!closed && (active == null || active!!.consumed)) lock.wait()
+                    while (!closed && (active == null || active!!.consumed) && !warmUpRequested) lock.wait()
                     if (closed) return
-                    active!!.also { it.consumed = true }
+                    if (active != null && !active!!.consumed) active!!.also { it.consumed = true }
+                    else {
+                        warmUpRequested = false
+                        null
+                    }
+                }
+                if (request == null) {
+                    // Failed warm-up is intentionally not latched. The first real request
+                    // retries construction and reports INITIALIZATION_FAILED as before.
+                    if (backend == null) runCatching { backendFactory() }.onSuccess { created ->
+                        synchronized(lock) { backend = created }
+                    }
+                    continue
                 }
                 var initNanos: Long? = null
                 var prediction: SmartTurnInference? = null

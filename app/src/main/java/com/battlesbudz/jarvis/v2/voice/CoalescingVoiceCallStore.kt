@@ -6,7 +6,7 @@ import java.util.concurrent.TimeUnit
 /** Schedules only transient text. Explicit saves and deletes remain ordered boundaries. */
 class CoalescingVoiceCallStore(
     private val delegate: VoiceCallStore,
-    private val delayMs: Long = 500,
+    private val delayMs: Long = 1_500,
     private val schedule: (Long, () -> Unit) -> AutoCloseable = CheckpointScheduler::schedule,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val onFailure: (Exception) -> Unit = {}

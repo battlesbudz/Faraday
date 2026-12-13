@@ -72,6 +72,7 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
     private val spec: EmbeddingModelSpec = EmbeddingModelCatalog.default,
     private val runtimeFactory: EmbeddingRuntimeFactory =
         EmbeddingRuntimeFactory { file, cacheDir, maxInputLength -> LiteRtEmbeddingRuntime(file, cacheDir, maxInputLength) },
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : MemoryEmbeddingEngine {
     override val modelId: String = spec.id
 
@@ -83,18 +84,21 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
 
     @Volatile private var integrityVerified: Boolean = false
 
+    @Volatile private var recreationAllowedAtMs: Long = 0L
+
     /** Content-free reason the engine cannot embed right now, when one is known. */
     override val unavailableReason: String?
-        get() = failureReason ?: if (!modelPresent()) MODEL_NOT_INSTALLED else null
+        get() = failureReason ?: if (inMemoryPressureCooldown()) MEMORY_PRESSURE_COOLDOWN else if (!modelPresent()) MODEL_NOT_INSTALLED else null
 
     override val available: Boolean
-        get() = failureReason == null && modelPresent()
+        get() = failureReason == null && !inMemoryPressureCooldown() && modelPresent()
 
     override fun embed(text: String, role: EmbeddingRole): FloatArray {
         // Role formatting already happened in MemoryEmbeddingService; the port
         // contract is the raw model-width embedding of the text exactly as given.
         synchronized(lock) {
             failureReason?.let { throw EmbeddingEngineUnavailable(it) }
+            if (clockMs() < recreationAllowedAtMs) throw EmbeddingEngineUnavailable(MEMORY_PRESSURE_COOLDOWN)
             val active = runtime ?: createRuntime()
             val raw = try {
                 active.embed(text)
@@ -117,6 +121,17 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
             runtime = null
         }
     }
+
+    /** Releases GPU buffers and briefly prevents immediate recreation during memory pressure. */
+    fun releaseForMemoryPressure() {
+        synchronized(lock) {
+            runCatching { runtime?.close() }
+            runtime = null
+            recreationAllowedAtMs = clockMs() + MEMORY_PRESSURE_COOLDOWN_MS
+        }
+    }
+
+    private fun inMemoryPressureCooldown(): Boolean = clockMs() < recreationAllowedAtMs
 
     private fun createRuntime(): EmbeddingRuntime {
         val file = store.fileFor(spec)
@@ -165,12 +180,15 @@ class LiteRtLmMemoryEmbeddingEngine internal constructor(
     private companion object {
         const val MODEL_NOT_INSTALLED = "Embedding model is not installed."
 
+        const val MEMORY_PRESSURE_COOLDOWN_MS = 60_000L
+        const val MEMORY_PRESSURE_COOLDOWN = "Embedding engine cooling down after memory pressure."
+
         /**
-         * Keep 8192: MemoryPolicy caps records at 2000 characters, while 1024 can
-         * truncate max-size records. Creation is lazy/background. Device proof on
-         * build 2272 with LiteRT-LM 0.20.1 survived GPU initialize at this length
-         * (10.07 s cold); persistent cache is configured for production.
+         * MemoryPolicy caps prose records at 2000 chars, so 2048 covers max-size records.
+         * Probe init grew with length (128: 2.8 s, 1024: 4.4 s, 8192: 10.1 s); 8192
+         * sized resident GPU buffers are 4x larger than needed. Truncation beyond 2048
+         * tokens is acceptable for a retrieval embedding.
          */
-        const val MAX_INPUT_LENGTH = 8192
+        const val MAX_INPUT_LENGTH = 2048
     }
 }

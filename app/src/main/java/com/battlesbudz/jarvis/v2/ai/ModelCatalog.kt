@@ -37,6 +37,8 @@ object ModelCatalog {
         recommendedGpu = true, supportsVision = true, supportsAudio = true,
         experimental = false,
         supportsTools = true, incrementalGemmaInput = true,
+        // App prompt budgets are far below this. Pin the KV cache size so a bundle or SDK default change cannot grow resident memory silently.
+        contextTokens = 4096,
         downloadBytes = 2588147712L, description = "Everyday conversation and voice · balanced size",
         // Pin the download to the exact Hugging Face revision used by PR1.
         // Updating the model requires an intentional catalog change.
@@ -50,6 +52,8 @@ object ModelCatalog {
         recommendedGpu = true, supportsVision = true, supportsAudio = true,
         experimental = false,
         supportsTools = true, incrementalGemmaInput = true,
+        // App prompt budgets are far below this. Pin the KV cache size so a bundle or SDK default change cannot grow resident memory silently.
+        contextTokens = 4096,
         downloadBytes = 3659530240L, description = "Larger assistant · more memory and longer waits",
         downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/1fc8912676889ed3aeec478c92c1e239bed08928/gemma-4-E4B-it.litertlm?download=true"
     )

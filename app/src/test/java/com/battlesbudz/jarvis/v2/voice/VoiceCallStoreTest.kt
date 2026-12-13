@@ -1,5 +1,7 @@
 package com.battlesbudz.jarvis.v2.voice
 
+import android.content.SharedPreferences
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import com.battlesbudz.jarvis.v2.diagnostics.ReplyMetrics
@@ -56,5 +58,39 @@ class VoiceCallStoreTest {
             transcript = listOf(TranscriptEntry("You", "typed", origin = TranscriptOrigin.TYPED)))))
         assertEquals(TranscriptOrigin.TYPED, SharedPreferencesVoiceCallStore.decode(encoded).single().transcript.single().origin)
     }
+
+    @Test fun sharedPreferencesCachePreservesArrayOrderAndInvalidatesChangedCall() {
+        val first = VoiceCallRecord("first", 1, transcript = listOf(TranscriptEntry("You", "old")))
+        val second = VoiceCallRecord("second", 2)
+        val disk = mutableMapOf("voice_calls" to SharedPreferencesVoiceCallStore.encode(listOf(first, second)))
+        val store = SharedPreferencesVoiceCallStore(preferences(disk))
+        assertEquals(listOf(first, second), store.list())
+        val changed = first.copy(transcript = listOf(TranscriptEntry("You", "updated")))
+        store.save(changed)
+        assertEquals(SharedPreferencesVoiceCallStore.encode(listOf(second, changed)), disk["voice_calls"])
+        assertEquals(listOf(second, changed), store.list())
+        val returned = store.list() as MutableList<VoiceCallRecord>
+        returned.clear()
+        assertEquals(listOf(second, changed), store.list())
+    }
+
+    private fun preferences(values: MutableMap<String, String>): SharedPreferences {
+        val editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) { _, method, args ->
+            when (method.name) {
+                "putString" -> { values[args!![0] as String] = args[1] as String; editorProxy }
+                "apply", "commit" -> if (method.name == "commit") true else null
+                else -> null
+            }
+        }
+        editorProxy = editor as SharedPreferences.Editor
+        return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
+            when (method.name) {
+                "getString" -> values[args!![0] as String] ?: args[1] as String?
+                "edit" -> editorProxy
+                else -> null
+            }
+        } as SharedPreferences
+    }
+    private lateinit var editorProxy: SharedPreferences.Editor
 
 }
