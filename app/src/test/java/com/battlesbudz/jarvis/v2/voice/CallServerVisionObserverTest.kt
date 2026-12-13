@@ -32,14 +32,19 @@ class CallServerVisionObserverTest {
     /** A detect stand-in: records calls, can gate (stay in flight) or fail. */
     private class FakeDetect(var snapshot: NativeVisionSnapshot) {
         val calls = mutableListOf<Pair<Int, String>>()
-        var gate: CompletableDeferred<Unit>? = null
-        var failure: Exception? = null
+        @Volatile var gate: CompletableDeferred<Unit>? = null
+        @Volatile var failure: Exception? = null
         private val returns = java.util.concurrent.atomic.AtomicInteger(0)
 
         val fn: suspend (ByteArray, String) -> NativeVisionSnapshot = { bytes, token ->
+            // Capture per-request controls before publishing the call. Tests
+            // use callCount() as the point at which they may change controls
+            // for subsequent requests; reading gate afterward races that
+            // change and can accidentally ungate an older detect.
+            val requestGate = gate
             synchronized(calls) { calls += bytes.size to token }
             try {
-                gate?.await()
+                requestGate?.await()
                 failure?.let { throw it }
                 snapshot
             } finally {

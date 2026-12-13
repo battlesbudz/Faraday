@@ -220,9 +220,10 @@ internal class ConversationRouting(
                 com.battlesbudz.jarvis.v2.actions.ActionRequest(
                     "run_in_sandbox", mapOf("command" to "")), planningText)))
         } else requestedActionPlan
-        val classifierText = if (request.directVoiceAudio) {
-            request.asrTranscript?.takeIf { it.isNotBlank() }
-        } else request.prompt
+        // Keep a present-but-empty ASR result distinct from absent ASR. The
+        // caption gate turns empty/non-word machine output into a no-tools
+        // verdict before it can reach the classifier.
+        val classifierText = if (request.directVoiceAudio) request.asrTranscript else request.prompt
         val frontDoorVerdict = if ((request.directVoiceAudio || actionPlan is ActionTurnPlan.NotAction) &&
             classifierText != null &&
             !request.imageAttached && !request.audioAttached) {

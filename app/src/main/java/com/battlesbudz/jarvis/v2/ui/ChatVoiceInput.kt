@@ -65,8 +65,12 @@ internal fun ChatVoiceInput(enabled: Boolean, canSendAudio: Boolean, audioUnavai
                     scope.launch { if (recorder === session) status = update }
                 }
                 ensureActive()
-                val decision = withContext(Dispatchers.Default) {
-                    SpeakerGate.get(context).evaluate(WavEncoder.pcm16Mono(pcm, 16_000))
+                // Unenrolled gate is a pure fail-open decision; only the
+                // embedding path needs the background dispatcher.
+                val gate = SpeakerGate.get(context)
+                val decision = if (!gate.isEnrolled()) gate.evaluate(WavEncoder.pcm16Mono(pcm, 16_000))
+                else withContext(Dispatchers.Default) {
+                    gate.evaluate(WavEncoder.pcm16Mono(pcm, 16_000))
                 }
                 val score = decision.score?.let { "%.3f".format(java.util.Locale.ROOT, it) } ?: "null"
                 currentSpeakerEvidence("speaker_gate state=${decision.state} score=$score chatThreshold=0.50 actionThreshold=0.60 admitted=${decision.admitted} actionEligible=${decision.actionEligible}")

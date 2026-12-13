@@ -187,9 +187,15 @@ internal class ConversationGeneration(
         val transcript = if (directAudio) invocation.asrTranscript?.takeIf { it.isNotBlank() }
             else invocation.prompt.takeIf { it.isNotBlank() }
         val plannedTool = (routed.actionPlan as? ActionTurnPlan.Ready)?.steps?.firstOrNull()?.request?.name
-        val folder = ToolFolders.pick(routed.frontDoor != null, routed.frontDoor?.label,
+        // The native tool folder is itself an authorization boundary. Derive
+        // it from the same effective permission as allowTools: a speaker
+        // downgrade (or unsupported model) must not re-enable tools through a
+        // folder choice, while a missing direct-audio verdict remains the
+        // established fail-open offer.
+        val folder = if (!allowTools) ToolFolder.CHAT else ToolFolders.pick(
+            routed.frontDoor != null, routed.frontDoor?.label,
             routed.frontDoor?.actIntended == true,
-            routed.frontDoor?.toolsOffered == true, plannedTool,
+            frontDoorAllowsTools, plannedTool,
             invocation.imageUri != null || snapshotAttachment != null,
             transcript, classificationCold = routed.frontDoor?.cold == true)
         val nativeCertificate = certifiedModeForTurn(directAudio, allowTools, folder)
@@ -780,8 +786,16 @@ internal class ConversationGeneration(
             draft.actionResultMessage = "I couldn't verify the requested phone actions."
             return ExecutedActions(plan.steps, emptyList())
         }
-        val allowed = plan.steps.all { step ->
-            if (invocation.voiceAudio != null) nativeToolIntentAllows(invocation, step.request)
+        val allowed = if (frontDoorPlan != null) {
+            // These proposals are admitted only for tools that require exact
+            // approval (see frontDoorPlanFromCalls). The user's final choice
+            // is the authorization boundary, so a deterministic literal
+            // intent match is not required to park the proposal.
+            true
+        } else plan.steps.all { step ->
+            if (invocation.directVoiceAudio) {
+                AudioToolGuard.allows(step.request) && nativeToolIntentAllows(invocation, step.request)
+            } else if (invocation.voiceAudio != null) nativeToolIntentAllows(invocation, step.request)
             else FinalVoiceToolGuard.allows(step.sourceClause, step.request.name, step.request.arguments)
         }
         if (!allowed) {
