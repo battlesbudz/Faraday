@@ -51,7 +51,15 @@ SPELLING_CANDIDATES = ["hey faraday", "hey fairaday", "hey farraday", "hey faruh
 # "okay faraday" -- all used in rounds <=3c) are NOT hard negatives and
 # detections on them are not false accepts. Only sound-alikes WITHOUT the
 # word stay in the negative set.
+# Round 13 (hard-negative scale-up, research ladder #6): 11 phrases ->
+# 50 phoneme-overlap phrases x 500 clips = 25,000 hard negatives
+# (~9x the Round 4 dose of 2,750; ladder target ~25k). Original 11 kept
+# first. Categories: hey + far- names, hey + -day words, bare fair-day
+# variants, hey far + adverb, hey fair- compounds, other wake words,
+# faraday-adjacent phonetics WITHOUT the actual word. No phrase contains
+# "faraday" (accepted-risk ruling); asserted in stage_generate.
 HARD_NEGATIVE_PHRASES = [
+    # Round 4 originals (11)
     "hey jarvis",
     "hey faraway",
     "hey fair day",
@@ -63,7 +71,58 @@ HARD_NEGATIVE_PHRASES = [
     "hey fair today",
     "hey holiday",
     "hey saturday",
+    # hey + far- names (8)
+    "hey farrah",
+    "hey farley",
+    "hey fargo",
+    "hey farris",
+    "hey farrell",
+    "hey farrow",
+    "hey farman",
+    "hey farner",
+    # hey + -day words (8)
+    "hey sunday",
+    "hey monday",
+    "hey tuesday",
+    "hey thursday",
+    "hey birthday",
+    "hey payday",
+    "hey mayday",
+    "hey someday",
+    # bare fair-day variants (5)
+    "a friday",
+    "a holiday",
+    "a saturday",
+    "fair day",
+    "the fair day",
+    # hey far + adverb (6)
+    "hey far ahead",
+    "hey far apart",
+    "hey far along",
+    "hey far above",
+    "hey far beyond",
+    "hey far from here",
+    # hey fair- compounds / near phonetics (6)
+    "hey fairway",
+    "hey fair play",
+    "hey fair lady",
+    "hey ferry",
+    "hey fairy",
+    "hey ferris",
+    # other wake words (3)
+    "hey siri",
+    "hey alexa",
+    "hey cortana",
+    # faraday-adjacent, no actual word (3)
+    "hey far a day",
+    "hey far today",
+    "hey far to go",
 ]
+HARD_NEGATIVE_PER_PHRASE = 500
+# Whisper filter time budget inside generate: filtering is round-robin
+# across phrases, so a budget stop still covers every phrase evenly;
+# counts are recorded in the data report either way.
+HARD_NEGATIVE_WHISPER_BUDGET_S = 5400
 
 
 def log(msg):
@@ -305,28 +364,52 @@ def stage_generate(args):
     else:
         log("variant-spelling positives skipped (WW_VARIANTS not set)")
 
+    # Round 13 hard-negative scale-up: 50 phrases x 500 = 25,000 clips,
+    # then Whisper-filter (reject any clip Whisper hears as containing
+    # the actual word "faraday" -- accepted-risk ruling) and dedupe by
+    # content hash within the negative set and against the held-out
+    # clean eval set. Eval sets themselves are never touched.
+    assert not any("faraday" in ph for ph in HARD_NEGATIVE_PHRASES), \
+        "hard-negative phrase contains the actual word (accepted-risk ruling)"
     total_neg = 0
-    per_phrase = min(250, max(50, args.samples // 8))
+    per_phrase = HARD_NEGATIVE_PER_PHRASE
     for phrase in HARD_NEGATIVE_PHRASES:
-        generate_samples(phrase, per_phrase, 50, NEG_CLIPS_DIR / phrase.replace(" ", "_"))
+        generate_samples(phrase, per_phrase, 100, NEG_CLIPS_DIR / phrase.replace(" ", "_"))
         total_neg += per_phrase
     log(f"generated ~{total_neg} hard-negative clips across {len(HARD_NEGATIVE_PHRASES)} phrases")
+    hard_neg_report = _filter_hard_negatives()
 
     _generate_cross_voice_eval()
     _generate_piper_training_positives()
     _add_rate_perturbed_positives()
-    real_split_counts = _add_real_voices()
+    _add_real_voices()
     # Round 4 (data scale, Battles 2026-12-10): speaker-identity
     # augmentation. Sources are TRAINING-side clips only -- held-out eval
     # clips (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR) are never read
     # here, so no augmentation of an eval clip can enter training.
     pseudo_counts = _add_pseudo_speaker_positives()
     real_aug_counts = _add_real_voice_augmentation()
+    # Round 13 single-axis guards: positives must be Round 4 exactly.
+    synthetic_total = len(list(SAMPLES_DIR.glob("*.wav")))
+    if synthetic_total != 31796:
+        raise SystemExit(
+            f"round13 guard: synthetic positives {synthetic_total} != 31796 "
+            "(Round 4 base changed; refusing to train a confounded round)")
+    real_total = (len(list(REAL_TRAIN_DIR.glob("*.wav")))
+                  if REAL_TRAIN_DIR.exists() else 0)
+    if real_total != 392:
+        raise SystemExit(
+            f"round13 guard: real training clips {real_total} != 392 "
+            "(56 sources x7; Round 4 base changed)")
+    if hard_neg_report["kept"] < 23000:
+        raise SystemExit(
+            f"round13 guard: hard negatives kept {hard_neg_report['kept']} "
+            "< 23000 of 25000 generated (filter/dedupe catastrophe)")
     report = {
-        "round": 12,
-        "axis": "per-speaker cap + Nathaniel at capped dose: total real dose held at Round 4 exactly (56 sources x7=392 clips @ weight 10) spread over 3 speakers (Andrea 18, Battles 19, Nathaniel 19 sources, evenly spaced); speaker count is the only change vs Round 4",
-        "real_voice_split": real_split_counts,
+        "round": 13,
+        "axis": "hard-negative scale-up only (research ladder #6): 11 phrases x250=2750 -> 50 phoneme-overlap phrases x500=25000 Whisper-filtered PSG negatives + Round 4-model mined segments from AudioSet train pool folded into generated_negative_features; Round 4 base exactly (31796 synthetic, real 392 @ weight 10, split 56/17, SpecAugment off, Nathaniel excluded); sampling weights and neg_class_weight unchanged",
         "hard_negative_phrases": HARD_NEGATIVE_PHRASES,
+        "hard_negatives": hard_neg_report,
         "pseudo_speaker_variants": pseudo_counts,
         "real_voice_augmented_variants": real_aug_counts,
         "training_positive_clips_total": len(list(SAMPLES_DIR.glob("*.wav"))),
@@ -334,39 +417,139 @@ def stage_generate(args):
         if REAL_TRAIN_DIR.exists() else 0,
     }
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "round12_data_report.json").write_text(json.dumps(report, indent=2))
-    log(f"round12 data report: {json.dumps(report)}")
+    (OUT_DIR / "round13_data_report.json").write_text(json.dumps(report, indent=2))
+    log(f"round13 data report: {json.dumps(report)}")
+
+
+
+def _filter_hard_negatives():
+    """Round 13: Whisper-filter + dedupe the generated hard negatives.
+
+    Rejects (deletes) any clip faster-whisper base.en transcribes as
+    containing the actual word "faraday" (accepted-risk ruling: such
+    speech is never a negative). Exact-duplicate clips (content hash)
+    and any clip byte-identical to a held-out clean eval clip are also
+    removed. Cross-voice (Piper voices) and real held-out (human)
+    eval clips come from different sources and cannot byte-collide
+    with PSG renders; the mined set is deduped against all three eval
+    sets at commit time (manifest records it).
+
+    Filtering order is round-robin across phrases under a time budget
+    (HARD_NEGATIVE_WHISPER_BUDGET_S) so the 350-minute workflow cap
+    cannot be blown by the filter; filtered/rejected/unfiltered counts
+    are returned for the data report -- nothing is silently skipped.
+    """
+    import hashlib
+    import time
+
+    phrase_dirs = [NEG_CLIPS_DIR / ph.replace(" ", "_")
+                   for ph in HARD_NEGATIVE_PHRASES]
+    per_dir = [sorted(d.glob("*.wav")) for d in phrase_dirs]
+    generated = sum(len(v) for v in per_dir)
+
+    # Dedupe first (cheap): within negatives + vs held-out clean eval.
+    def digest(p):
+        return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+    eval_hashes = {digest(p) for p in EVAL_POS_DIR.glob("*.wav")}
+    seen = set()
+    dup_removed = eval_collision_removed = 0
+    kept_dirs = []
+    for wavs in per_dir:
+        kept = []
+        for wav in wavs:
+            h = digest(wav)
+            if h in eval_hashes:
+                wav.unlink()
+                eval_collision_removed += 1
+            elif h in seen:
+                wav.unlink()
+                dup_removed += 1
+            else:
+                seen.add(h)
+                kept.append(wav)
+        kept_dirs.append(kept)
+    log(f"hard negatives dedupe: generated={generated} "
+        f"duplicates_removed={dup_removed} "
+        f"eval_collisions_removed={eval_collision_removed}")
+
+    # Round-robin order across phrases.
+    order = []
+    depth = max((len(v) for v in kept_dirs), default=0)
+    for i in range(depth):
+        for kept in kept_dirs:
+            if i < len(kept):
+                order.append(kept[i])
+
+    from faster_whisper import BatchedInferencePipeline, WhisperModel
+
+    model = WhisperModel("base.en", device="cpu", compute_type="int8",
+                         cpu_threads=4)
+    pipe = BatchedInferencePipeline(model=model)
+    rejected = []
+    filtered = 0
+    started = time.time()
+    budget_hit = False
+    for wav in order:
+        if filtered and filtered % 250 == 0:
+            elapsed = time.time() - started
+            log(f"whisper filter: {filtered}/{len(order)} "
+                f"rejected={len(rejected)} elapsed={elapsed:.0f}s "
+                f"rate={filtered / max(elapsed, 1):.2f}/s")
+            if elapsed > HARD_NEGATIVE_WHISPER_BUDGET_S:
+                budget_hit = True
+                log("whisper filter: time budget reached; remaining "
+                    "clips stay unfiltered (counted in data report)")
+                break
+        segments, _ = pipe.transcribe(
+            str(wav), language="en", beam_size=1, vad_filter=False,
+            batch_size=32, condition_on_previous_text=False)
+        text = normalize_text(" ".join(s.text for s in segments))
+        filtered += 1
+        if "faraday" in text.split():
+            rejected.append({"file": f"{wav.parent.name}/{wav.name}",
+                             "transcript": text})
+            wav.unlink()
+    kept_total = sum(len(list(d.glob("*.wav"))) for d in phrase_dirs)
+    report = {
+        "phrases": len(HARD_NEGATIVE_PHRASES),
+        "per_phrase": HARD_NEGATIVE_PER_PHRASE,
+        "generated": generated,
+        "duplicates_removed": dup_removed,
+        "eval_collisions_removed": eval_collision_removed,
+        "whisper_filtered": filtered,
+        "whisper_rejected_actual_word": len(rejected),
+        "whisper_rejected_examples": rejected[:20],
+        "whisper_unfiltered_budget": len(order) - filtered,
+        "whisper_budget_hit": budget_hit,
+        "kept": kept_total,
+    }
+    log(f"hard negatives final: {json.dumps(report)}")
+    return report
 
 
 def _add_real_voices():
-    """Mix in real recorded 'hey faraday' clips.
+    """Round 3: mix in real recorded 'hey faraday' clips (Battles + Andrea).
 
-    Legacy clips (Andrea all; Battles take<=40) keep the exact Round 3/4
-    deterministic per-speaker split: sorted by take number, every 4th
-    clip (index % 4 == 3) held out, so the legacy real held-out set
-    stays the same 17 clips. Battles's 2026-12-11 varied-delivery takes
-    (take41-79, the Round 6 axis, a measured regression) are EXCLUDED
-    entirely -- neither trained on nor evaluated -- even if the clips
-    are still present on the branch. Nathaniel's clips (the Round 7
-    axis) are split the same way within his own set: every 4th clip
-    held out into REAL_EVAL_DIR/nathaniel_new for an expanded real
-    eval reported separately from legacy real17, the rest train.
-    Held-out clips are never trained on or augmented.
-
-    Returns per-group split counts for the data report.
+    Deterministic per-speaker split: clips sorted by take number, every
+    4th clip (index % 4 == 3) is held out for evaluation and never
+    trained on; the rest are copied flat into REAL_TRAIN_DIR with a
+    speaker prefix. Held-out clips land in REAL_EVAL_DIR/<speaker>/.
     """
     import re
 
     if not REAL_SRC.exists():
-        raise SystemExit(f"real voices: {REAL_SRC} not found "
-                         "(Round 7 requires the Nathaniel clips)")
+        log(f"real voices SKIPPED: {REAL_SRC} not found")
+        return
     REAL_TRAIN_DIR.mkdir(parents=True, exist_ok=True)
     total_train = total_eval = 0
-    split_counts = {}
     for speaker_dir in sorted(REAL_SRC.iterdir()):
         if not speaker_dir.is_dir():
             continue
         speaker = speaker_dir.name
+        if speaker == "nathaniel":
+            log("real voices[nathaniel]: EXCLUDED (Round 7 axis; dose rounds use Round 4 base exactly)")
+            continue
 
         def take_key(p):
             m = re.search(r"take(\d+)", p.name)
@@ -374,65 +557,27 @@ def _add_real_voices():
 
         wavs = sorted(speaker_dir.glob("*.wav"), key=take_key)
         if speaker == "battles":
-            excluded = [w for w in wavs if take_key(w) >= 41]
-            if excluded:
-                log(f"real voices[battles]: EXCLUDING {len(excluded)} "
-                    "Round 6 varied-delivery takes (take>=41) from "
-                    "training and eval")
-                split_counts["battles_excluded_round6"] = len(excluded)
-            groups = (("legacy",
-                       [w for w in wavs if take_key(w) < 41], speaker),)
-        elif speaker == "nathaniel":
-            groups = (("new", wavs, "nathaniel_new"),)
-        else:
-            groups = (("legacy", wavs, speaker),)
-        for label, clips, eval_name in groups:
-            if not clips:
-                continue
-            eval_dir = REAL_EVAL_DIR / eval_name
-            eval_dir.mkdir(parents=True, exist_ok=True)
-            # Round 12 per-speaker cap: total real dose = Round 4 exactly
-            # (56 train sources). Caps per speaker; evenly-spaced subset
-            # of the train pool keeps style diversity. Held-out unchanged.
-            CAPS = {"andrea": 18, "battles": 19, "nathaniel": 19}
-            train_pool = [w for i, w in enumerate(clips) if i % 4 != 3]
-            cap = CAPS[speaker]
-            if len(train_pool) > cap:
-                idx = sorted({round(j * (len(train_pool) - 1) / (cap - 1))
-                              for j in range(cap)})
-                assert len(idx) == cap, (speaker, idx)
-                keep = {train_pool[j] for j in idx}
+            kept = [w for w in wavs if take_key(w) < 41]
+            if len(kept) != len(wavs):
+                log(f"real voices[battles]: EXCLUDING {len(wavs)-len(kept)} Round 6 varied-delivery takes (take>=41)")
+            wavs = kept
+        eval_dir = REAL_EVAL_DIR / speaker
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        n_train = n_eval = 0
+        for i, wav in enumerate(wavs):
+            if i % 4 == 3:
+                shutil.copy(str(wav), eval_dir / wav.name)
+                n_eval += 1
             else:
-                keep = set(train_pool)
-            log(f"real voices[{speaker}/{label}]: cap {cap} of "
-                f"{len(train_pool)} train pool (Round 12)")
-            n_train = n_eval = 0
-            for i, wav in enumerate(clips):
-                if i % 4 == 3:
-                    shutil.copy(str(wav), eval_dir / wav.name)
-                    n_eval += 1
-                elif wav in keep:
-                    shutil.copy(str(wav),
-                                REAL_TRAIN_DIR / f"{speaker}_{wav.name}")
-                    n_train += 1
-            log(f"real voices[{speaker}/{label}]: {n_train} train, "
-                f"{n_eval} held out (of {len(clips)})")
-            split_counts[f"{speaker}/{label}"] = {
-                "train": n_train, "held_out": n_eval,
-                "total": len(clips), "eval_dir": eval_name}
-            total_train += n_train
-            total_eval += n_eval
+                shutil.copy(str(wav), REAL_TRAIN_DIR / f"{speaker}_{wav.name}")
+                n_train += 1
+        log(f"real voices[{speaker}]: {n_train} train, {n_eval} held out "
+            f"(of {len(wavs)})")
+        total_train += n_train
+        total_eval += n_eval
     log(f"real voices: {total_train} training clips, {total_eval} held out")
-    if (total_train, total_eval) != (56, 27):
-        raise SystemExit(f"real voices: expected Round 12 capped split "
-                         f"56 train / 27 held out, got {total_train}/{total_eval}")
-    if "nathaniel/new" not in split_counts:
-        raise SystemExit("real voices: no nathaniel clips found under "
-                         f"{REAL_SRC} (Round 7 axis missing)")
-    if split_counts["nathaniel/new"]["total"] != 42:
-        log("WARNING: expected 42 Nathaniel clips (14 styles x3), got "
-            f"{split_counts['nathaniel/new']['total']}")
-    return split_counts
+    if (total_train, total_eval) != (56, 17):
+        raise SystemExit(f"real voices: expected Round 4 split 56 train / 17 held out, got {total_train}/{total_eval}")
 
 
 def _add_rate_perturbed_positives():
@@ -629,7 +774,7 @@ def _add_real_voice_augmentation():
     """Identity variants of the real TRAINING clips only (never held-out).
 
     Six variants per clip: pitch -3/-1.5/+1.5/+3 semitones and formant
-    resample x0.90/x1.10. With only 3 real speakers, this widens each
+    resample x0.90/x1.10. With only 2 real speakers, this widens each
     voice into a small family; cross-voice eval remains the honest
     generalization metric (real held-out is same-speaker).
     """
@@ -1081,11 +1226,32 @@ def stage_features(args):
     _make_feature_set(SAMPLES_DIR, WORK / "generated_augmented_features", augmenter)
 
     # Hard negatives: one Clips over all confusable-phrase clips.
+    # Round 13: committed mined segments (Round 4 model over the
+    # AudioSet TRAIN pool, Whisper-filtered, disjoint from the eval
+    # stream) fold into the SAME feature set at the SAME sampling
+    # weight -- no new feature set, no weight reallocation.
     flat_neg = WORK / "generated_negatives_flat"
     if not flat_neg.exists():
         flat_neg.mkdir(parents=True)
         for wav in sorted(NEG_CLIPS_DIR.rglob("*.wav")):
             shutil.copy(str(wav), flat_neg / f"{wav.parent.name}_{wav.name}")
+        mined13 = Path(__file__).resolve().parent / "round13-mined-negatives"
+        mined_wavs = sorted(mined13.glob("*.wav")) if mined13.exists() else []
+        manifest13 = mined13 / "manifest.json"
+        if not mined_wavs or not manifest13.exists():
+            raise SystemExit(
+                "round13 mined negatives missing: expected committed "
+                f"clips + manifest.json under {mined13}")
+        expected13 = json.loads(manifest13.read_text())["segments_kept"]
+        if len(mined_wavs) != expected13:
+            raise SystemExit(
+                f"round13 mined negatives: {len(mined_wavs)} clips != "
+                f"manifest segments_kept {expected13}")
+        for wav in mined_wavs:
+            shutil.copy(str(wav), flat_neg / f"r13mined_{wav.name}")
+        log(f"round13 mined negatives folded in: {len(mined_wavs)} clips")
+    log(f"generated_negative_features clips: "
+        f"{len(list(flat_neg.glob('*.wav')))}")
     _make_feature_set(flat_neg, WORK / "generated_negative_features", augmenter)
 
     # Committed false-accept clips mined from eval-disjoint held-out speech.
@@ -1323,7 +1489,7 @@ def stage_train(args):
         features.append(
             {
                 "features_dir": "real_positive_features",
-                "sampling_weight": 10.0,
+                "sampling_weight": 10.0,  # Round 4 value (real dose unchanged in Round 13)
                 "penalty_weight": 1.0,
                 "truth": True,
                 "truncation_strategy": "truncate_start",
@@ -1339,7 +1505,7 @@ def stage_train(args):
         "negative_class_weight": [negative_class_weight],
         "learning_rates": [0.001],
         "batch_size": 128,
-        "time_mask_max_size": [0],
+        "time_mask_max_size": [0],  # SpecAugment OFF (Round 4 value; Round 11 axis reverted)
         "time_mask_count": [0],
         "freq_mask_max_size": [0],
         "freq_mask_count": [0],
@@ -1672,23 +1838,11 @@ def stage_evaluate(args):
 
     # --- positives: held-out REAL voices (round 3; dry, as recorded) --------
     recall_real, n_real = {}, 0
-    recall_real_new, n_real_new = {}, 0
     recall_real_by_speaker = {}
     if REAL_EVAL_DIR.exists():
-        # Legacy real held-out (andrea + battles dirs) is the same 17
-        # clips as Rounds 3-6; nathaniel_new is the expanded eval from
-        # Nathaniel's held-out clips, reported separately.
-        legacy_paths = [p for d in ("andrea", "battles")
-                        for p in sorted((REAL_EVAL_DIR / d).glob("*.wav"))]
-        if legacy_paths:
-            recall_real, n_real = _recall(
-                model, [_load_wav_16k(p) for p in legacy_paths],
-                "real-heldout")
-        new_paths = sorted((REAL_EVAL_DIR / "nathaniel_new").glob("*.wav"))
-        if new_paths:
-            recall_real_new, n_real_new = _recall(
-                model, [_load_wav_16k(p) for p in new_paths],
-                "real-nathaniel-new-heldout")
+        all_real = [_load_wav_16k(p) for p in sorted(REAL_EVAL_DIR.rglob("*.wav"))]
+        if all_real:
+            recall_real, n_real = _recall(model, all_real, "real-heldout")
         for speaker_dir in sorted(REAL_EVAL_DIR.iterdir()):
             if not speaker_dir.is_dir():
                 continue
@@ -1751,12 +1905,8 @@ def stage_evaluate(args):
         "recall_cross_voice": recall_voice,
         "recall_cross_voice_by_voice": recall_voice_by_voice,
         "recall_real_heldout": recall_real,
-        "recall_real_new_heldout": recall_real_new,
-        "recall_nathaniel_heldout": recall_real_new,
         "recall_real_heldout_by_speaker": recall_real_by_speaker,
         "n_real_heldout": n_real,
-        "n_real_new_heldout": n_real_new,
-        "n_nathaniel_heldout": n_real_new,
         "recall_sanity_train_split": sanity,
         "control_hey_jarvis_recall": control,
         "n_control": n_control,
@@ -1815,15 +1965,10 @@ def stage_evaluate(args):
             cands_entry["recall_cross_voice_by_voice"] = c_by_voice
             if n_real:
                 c_real, _ = _recall(
-                    cand, [_load_wav_16k(p) for p in legacy_paths],
+                    cand, [_load_wav_16k(p) for p in
+                           sorted(REAL_EVAL_DIR.rglob("*.wav"))],
                     f"cand{step}-real")
                 cands_entry["recall_real_heldout"] = c_real
-            if n_real_new:
-                c_new, _ = _recall(
-                    cand, [_load_wav_16k(p) for p in new_paths],
-                    f"cand{step}-real-nathaniel-new")
-                cands_entry["recall_real_new_heldout"] = c_new
-                cands_entry["recall_nathaniel_heldout"] = c_new
             c_probs = StreamingRunner(cand).probabilities(neg_audio)
             cands_entry["false_accepts"] = {
                 str(t): {"detections": len(StreamingRunner.detections(c_probs, t)),
