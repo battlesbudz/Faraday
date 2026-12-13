@@ -151,8 +151,7 @@ class FileToolTaskStore(
                     else root.getJSONArray("sourceAccess").objects { s -> ToolSourceAccessRecord(
                     s.getString("family"), s.getJSONArray("scopes").strings().toSet(),
                     SourceAccessState.valueOf(s.getString("state")), s.strictLong("updatedAtMs")) },
-                // M7: optional field, like sourceAccess — older journals
-                // simply have no external-agent grants.
+                // Legacy field, like sourceAccess — journals written before the M7 removal carry external-agent grants; newer ones carry an empty list.
                 externalAgentGrants = if (!root.has("externalAgentGrants")) emptyList()
                     else root.getJSONArray("externalAgentGrants").objects { g -> ExternalAgentGrant(
                     g.getString("id"), g.getString("callerId"), g.getString("displayName"),
@@ -241,8 +240,7 @@ class FileToolTaskStore(
         return j.copy(attempts = kept, groups = j.groups.filter { it.attemptIds.any { id -> id !in drop } },
             approvals = approvals, grants = j.grants.filterNot { it.id in removableGrants },
             events = j.events.filterNot { it.attemptId in drop }.takeLast(MAX_EVENTS),
-            // M7: keep caller authorizations referenced by kept attempts,
-            // plus every live one; revoked-and-unreferenced grants are pruned.
+            // Legacy: keep caller authorizations referenced by kept attempts, plus every live one; revoked-and-unreferenced grants are pruned.
             externalAgentGrants = j.externalAgentGrants.filter { it.id in grantIds || !it.revoked },
             activeQuestionId = j.activeQuestionId?.takeIf { id -> approvals.any { it.id == id && !it.consumed } })
     }
@@ -259,7 +257,7 @@ class FileToolTaskStore(
             require(a.result == null || a.result.length <= 2048)
             require(a.groupId == null || j.groups.any { it.id == a.groupId && a.id in it.attemptIds })
             require(a.grantId == null || j.grants.any { it.id == a.grantId } ||
-                // M7: external-agent attempts reference their authorizing caller grant.
+                // Legacy: external-agent attempts reference their authorizing caller grant.
                 j.externalAgentGrants.any { it.id == a.grantId })
             require(a.approvalId == null || j.approvals.any { it.id == a.approvalId })
         }
@@ -284,18 +282,17 @@ class FileToolTaskStore(
         j.events.forEach { e -> require(e.attemptId.isUuid() && e.generation >= 0 && e.atMs >= 0) }
         require(j.sourceAccess.size <= MAX_SOURCE_ACCESS &&
             j.sourceAccess.map { it.family }.toSet().size == j.sourceAccess.size)
-        // M7 external-agent grants (D06, T24): one authorization per
-        // caller, covering only the fixed exposed function set. A persisted
-        // grant can never exceed EXPOSED — the static cap is enforced here,
-        // so a hand-edited journal cannot broaden a caller's access.
+        // Legacy carrier validation: journals written before the M7
+        // removal may still hold caller authorizations. They are inert —
+        // nothing creates or consults them — but their shape is still
+        // validated so a corrupt journal fails closed as before.
         require(j.externalAgentGrants.size <= MAX_EXTERNAL_AGENT_GRANTS &&
             j.externalAgentGrants.map { it.callerId }.toSet().size == j.externalAgentGrants.size)
         j.externalAgentGrants.forEach { g ->
-            require(g.id.isUuid() && ExternalAgentFunctions.isValidCallerId(g.callerId))
+            require(g.id.isUuid() && g.callerId.matches(Regex("[a-z0-9._-]{1,48}")))
             require(g.displayName.isNotBlank() && g.displayName.length <= 128)
             require(g.authorizedAtMs >= 0)
-            require(g.allowedFunctions.isNotEmpty() &&
-                g.allowedFunctions.all { ExternalAgentFunctions.isExposed(it) })
+            require(g.allowedFunctions.isNotEmpty())
         }
         j.sourceAccess.forEach { s ->
             require(s.family.isNotBlank() && s.family.length <= 64 && s.updatedAtMs >= 0)
@@ -362,9 +359,7 @@ class FileToolTaskStore(
             .put("kind", e.kind.name).put("atMs", e.atMs) }))
         .put("sourceAccess", JSONArray(j.sourceAccess.map { s -> JSONObject().put("family", s.family)
             .put("scopes", JSONArray(s.scopes.toList())).put("state", s.state.name).put("updatedAtMs", s.updatedAtMs) }))
-        // M7: external-agent caller authorizations; an older journal simply
-        // has none, and an older reader fails closed on a journal that has
-        // them (verifyLosslessRead), preserving the bytes.
+        // Legacy: external-agent caller authorizations from before the M7 removal; the key must keep round-tripping or verifyLosslessRead fails closed on existing journals, so it is always written.
         .put("externalAgentGrants", JSONArray(j.externalAgentGrants.map { g -> JSONObject().put("id", g.id)
             .put("callerId", g.callerId).put("displayName", g.displayName)
             .put("allowedFunctions", JSONArray(g.allowedFunctions.toList()))
@@ -589,7 +584,7 @@ class FileToolTaskStore(
         const val MAX_GRANTS = 128
         const val MAX_EVENTS = 256
         const val MAX_SOURCE_ACCESS = 64
-        /** M7 external-agent caller authorization storage budget. */
+        /** Legacy external-agent caller authorization storage budget. */
         const val MAX_EXTERNAL_AGENT_GRANTS = 64
         const val RETAIN_RECEIPTS = 256
         /** M2 workflow storage budgets. */

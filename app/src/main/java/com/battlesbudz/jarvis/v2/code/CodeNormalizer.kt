@@ -185,31 +185,27 @@ object CodeNormalizer {
         cssByPath: Map<String, String>,
         jsByPath: Map<String, String>
     ): Pair<String, Set<String>> {
-        var html = indexHtml
+        val (afterCss, cssInlined) = inlineTagged(indexHtml, LINK_TAG, HREF_ATTR, cssByPath, "style")
+        val (html, jsInlined) = inlineTagged(afterCss, SCRIPT_SRC_TAG, SRC_ATTR, jsByPath, "script")
+        return html to (cssInlined + jsInlined)
+    }
+
+    /** Inlines every [tag] naming a path in [byPath] as an `<[element]>` block; returns the html and the paths inlined. */
+    private fun inlineTagged(html: String, tag: Regex, attr: Regex,
+        byPath: Map<String, String>, element: String): Pair<String, Set<String>> {
         val inlined = mutableSetOf<String>()
-        html = LINK_TAG.replace(html) { match ->
-            val href = attrValue(HREF_ATTR, match.value)
-            val path = href?.let { referencePath(it) }
-            val css = path?.let { cssByPath[it] }
-            if (path != null && css != null) {
+        val out = tag.replace(html) { match ->
+            val value = attrValue(attr, match.value)
+            val path = value?.let { referencePath(it) }
+            val content = path?.let { byPath[it] }
+            if (path != null && content != null) {
                 inlined += path
-                "<style>\n$css\n</style>"
+                "<$element>\n$content\n</$element>"
             } else {
                 match.value
             }
         }
-        html = SCRIPT_SRC_TAG.replace(html) { match ->
-            val src = attrValue(SRC_ATTR, match.value)
-            val path = src?.let { referencePath(it) }
-            val js = path?.let { jsByPath[it] }
-            if (path != null && js != null) {
-                inlined += path
-                "<script>\n$js\n</script>"
-            } else {
-                match.value
-            }
-        }
-        return html to inlined
+        return out to inlined
     }
 
     /** Injects a `<script src="[scriptPath]"></script>` reference into [html] when absent. */

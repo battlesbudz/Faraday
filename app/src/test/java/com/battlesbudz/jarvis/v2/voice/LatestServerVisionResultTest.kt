@@ -285,4 +285,11 @@ class LatestServerVisionResultTest {
         holder.clear()
         assertEquals(3, calls)
     }
+
+    @Test fun recordFrameDoesNotCreateALiveEntry() {
+        val holder = LatestServerVisionResult()
+        holder.recordFrame(byteArrayOf(1, 2, 3), capturedAtMs = 123L, geometry = FrameGeometry(640, 480, 0))
+        assertNull(holder.latest())
+        assertEquals(123L, holder.latestFrame()?.capturedAtMs)
+    }
 }

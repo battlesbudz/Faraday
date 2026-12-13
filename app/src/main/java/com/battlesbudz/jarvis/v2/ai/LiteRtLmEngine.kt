@@ -4,7 +4,9 @@ import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkSubmission
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkWarmState
+import com.battlesbudz.jarvis.v2.diagnostics.EngineBackendLog
 import com.google.ai.edge.litertlm.*
+import com.battlesbudz.jarvis.v2.actions.ToolFolder
 import com.battlesbudz.jarvis.v2.work.ProcessConversationAdmission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -17,6 +19,29 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal enum class NativeConversationMode { FIXED_PREFACE_VOICE, TOOL_VOICE, DIRECT_AUDIO, ORDINARY_TEXT, CODE }
+internal data class NativeConversationCertificate(
+    val mode: NativeConversationMode,
+    val toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL,
+)
+internal fun nativeModeTransitionRequired(current: NativeConversationMode?, requested: NativeConversationMode): Boolean =
+    current != requested
+
+internal enum class RequestedBackend { GPU, CPU, NONE }
+
+internal data class RequestedEngineBackends(
+    val text: RequestedBackend,
+    val vision: RequestedBackend,
+    val audio: RequestedBackend
+)
+
+internal fun requestedEngineBackends(useGpu: Boolean, visionEnabled: Boolean, audioEnabled: Boolean) =
+    RequestedEngineBackends(
+        text = if (useGpu) RequestedBackend.GPU else RequestedBackend.CPU,
+        vision = if (visionEnabled) RequestedBackend.GPU else RequestedBackend.NONE,
+        audio = if (audioEnabled) RequestedBackend.CPU else RequestedBackend.NONE
+    )
 
 /**
  * Real Android adapter for a .litertlm model.
@@ -51,6 +76,7 @@ class LiteRtLmEngine(
         }
     }
     private val modelSpec = ModelCatalog.resolve(modelId)
+    private val requestedBackends = requestedEngineBackends(useGpu, visionEnabled, audioEnabled)
     @OptIn(ExperimentalApi::class)
     private val engine = synchronized(initializationLock) {
         // The SDK reads this global flag while constructing the native engine.
@@ -58,12 +84,16 @@ class LiteRtLmEngine(
         val previousBenchmark = ExperimentalFlags.enableBenchmark
         try {
             ExperimentalFlags.enableBenchmark = true
+            // GPU-or-fail: a GPU request either builds on GPU or fails with the SDK error;
+            // nothing retries on a slower backend. Audio is CPU because the shipped bundle
+            // declares backend_constraint=cpu for tf_lite_audio_encoder_hw. Vision/audio
+            // adapters run on CPU inside the SDK by construction.
             Engine(EngineConfig(
                 modelPath = modelPath,
                 cacheDir = java.io.File(cacheDir, modelId).apply { mkdirs() }.path,
-                backend = if (useGpu) Backend.GPU() else Backend.CPU(),
-                visionBackend = if (visionEnabled) Backend.GPU() else null,
-                audioBackend = if (audioEnabled) Backend.CPU() else null,
+                backend = if (requestedBackends.text == RequestedBackend.GPU) Backend.GPU() else Backend.CPU(),
+                visionBackend = if (requestedBackends.vision == RequestedBackend.GPU) Backend.GPU() else null,
+                audioBackend = if (requestedBackends.audio == RequestedBackend.CPU) Backend.CPU() else null,
                 maxNumImages = if (visionEnabled) 1 else null,
                 maxNumTokens = modelSpec.contextTokens
             ))
@@ -118,10 +148,33 @@ class LiteRtLmEngine(
 
     private var nativeSession = 0L
     private var nativeSubmissions = 0
+    private var lastConversationResetReason: String? = null
+    private var liveConversationMode: NativeConversationMode? = null
+    private var certifiedConversationMode: NativeConversationMode? = null
+    internal val liveConversationModeTag: NativeConversationMode? get() = liveConversationMode
+    internal val certifiedConversationModeTag: NativeConversationMode? get() = certifiedConversationMode
+    /** Continuations require a real, healthy conversation with submitted turn history. */
+    internal val canContinueCurrentConversation: Boolean
+        get() = lifecycle.hasConversationHistory && !lifecycle.isQuarantined && !lifecycle.isClosed &&
+            !lifecycle.requiresConfirmedHistoryRebuild && liveConversationMode != null
+    internal val continuationBlockReason: String
+        get() = when {
+            lifecycle.isQuarantined -> "quarantined"
+            lifecycle.isClosed -> "closed"
+            lifecycle.requiresConfirmedHistoryRebuild -> "confirmed_history_rebuild_required"
+            !lifecycle.hasConversationHistory -> "no_live_conversation_history"
+            liveConversationMode == null -> "live_mode_unavailable"
+            else -> "continuation_not_eligible"
+        }
     fun inputContextDescription(): String =
         "nativeSession=$nativeSession nativePriorSubmissions=$nativeSubmissions toolsEnabled=$toolsEnabled " +
+            "certifiedMode=${certifiedConversationMode ?: "unset"} toolFolder=${certifiedToolFolder.name.lowercase()} " +
+            "liveMode=${liveConversationMode ?: "uncreated"} " +
+                "promptShape=${if (nativeSubmissions == 0) "seed" else "delta"} " +
             "fixedVoicePreface=${if (fixedVoicePreface) GemmaVoicePreface.POLICY else "none"} " +
-            "systemInstructionChars=${if (fixedVoicePreface) GemmaVoicePreface.instructions.length else 0}"
+            "systemInstructionChars=${if (fixedVoicePreface) GemmaVoicePreface.systemInstruction(
+                certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO).length else 0} " +
+            "resetReason=${lastConversationResetReason ?: "none"}"
 
     internal fun createVoicePrefillSession(): com.battlesbudz.jarvis.v2.voice.VoicePrefillSession {
         checkNativeWorkerThread()
@@ -164,33 +217,10 @@ class LiteRtLmEngine(
         )
     }
 
-    /**
-     * Route B spike only: runs [block] on one throwaway Session created with a
-     * greedy sampler (topK=1, temperature 0, fixed seed) so the parity harness
-     * compares prefill shapes, not sampling luck. The current Conversation is
-     * reset first, exactly as when a voice call allocates its Session, and the
-     * child is drained and closed on success or quarantined on any failure —
-     * a failed spike session is never reused. Production turns never call
-     * this; the sealed Conversation route is untouched.
-     */
-    internal suspend fun <T> withRouteBSpikeSession(block: suspend (Session) -> T): T {
-        checkNativeWorkerThread()
-        lifecycle.resetForConfirmedHistory()
-        val child = lifecycle.createChild({
-            engine.createSession(SessionConfig(SamplerConfig(
-                topK = 1, topP = 1.0, temperature = 0.0, seed = 0)))
-        }) { it.awaitIdle(); it.close() }
-        return try {
-            val result = block(child.child)
-            lifecycle.closeChild(child)
-            result
-        } catch (error: Throwable) {
-            try { lifecycle.quarantineChild(child, error) } catch (_: Throwable) { }
-            throw error
-        }
-    }
-
     private var fixedVoicePreface = false
+    private var certifiedToolFolder = ToolFolder.FAILOPEN_ALL
+    internal val liveToolFolder: ToolFolder? get() =
+        certifiedToolFolder.takeIf { certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO }
     internal val hasFixedVoicePreface: Boolean get() = fixedVoicePreface
     private var toolsEnabled = false
     /** Read-only view of the native tool policy; never resets the conversation. */
@@ -200,8 +230,12 @@ class LiteRtLmEngine(
     internal suspend fun prepareVoiceConversation(isCurrent: () -> Boolean): Boolean {
         checkNativeWorkerThread()
         currentCoroutineContext().ensureActive()
-        check(modelSpec.incrementalGemmaInput && audioEnabled && !toolsEnabled)
-        if (!fixedVoicePreface) { resetConversation(); fixedVoicePreface = true }
+        check(modelSpec.incrementalGemmaInput && audioEnabled)
+        if (!fixedVoicePreface) {
+            resetConversation()
+            fixedVoicePreface = true
+            certifiedConversationMode = NativeConversationMode.FIXED_PREFACE_VOICE
+        }
         return try {
             val prepared = lifecycle.prepareConversation(isCurrent)
             currentCoroutineContext().ensureActive()
@@ -213,8 +247,10 @@ class LiteRtLmEngine(
     }
 
     /** Never preserve a used history merely to save preparation time. */
-    internal suspend fun resetForVoiceSpeculation() {
-        if (!lifecycle.hasUnusedPreparedConversation) resetConversation()
+    internal suspend fun resetForVoiceSpeculation(): Boolean {
+        val retainedPreparedConversation = lifecycle.hasUnusedPreparedConversation
+        if (!retainedPreparedConversation) resetConversation("voice_speculation_seed_required")
+        return !retainedPreparedConversation
     }
 
     /** Called by the session owner before deciding whether to seed confirmed history. */
@@ -230,18 +266,63 @@ class LiteRtLmEngine(
         return prompt
     }
 
-    private suspend fun audioPrompt(prompt: String): String {
-        val dynamic = if (modelSpec.incrementalGemmaInput && !toolsEnabled) GemmaVoicePreface.userText(prompt) else null
-        val requested = dynamic != null
-        if (fixedVoicePreface != requested) {
-            check(!lifecycle.hasConversationHistory) { "Audio input mode change requires confirmed-history reset before prompt assembly" }
-            resetConversation()
-            fixedVoicePreface = requested
+    private suspend fun audioPrompt(prompt: String, mode: NativeConversationMode): String = when (mode) {
+        NativeConversationMode.DIRECT_AUDIO -> {
+            GemmaVoicePreface.directAudioUserText(prompt)
         }
-        return dynamic ?: prompt
+        NativeConversationMode.FIXED_PREFACE_VOICE -> GemmaVoicePreface.userText(prompt) ?: prompt
+        else -> prompt
+    }
+
+    internal suspend fun ensureConversationMode(mode: NativeConversationMode,
+                                                toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean {
+        val wantsFixedPreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        val wantsTools = mode == NativeConversationMode.TOOL_VOICE ||
+            mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT
+        val folderChanged = mode == NativeConversationMode.DIRECT_AUDIO &&
+            certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO && certifiedToolFolder != toolFolder
+        if (!nativeModeTransitionRequired(certifiedConversationMode, mode) && !folderChanged &&
+            fixedVoicePreface == wantsFixedPreface && toolsEnabled == wantsTools) return false
+        val previousFolder = certifiedToolFolder
+        resetConversation(if (folderChanged) "tool_folder:${previousFolder.name.lowercase()}_to_${toolFolder.name.lowercase()}"
+            else "mode_transition:${mode.name.lowercase()}")
+        fixedVoicePreface = wantsFixedPreface
+        toolsEnabled = wantsTools
+        codeMode = mode == NativeConversationMode.CODE
+        certifiedConversationMode = mode
+        certifiedToolFolder = toolFolder
+        return true
+    }
+
+    /** Owner recovery when the live tag disagrees with its certified mode. */
+    internal suspend fun resetAndEnsureConversationMode(mode: NativeConversationMode,
+                                                        toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL): Boolean {
+        resetConversation()
+        fixedVoicePreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        toolsEnabled = mode == NativeConversationMode.TOOL_VOICE ||
+            mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT
+        codeMode = mode == NativeConversationMode.CODE
+        certifiedConversationMode = mode
+        certifiedToolFolder = toolFolder
+        return true
+    }
+
+    /** Owner reset already disposed the old child; certify the next lazy child without resetting twice. */
+    internal fun certifyConversationModeAfterReset(mode: NativeConversationMode,
+                                                   toolFolder: ToolFolder = ToolFolder.FAILOPEN_ALL) {
+        checkNativeWorkerThread()
+        fixedVoicePreface = mode == NativeConversationMode.FIXED_PREFACE_VOICE || mode == NativeConversationMode.DIRECT_AUDIO
+        toolsEnabled = mode == NativeConversationMode.TOOL_VOICE ||
+            mode == NativeConversationMode.DIRECT_AUDIO && toolFolder != ToolFolder.CHAT
+        codeMode = mode == NativeConversationMode.CODE
+        certifiedConversationMode = mode
+        certifiedToolFolder = toolFolder
     }
 
     override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
+        // Direct-audio declarations are certified as a folder for this turn;
+        // generic boolean toggles cannot reshape that native session.
+        if (certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO) return false
         if (toolsEnabled == enabled && !(enabled && fixedVoicePreface)) return false
         resetConversation()
         if (enabled) fixedVoicePreface = false
@@ -279,36 +360,63 @@ class LiteRtLmEngine(
 
     private fun createConversation() = engine.createConversation(
         if (codeMode) codeConversationConfig(modelSpec)
-        else modelConversationConfig(modelSpec, tools, toolsEnabled, fixedVoicePreface)
-    )
+        else modelConversationConfig(modelSpec, tools, toolsEnabled, fixedVoicePreface,
+            audioRequestInstruction = certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO,
+            toolFolder = certifiedToolFolder)
+    ).also { liveConversationMode = when {
+        codeMode -> NativeConversationMode.CODE
+        certifiedConversationMode == NativeConversationMode.DIRECT_AUDIO -> NativeConversationMode.DIRECT_AUDIO
+        fixedVoicePreface -> NativeConversationMode.FIXED_PREFACE_VOICE
+        toolsEnabled -> NativeConversationMode.TOOL_VOICE
+        else -> NativeConversationMode.ORDINARY_TEXT
+    } }
 
     @OptIn(ExperimentalApi::class)
     override suspend fun initialize() {
-        currentCoroutineContext().ensureActive()
         val initializationBeganAt = System.nanoTime()
-        lifecycle.initialize {
-            // initialize(), rather than Engine's constructor, reads this process-global flag.
-            synchronized(initializationLock) {
-                val previous = ExperimentalFlags.enableSpeculativeDecoding
-                try {
-                    ExperimentalFlags.enableSpeculativeDecoding = speculativeDecoding
-                    engine.initialize()
-                } finally { ExperimentalFlags.enableSpeculativeDecoding = previous }
+        try {
+            currentCoroutineContext().ensureActive()
+            lifecycle.initialize {
+                // initialize(), rather than Engine's constructor, reads this process-global flag.
+                synchronized(initializationLock) {
+                    val previous = ExperimentalFlags.enableSpeculativeDecoding
+                    try {
+                        ExperimentalFlags.enableSpeculativeDecoding = speculativeDecoding
+                        engine.initialize()
+                    } finally { ExperimentalFlags.enableSpeculativeDecoding = previous }
+                }
             }
+        } catch (error: Throwable) {
+            runCatching {
+                EngineBackendLog.record(modelId, requestedBackends.text.name, requestedBackends.vision.name,
+                    requestedBackends.audio.name, EngineBackendLog.Outcome.FAILED, error)
+            }
+            throw error
         }
         benchmarkInitializationMs = (System.nanoTime() - initializationBeganAt) / 1_000_000
+        runCatching {
+            EngineBackendLog.record(modelId, requestedBackends.text.name, requestedBackends.vision.name,
+                requestedBackends.audio.name, EngineBackendLog.Outcome.INITIALIZED)
+        }
     }
 
     /** The next prompt must be rebuilt from confirmed history and actual tool receipts. */
-    override suspend fun resetConversation() = withContext(NonCancellable) {
+    override suspend fun resetConversation() = resetConversation(null)
+
+    internal suspend fun resetConversation(reason: String?) = withContext(NonCancellable) {
         lifecycle.resetForConfirmedHistory()
         fixedVoicePreface = false
+        toolsEnabled = false
+        liveConversationMode = null
+        certifiedConversationMode = null
+        certifiedToolFolder = ToolFolder.FAILOPEN_ALL
         // A reset is how every mode change already happens; it always
         // leaves code mode too, so a stale code conversation can never be
         // mistaken for a chat or voice one (scope section 3.5).
         codeMode = false
         nativeSession++
         nativeSubmissions = 0
+        lastConversationResetReason = reason
     }
 
     override suspend fun generate(
@@ -318,6 +426,18 @@ class LiteRtLmEngine(
         val userPrompt = ordinaryPrompt(prompt)
         onPromptSubmitted(userPrompt, 0)
         return generateWithContents(Contents.of(userPrompt), onToken, userPrompt.length, "text")
+    }
+
+    /** Conversation submissions carry the session owner's certified native mode explicitly. */
+    internal suspend fun generate(
+        prompt: String,
+        mode: NativeConversationMode,
+        onToken: (String) -> Unit
+    ): GenerationResult {
+        val userPrompt = prompt
+        onPromptSubmitted(userPrompt, 0)
+        return generateWithContents(Contents.of(userPrompt), onToken, userPrompt.length,
+            "text:${mode.name.lowercase()}")
     }
 
     suspend fun generate(
@@ -332,36 +452,88 @@ class LiteRtLmEngine(
             userPrompt.length, "image_text", imageBytes = imageBytes.size)
     }
 
+    internal suspend fun generate(
+        prompt: String,
+        imageBytes: ByteArray,
+        mode: NativeConversationMode,
+        onToken: (String) -> Unit
+    ): GenerationResult {
+        require(visionEnabled && modelSpec.supportsVision) { "$modelId does not support image input. Select a vision model." }
+        onPromptSubmitted(prompt, 0)
+        return generateWithContents(Contents.of(Content.ImageBytes(imageBytes), Content.Text(prompt)), onToken,
+            prompt.length, "image_text:${mode.name.lowercase()}", imageBytes = imageBytes.size)
+    }
+
     /**
      * Sends audio directly to the multimodal Gemma conversation.
      * The byte array should contain a supported audio file, preferably a
      * 16 kHz mono WAV for predictable on-device preprocessing.
      */
-    suspend fun generateAudio(
+    /** Mode is certified by ConversationModelSession before this submission is assembled. */
+    internal suspend fun generateAudio(
         prompt: String,
         audioBytes: ByteArray,
+        mode: NativeConversationMode,
         onToken: (String) -> Unit
     ): GenerationResult {
         require(audioEnabled && modelSpec.supportsAudio) { "$modelId requires Whisper for speech recognition." }
-        val userPrompt = audioPrompt(prompt)
+        val userPrompt = audioPrompt(prompt, mode)
         onPromptSubmitted(userPrompt, audioBytes.size)
         return generateWithContents(audioMessageContents(userPrompt, audioBytes), onToken,
-            userPrompt.length, "audio_text", audioBytes = audioBytes.size)
+            userPrompt.length, "audio_text:${mode.name.lowercase()}", audioBytes = audioBytes.size)
     }
 
-    /** Consume only a completed, fenced capture; SDK validation also forbids automatic tools. */
-    suspend fun generateSealedAudio(
+    /** Mode is certified by the session owner before this combined submission is assembled. */
+    internal suspend fun generateAudioWithImage(
+        prompt: String,
+        audioBytes: ByteArray,
+        imageBytes: ByteArray,
+        mode: NativeConversationMode,
+        onToken: (String) -> Unit
+    ): GenerationResult {
+        require(audioEnabled && modelSpec.supportsAudio) { "$modelId requires Whisper for speech recognition." }
+        require(visionEnabled && modelSpec.supportsVision) { "$modelId does not support image input. Select a vision model." }
+        val userPrompt = audioPrompt(prompt, mode)
+        onPromptSubmitted(userPrompt, audioBytes.size)
+        return generateWithContents(audioImageMessageContents(userPrompt, audioBytes, imageBytes), onToken,
+            userPrompt.length, "audio_image_text:${mode.name.lowercase()}",
+            audioBytes = audioBytes.size, imageBytes = imageBytes.size)
+    }
+
+    /** Sealed audio follows the same explicit mode certificate as byte audio. */
+    internal suspend fun generateSealedAudio(
         prompt: String,
         artifact: Content.SealedAudioEmbeddings,
         onToken: (String) -> Unit,
+        mode: NativeConversationMode,
         maxPendingCallbacks: Int = Channel.UNLIMITED
     ): GenerationResult {
         require(audioEnabled && modelSpec.supportsAudio) { "$modelId does not support native audio input." }
         val pcmBytes = artifact.pcmSampleCount * 2
-        val userPrompt = audioPrompt(prompt)
+        val userPrompt = audioPrompt(prompt, mode)
         onPromptSubmitted(userPrompt, pcmBytes)
         return generateWithContents(Contents.of(Content.Text(userPrompt), artifact), onToken,
-            userPrompt.length, "sealed_audio_text", audioBytes = pcmBytes, maxPendingCallbacks = maxPendingCallbacks)
+            userPrompt.length, "sealed_audio_text:${mode.name.lowercase()}", audioBytes = pcmBytes,
+            maxPendingCallbacks = maxPendingCallbacks)
+    }
+
+    /** Sealed audio and its frame share one mode-certified native user message. */
+    internal suspend fun generateSealedAudioWithImage(
+        prompt: String,
+        artifact: Content.SealedAudioEmbeddings,
+        imageBytes: ByteArray,
+        onToken: (String) -> Unit,
+        mode: NativeConversationMode,
+        maxPendingCallbacks: Int = Channel.UNLIMITED
+    ): GenerationResult {
+        require(audioEnabled && modelSpec.supportsAudio) { "$modelId does not support native audio input." }
+        require(visionEnabled && modelSpec.supportsVision) { "$modelId does not support image input. Select a vision model." }
+        val pcmBytes = artifact.pcmSampleCount * 2
+        val userPrompt = audioPrompt(prompt, mode)
+        onPromptSubmitted(userPrompt, pcmBytes)
+        return generateWithContents(sealedAudioImageMessageContents(userPrompt, artifact, imageBytes), onToken,
+            userPrompt.length, "sealed_audio_image_text:${mode.name.lowercase()}",
+            audioBytes = pcmBytes, imageBytes = imageBytes.size, maxPendingCallbacks = maxPendingCallbacks)
     }
 
     private suspend fun generateWithContents(
@@ -434,6 +606,7 @@ class LiteRtLmEngine(
         val ownerJob = currentCoroutineContext()[Job]
         nativeSubmissions++
         var completed = false
+        var emptyCompletion = false
         try {
             try {
             currentCoroutineContext().ensureActive()
@@ -481,6 +654,7 @@ class LiteRtLmEngine(
             }
             benchmark.measurement.consumerDrained()
             completed = true
+            emptyCompletion = output.isBlank() && toolCalls.isEmpty()
         } catch (error: Throwable) {
             benchmarkError = error
             benchmarkOutcome = if (error is CancellationException) PipelineBenchmarkOutcome.CANCELLED else PipelineBenchmarkOutcome.ERROR
@@ -491,10 +665,10 @@ class LiteRtLmEngine(
                 // replace it with a callback latch, coroutine timeout, or unchecked destructor.
                 val accepted = withContext(NonCancellable) {
                     lifecycle.finishTurn(nativeTurn,
-                        successful = { completed && ownerJob?.isActive != false },
+                        successful = { completed && !emptyCompletion && ownerJob?.isActive != false },
                         onDrained = { nativeTokens = readNativeTelemetry(it) })
                 }
-                if (accepted) benchmarkOutcome = PipelineBenchmarkOutcome.COMPLETE
+                if (accepted || emptyCompletion) benchmarkOutcome = PipelineBenchmarkOutcome.COMPLETE
                 else if (benchmarkError == null) {
                     throw CancellationException("Native turn cancelled while draining")
                 }
@@ -561,59 +735,25 @@ class LiteRtLmEngine(
     fun retryQuarantinedClose() = lifecycle.retryQuarantinedClose()
 }
 
-/**
- * The backend fallback ladder for native engine creation (reliability epic
- * M5, item 1). Engine creation used to be a single attempt on the catalog's
- * recommended backend: on a device where GPU creation fails, every creation
- * site failed every turn the same way, forever. The ladder tries the
- * requested backend once, retries once on CPU, and surfaces the FIRST
- * failure when both attempts fail — the requested backend's error is the
- * actionable one, so the fallback's error is kept as suppressed evidence.
- * Vision is never moved to CPU by the ladder: an engine created with vision
- * keeps its GPU vision backend on both rungs (the engine's own
- * configuration does that), so a fallback costs text speed, never vision
- * capability.
- *
- * A GPU failure is latched per model for the process: later creations of
- * the same model start on CPU instead of repaying the failed GPU attempt
- * on every rebuild (model switch, capability escalation). Cancellation is
- * never latched and never retried — it is the caller's decision, not a
- * backend verdict.
- */
-internal class EngineBackendLadder {
-    private val gpuFailedModelIds = mutableSetOf<String>()
-
-    suspend fun <T> run(
-        modelId: String,
-        gpuRequested: Boolean,
-        attempt: suspend (useGpu: Boolean) -> T
-    ): T {
-        if (!gpuRequested) return attempt(false)
-        if (synchronized(gpuFailedModelIds) { modelId in gpuFailedModelIds }) return attempt(false)
-        val firstFailure = try {
-            return attempt(true)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Throwable) {
-            error
-        }
-        synchronized(gpuFailedModelIds) { gpuFailedModelIds += modelId }
-        try {
-            return attempt(false)
-        } catch (cancelled: CancellationException) {
-            if (cancelled !== firstFailure) cancelled.addSuppressed(firstFailure)
-            throw cancelled
-        } catch (second: Throwable) {
-            if (second !== firstFailure) firstFailure.addSuppressed(second)
-            throw firstFailure
-        }
+/** One construction and initialization attempt; failed initialized engines are always closed. */
+internal suspend fun <T> runSingleBackendAttempt(
+    gpuRequested: Boolean,
+    construct: suspend (useGpu: Boolean) -> T,
+    initialize: suspend (T) -> Unit,
+    close: (T) -> Unit
+): T {
+    val value = construct(gpuRequested)
+    try {
+        initialize(value)
+    } catch (error: Throwable) {
+        runCatching { close(value) }
+        throw error
     }
+    return value
 }
 
-/** Creates [LiteRtLmEngine] instances through the [EngineBackendLadder]. */
+/** Creates [LiteRtLmEngine] instances on the caller's requested backend. */
 internal object LiteRtLmEngineFactory {
-    private val ladder = EngineBackendLadder()
-
     /** Construct only; the caller initializes (and owns closing) the engine. */
     suspend fun create(
         modelId: String,
@@ -624,14 +764,11 @@ internal object LiteRtLmEngineFactory {
         visionEnabled: Boolean = false,
         audioEnabled: Boolean = false,
         speculativeDecoding: Boolean? = null
-    ): LiteRtLmEngine = ladder.run(modelId, useGpu) { gpu ->
-        LiteRtLmEngine(modelId, modelPath, cacheDir, gpu, tools, visionEnabled, audioEnabled, speculativeDecoding)
-    }
+    ): LiteRtLmEngine = LiteRtLmEngine(modelId, modelPath, cacheDir, useGpu, tools, visionEnabled, audioEnabled, speculativeDecoding)
 
     /**
-     * Construct and initialize as one attempt: an attempt that fails either
-     * step is closed before the ladder retries or rethrows, so a failed
-     * initialize never leaks a native engine.
+     * Construct and initialize once; initialization failure closes the engine
+     * and propagates the same error without changing the requested backend.
      */
     suspend fun createInitialized(
         modelId: String,
@@ -642,14 +779,10 @@ internal object LiteRtLmEngineFactory {
         visionEnabled: Boolean = false,
         audioEnabled: Boolean = false,
         speculativeDecoding: Boolean? = null
-    ): LiteRtLmEngine = ladder.run(modelId, useGpu) { gpu ->
-        val engine = LiteRtLmEngine(modelId, modelPath, cacheDir, gpu, tools, visionEnabled, audioEnabled, speculativeDecoding)
-        try {
-            engine.initialize()
-        } catch (error: Throwable) {
-            runCatching { engine.close() }
-            throw error
-        }
-        engine
-    }
+    ): LiteRtLmEngine = runSingleBackendAttempt(
+        gpuRequested = useGpu,
+        construct = { gpu -> LiteRtLmEngine(modelId, modelPath, cacheDir, gpu, tools, visionEnabled, audioEnabled, speculativeDecoding) },
+        initialize = { it.initialize() },
+        close = { it.close() }
+    )
 }

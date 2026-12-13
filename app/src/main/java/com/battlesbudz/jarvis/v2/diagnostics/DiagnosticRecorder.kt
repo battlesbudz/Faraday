@@ -183,8 +183,13 @@ class DiagnosticRecorder(
             "Running build: $buildLabel\n$sessionLabel\n\nExact Gemma prompt submissions (latest 24; includes drafts and retries):\n${inferencePrompts.joinToString("\n\n")}\n\nRetained turn evidence (up to 12 turns):\n${turnEvidence.values.joinToString("\n\n")}\n\nTiming and recognition summaries:\n${summaries.joinToString("\n\n")}\n\nCall actions and turns:\n${important.joinToString("\n\n")}\n\nRecent audio events:\n" + entries.takeLast(100).joinToString("\n\n")
                 .ifBlank { "No runtime events in this session yet." }
         }
+        val backendLines = EngineBackendLog.lines().ifEmpty { listOf("none recorded") }
+        val backendSection = "Engine backend creations (latest 32):\n${backendLines.joinToString("\n")}"
         val section = runCatching { liveSection?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
-        return if (section == null) body else "$body\n\n$section"
+        return buildString {
+            append(body).append("\n\n").append(backendSection)
+            if (section != null) append("\n\n").append(section)
+        }
     }
 
     /**
@@ -206,6 +211,7 @@ class DiagnosticRecorder(
                 put("summaries", JSONArray().also { array -> summaries.forEach(array::put) })
                 put("callActionsAndTurns", JSONArray().also { array -> important.forEach(array::put) })
                 put("recentAudioEvents", JSONArray().also { array -> entries.takeLast(100).forEach(array::put) })
+                put("engineBackends", EngineBackendLog.json())
                 put("liveSection", section ?: org.json.JSONObject.NULL)
             }
         }
@@ -233,21 +239,16 @@ class DiagnosticRecorder(
         }
     }
 
-    fun recordSummary(entry: String) {
-        synchronized(entries) {
-            summaries.add("atMs=${System.currentTimeMillis()}\n${entry.take(1200)}")
-            while (summaries.size > 48) summaries.removeAt(0)
-            val saved = JSONArray().also { array -> summaries.forEach(array::put) }
-            preferences.edit().putString("diagnostics_summaries", saved.toString()).apply()
-        }
-    }
+    fun recordSummary(entry: String) = recordBounded(summaries, 48, "diagnostics_summaries", entry)
 
-    fun recordImportant(entry: String) {
+    fun recordImportant(entry: String) = recordBounded(important, 64, "diagnostics_important", entry)
+
+    private fun recordBounded(list: MutableList<String>, cap: Int, key: String, entry: String) {
         synchronized(entries) {
-            important.add("atMs=${System.currentTimeMillis()}\n${entry.take(1200)}")
-            while (important.size > 64) important.removeAt(0)
-            val saved = JSONArray().also { array -> important.forEach(array::put) }
-            preferences.edit().putString("diagnostics_important", saved.toString()).apply()
+            list.add("atMs=${System.currentTimeMillis()}\n${entry.take(1200)}")
+            while (list.size > cap) list.removeAt(0)
+            val saved = JSONArray().also { array -> list.forEach(array::put) }
+            preferences.edit().putString(key, saved.toString()).apply()
         }
     }
 

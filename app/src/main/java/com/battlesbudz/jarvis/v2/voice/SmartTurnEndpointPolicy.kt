@@ -7,19 +7,16 @@ internal object SmartTurnEndpointPolicy {
     const val COMPLETE_SILENCE_MS = 350L
     const val CONTINUE_SILENCE_MS = 3500L
 
-    // Deadline-first turn-stop constants (Battles's design, approved
-    // 2026-11-05; replaces the REFERENCE arbitration). Silence creates a
-    // deadline, not a request for the analyzer's permission to finish: the
-    // turn submits DEADLINE_MS after the last speech unless the analyzer has
-    // already produced a high-confidence unfinished verdict (the veto), which
-    // buys exactly one VETO_EXTENSION_MS window. No verdict, a late verdict,
-    // an uncertain verdict and a COMPLETE verdict all resolve to submission
-    // at the deadline.
-    const val DEADLINE_MS = 300L
-    const val VETO_EXTENSION_MS = 300L
-    const val VETO_MAX_COMPLETION_PROBABILITY = 0.02f
-    const val CUE_DEADLINE = "deadline"
-    const val CUE_VETO_HOLD = "smart_turn_veto_hold"
+    const val FUSED_FLOOR_MS = 300L
+    const val FUSED_CEILING_MS = 600L
+    const val FUSED_VETO_PROBABILITY = 0.02f
+    const val FUSED_COMPLETE_PROBABILITY = 0.5f
+    const val CUE_FUSED_TRANSCRIPT_COMPLETE = "fused_transcript_complete"
+    const val CUE_FUSED_CEILING = "fused_ceiling"
+
+    enum class TranscriptCompleteness { COMPLETE, INCOMPLETE, UNKNOWN }
+    data class FusedDecision(val decision: AdaptiveTurnEnd.Decision,
+        val completeness: TranscriptCompleteness, val factor: String?, val bound: String?)
 
     /** Pinned Pipecat v3.2 semantics; this threshold is not Jarvis calibration. */
     fun modelState(probability: Float): CaptureEndpointState {
@@ -66,7 +63,7 @@ internal object SmartTurnEndpointPolicy {
     }
 
     /**
-     * Input sanity for a verdict under deadline-first arbitration. [eligible]
+     * Input sanity for a verdict under fused endpoint arbitration. [eligible]
      * is [NativePauseEndpointPolicy.smartTurnSanity] on every route — real
      * speech existed and the model snapshot covers the speech span it judged.
      * Later retained bytes are the pause itself and need no byte-exact
@@ -82,43 +79,53 @@ internal object SmartTurnEndpointPolicy {
         return modelThrough >= lastSpeechSample
     }
 
-    /**
-     * The veto: the analyzer may hold a turn past the deadline ONLY with a
-     * CONTINUE verdict whose completion probability is at most
-     * [VETO_MAX_COMPLETION_PROBABILITY] (at least 98% confident the sentence
-     * is unfinished) under input sanity. A CONTINUE lean (e.g. p=0.34), a
-     * verdict without a probability, or a sanity-failed verdict never holds.
-     * The caller additionally requires the verdict to be in hand by the
-     * deadline and latches the hold: exactly one extension per pause.
-     */
-    fun vetoQualifies(decision: CaptureEndpointDecision,
-                      eligible: NativePauseEndpointPolicy.Eligibility,
-                      collectedBytes: Long, lastSpeechSample: Long): Boolean {
-        if (decision.state != CaptureEndpointState.CONTINUE) return false
-        val probability = decision.probability ?: return false
-        if (probability > VETO_MAX_COMPLETION_PROBABILITY) return false
-        return saneVerdict(decision, eligible, collectedBytes, lastSpeechSample)
+    fun transcriptCompleteness(cue: String): TranscriptCompleteness = when (cue) {
+        "complete_and_stable", "transcript_settling" -> TranscriptCompleteness.COMPLETE
+        "unfinished", "explicit_hesitation" -> TranscriptCompleteness.INCOMPLETE
+        else -> TranscriptCompleteness.UNKNOWN
     }
 
-    /**
-     * Deadline-first arbitration. The default ending is submission at
-     * [DEADLINE_MS] after the last speech: no verdict, a pending or fallback
-     * state, an uncertain verdict and a sanity-failed verdict all land there.
-     * A sane COMPLETE keeps its cue (the caption-omission consumer keys on
-     * it) but still ends at the deadline, never earlier. While [vetoHoldActive]
-     * the one extension runs to DEADLINE_MS + VETO_EXTENSION_MS under the
-     * veto cue, whatever later verdicts say.
-     */
-    fun deadlineDecision(decision: CaptureEndpointDecision,
-                         eligible: NativePauseEndpointPolicy.Eligibility,
-                         collectedBytes: Long, lastSpeechSample: Long,
-                         vetoHoldActive: Boolean): AdaptiveTurnEnd.Decision {
-        if (vetoHoldActive) return AdaptiveTurnEnd.Decision(
-            DEADLINE_MS + VETO_EXTENSION_MS, CUE_VETO_HOLD)
-        if (decision.state == CaptureEndpointState.COMPLETE &&
-            saneVerdict(decision, eligible, collectedBytes, lastSpeechSample))
-            return AdaptiveTurnEnd.Decision(DEADLINE_MS, "smart_turn_complete")
-        return AdaptiveTurnEnd.Decision(DEADLINE_MS, CUE_DEADLINE)
+    /** Fuses sane current-pause model evidence, adaptive transcript cues and bounded timing. */
+    fun fusedDecision(decision: CaptureEndpointDecision,
+                      eligible: NativePauseEndpointPolicy.Eligibility,
+                      collectedBytes: Long, lastSpeechSample: Long,
+                      completeness: TranscriptCompleteness, silenceMs: Long): FusedDecision {
+        val probability = decision.probability?.takeIf { it.isFinite() && it in 0f..1f }?.takeIf {
+            decision.state == CaptureEndpointState.COMPLETE || decision.state == CaptureEndpointState.CONTINUE
+        }?.takeIf { saneVerdict(decision, eligible, collectedBytes, lastSpeechSample) }
+        val positiveProbability = probability != null && probability > FUSED_COMPLETE_PROBABILITY
+        val negativeProbability = probability != null && probability <= FUSED_VETO_PROBABILITY
+        val positiveTranscript = completeness == TranscriptCompleteness.COMPLETE
+        val negativeTranscript = completeness == TranscriptCompleteness.INCOMPLETE
+        val positive = positiveProbability || positiveTranscript
+        val negative = negativeProbability || negativeTranscript
+        val conflict = positive && negative
+        if (positive && !negative) {
+            val factor = when {
+                positiveProbability && positiveTranscript -> "probability_and_transcript"
+                positiveProbability -> "probability"
+                else -> "transcript"
+            }
+            // At the ceiling, render the boundary from the snapshot at that
+            // bound. Evidence refreshed after a CONTINUE may correct it now.
+            val atCeiling = silenceMs >= FUSED_CEILING_MS
+            return FusedDecision(AdaptiveTurnEnd.Decision(if (atCeiling) FUSED_CEILING_MS else FUSED_FLOOR_MS,
+                if (positiveProbability) "smart_turn_complete" else CUE_FUSED_TRANSCRIPT_COMPLETE),
+                completeness, factor, if (atCeiling) "ceiling" else "floor")
+        }
+        if (silenceMs < FUSED_CEILING_MS) return FusedDecision(
+            AdaptiveTurnEnd.Decision(FUSED_CEILING_MS, "fused_wait"), completeness, null, null)
+        if (negative) {
+            val factor = if (conflict) "continue_conflict" else when {
+                negativeProbability -> "continue_probability"
+                else -> "continue_transcript"
+            }
+            return FusedDecision(AdaptiveTurnEnd.Decision(CONTINUE_SILENCE_MS, "smart_turn_continue"),
+                completeness, factor, "continue")
+        }
+        val factor = if (probability != null) "ceiling_probability_uncommitted" else "ceiling_no_signals"
+        return FusedDecision(AdaptiveTurnEnd.Decision(FUSED_CEILING_MS, CUE_FUSED_CEILING),
+            completeness, factor, "ceiling")
     }
 
     /** A timestamp gap or unclassified suffix cannot spend CONTINUE's protection.

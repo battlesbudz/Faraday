@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.conversation
 
 import com.battlesbudz.jarvis.v2.actions.ActionRequest
 import com.battlesbudz.jarvis.v2.actions.ActionTurnPlan
+import com.battlesbudz.jarvis.v2.actions.ToolFolders
 import com.battlesbudz.jarvis.v2.ai.ConversationPromptBuilder
 import com.battlesbudz.jarvis.v2.ai.GenerationResult
 import com.battlesbudz.jarvis.v2.ai.InferenceProgress
@@ -26,6 +27,10 @@ import com.battlesbudz.jarvis.v2.voice.NativeVoicePromptPreview
 import com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation
 import com.battlesbudz.jarvis.v2.voice.WavEncoder
 import com.battlesbudz.jarvis.v2.voice.pcmHash
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.NativeAudioTimingPhase
+import com.google.ai.edge.litertlm.NativeAudioTimingReceipt
+import com.google.ai.edge.litertlm.NativeNanoInterval
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -38,10 +43,17 @@ class ConversationGenerationTest {
     private class Backend(private val events: MutableList<String> = mutableListOf(),
                           private val emitToolCallWhenDisabled: Boolean = true,
                           private val toolCallWithAnswer: Boolean = false,
-                          private val emitCalls: Boolean = true) : ConversationBackend {
+                          private val emitCalls: Boolean = true,
+                          private val scriptedResults: List<GenerationResult>? = null,
+                          private val continuable: Boolean = false,
+                          private val blockReason: String = "confirmed_history_rebuild_required",
+                          private val failContinuationBeforeOutput: Boolean = false) : ConversationBackend {
         data class Request(val prompt: String, val audio: ByteArray?, val purpose: PipelineBenchmarkPurpose)
         val requests = mutableListOf<Request>()
         val tools = mutableListOf<Boolean>()
+        val nativeHistory = mutableListOf<String>()
+        val continuationPrompts = mutableListOf<String>()
+        val continuationModes = mutableListOf<com.battlesbudz.jarvis.v2.ai.NativeConversationMode>()
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
         override var onInferenceProgress: (InferenceProgress) -> Unit = {}
@@ -50,6 +62,10 @@ class ConversationGenerationTest {
         override fun inputContextDescription() = "fake"
         // Real flip semantics: a transition returns true, a no-op returns false.
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
+        override var liveToolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder? = null
+        override val canContinueCurrentConversation get() = continuable
+        override val continuationBlockReason get() = blockReason
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             events.add("tools:$enabled")
@@ -57,17 +73,41 @@ class ConversationGenerationTest {
             toolsEnabled = enabled
             return changed
         }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
+            val desiredTools = mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO &&
+                toolFolder != com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+            if (liveConversationModeTag == mode && liveToolFolder == toolFolder) return false
+            setToolsEnabled(desiredTools)
+            liveConversationModeTag = mode
+            liveToolFolder = toolFolder
+            return true
+        }
         private fun result(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, audio, benchmarkPurpose))
             events.add("generate")
-            return if (requests.size == 1 && emitCalls && (toolsEnabled || emitToolCallWhenDisabled)) {
+            val result = scriptedResults?.getOrNull(requests.size - 1) ?: if (requests.size == 1 && emitCalls &&
+                (toolsEnabled || emitToolCallWhenDisabled)) {
                 val text = if (toolCallWithAnswer) "A fresh answer." else ""
                 GenerationResult(text, 1, null, toolCalls = listOf(ToolCall("open_app", "{}")))
-                    .also { if (text.isNotEmpty()) emit(text) }
-            } else GenerationResult("A fresh answer.", 1, null).also { emit(it.text) }
+            } else GenerationResult("A fresh answer.", 1, null)
+            if (result.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.COMPLETE) nativeHistory += result.text
+            if (result.text.isNotBlank()) emit(result.text)
+            return result
         }
         override suspend fun generate(prompt: String, onToken: (String) -> Unit) = result(prompt, null, onToken)
+        override suspend fun continueWithUserMessage(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                                     prompt: String, onToken: (String) -> Unit): GenerationResult {
+            continuationPrompts += prompt
+            continuationModes += mode
+            if (failContinuationBeforeOutput) error("continuation_submit_failed")
+            return result(prompt, null, onToken)
+        }
         override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit) = result(prompt, audioBytes, onToken)
+        override suspend fun generateSealedAudio(prompt: String, audio: Content.SealedAudioEmbeddings,
+                                                 onToken: (String) -> Unit) =
+            result(prompt, ByteArray(audio.pcmSampleCount * 2), onToken)
         override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult = error("Unexpected image input")
         override suspend fun sendToolResults(results: List<Pair<ToolCall, String>>, onToken: (String) -> Unit): GenerationResult = error("Unrequested tools must not execute")
     }
@@ -82,11 +122,24 @@ class ConversationGenerationTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.UNKNOWN
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
+        override var liveToolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
+            val desiredTools = mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO &&
+                toolFolder != com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+            if (liveConversationModeTag == mode && liveToolFolder == toolFolder) return false
+            setToolsEnabled(desiredTools)
+            liveConversationModeTag = mode
+            liveToolFolder = toolFolder
+            return true
         }
         private fun result(prompt: String, emit: (String) -> Unit): GenerationResult {
             requests.add(prompt)
@@ -106,11 +159,17 @@ class ConversationGenerationTest {
                              asrTranscript: String? = null,
                              frontDoor: FrontDoorVerdict? = null,
                              speakerActionEligible: Boolean = true,
-                             recognizedText: String? = null): Pair<ConversationDraft, Backend> {
-        val diagnostics = ConversationDiagnostics({}, {}, {}, {})
+                             recognizedText: String? = null,
+                             sealedAudio: Content.SealedAudioEmbeddings? = null,
+                             nativeAudioTiming: NativeAudioCaptureTiming? = null,
+                             callIdentity: String? = null,
+                             textTtftBaseline: Long? = null,
+                             summaryLog: MutableList<String> = mutableListOf()): Pair<ConversationDraft, Backend> {
+        val diagnostics = ConversationDiagnostics({}, {}, summaryLog::add, {})
         val memory = MemoryDeliveryFence()
         val input = ConversationInvocation("Hello", emptyList(), voiceAudio = audio, directVoiceAudio = audio != null,
-            nativeSpeculation = nativeSpeculation, asrTranscript = recognizedText ?: asrTranscript,
+            asrTranscript = recognizedText ?: asrTranscript, nativeSpeculation = nativeSpeculation,
+            callIdentity = callIdentity, sealedVoiceAudio = sealedAudio, nativeAudioTiming = nativeAudioTiming,
             speakerActionEligible = speakerActionEligible)
         val callbacks = ConversationCallbacks({}, {})
         val reply = ConversationReply("generation", PipelineBenchmarkCapture("generation", "text", 0,
@@ -136,7 +195,8 @@ class ConversationGenerationTest {
             RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), ActionTurnPlan.NotAction, null, frontDoor),
             PreparedConversation(emptyList(), null, null, null, false, false, null), emptyList(),
             ConversationPrompt(builder, audio != null, { null }, { null }), backend, reply, actions,
-            ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
+            ConversationInferenceTelemetry(input, callbacks, reply, diagnostics,
+                callTextTtft = { id -> if (id == callIdentity) textTtftBaseline else null }))
         return draft to backend
     }
 
@@ -151,6 +211,7 @@ class ConversationGenerationTest {
                                               frontDoor: FrontDoorVerdict? = null,
                                               promptText: String = "Hello",
                                               recognizedText: String? = null,
+                                              turnKind: TurnKind = TurnKind.NORMAL_CHAT,
                                               sessionProbe: (ConversationModelSession) -> Unit = {},
                                               speakerActionEligible: Boolean = true): ConversationDraft {
         val diagnostics = ConversationDiagnostics({}, {}, { line -> summaryLog?.add(line) }, {})
@@ -183,11 +244,53 @@ class ConversationGenerationTest {
             callVisualContext = callVisualContext,
             onNeedsApproval = onNeedsApproval)
         return generation.generate(input, 10_000,
-            RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT), plan, null, frontDoor),
+            RoutedConversation(emptyList(), TurnPlan(turnKind, lookupQuery = "resolved subject"), plan, null, frontDoor),
             PreparedConversation(emptyList(), null, null, null, false, false, null), emptyList(),
             ConversationPrompt(builder, audio != null, { null }, { null }), backend, reply, actions,
             ConversationInferenceTelemetry(input, callbacks, reply, diagnostics))
     }
+
+    @Test fun sealedInferenceInputReportsMeasuredEncoderSpanAndSealDuration() = runBlocking {
+        val audio = Content.SealedAudioEmbeddings.fromSealedAudio(FloatArray(1536), 160, 1536,
+            "diagnostics-test", "d5c50b140ace235717e6713d287e73ccfa4f32d0090e1cceb9d00714da850a1b")
+        val timing = NativeAudioCaptureTiming(
+            receipt = NativeAudioTimingReceipt(NativeAudioTimingPhase.SEALED, 1, 49_221, 7, 77,
+                true, true, true, interval(1000), interval(1500), interval(4000), interval(5000), 100),
+            sealCalledAtNs = 4_600_000_000, sealReturnedAtNs = 5_200_000_000,
+            checkedCloseCalledAtNs = 5_200_000_000, checkedCloseAtNs = 5_400_000_000,
+            endpointDecisionAtNs = 4_500_000_000)
+        val summaries = mutableListOf<String>()
+        generate(audio = byteArrayOf(1, 0), backend = Backend(scriptedResults = listOf(
+            GenerationResult("Answer", 10, null))), sealedAudio = audio, nativeAudioTiming = timing,
+            summaryLog = summaries)
+
+        val line = summaries.single { it.startsWith("Inference input:") }
+        assertTrue(line.contains("nativeAudioEncodeMs=3100.0"))
+        assertTrue(line.contains("audioEncodeStepsMs=2500.0"))
+        assertTrue(line.contains("audioSealMs=600.0"))
+    }
+
+    @Test fun rawInferenceInputLabelsNativeCostUnavailableAndProxyNeedsSameSessionTextBaseline() = runBlocking {
+        val summaries = mutableListOf<String>()
+        val raw = GenerationResult("Answer", 40, null, firstCallbackMs = 400)
+        generate(audio = byteArrayOf(1, 0), backend = Backend(scriptedResults = listOf(raw)),
+            callIdentity = "call-1", summaryLog = summaries)
+        assertTrue(summaries.single { it.startsWith("Inference input:") }
+            .contains("nativeAudioEncodeMs=unavailable_in_engine"))
+        val noBaseline = summaries.single { it.startsWith("Inference\nstage=answer") }
+        assertTrue(noBaseline.contains("audioEncodeProxyMs=unavailable"))
+        assertTrue(noBaseline.contains("audioEncodeProxyReason=no_same_session_text_ttft"))
+        assertFalse(noBaseline.contains("audioEncodeProxyBasis="))
+
+        val matched = mutableListOf<String>()
+        generate(audio = byteArrayOf(1, 0), backend = Backend(scriptedResults = listOf(raw)),
+            callIdentity = "call-1", textTtftBaseline = 125, summaryLog = matched)
+        val proxy = matched.single { it.startsWith("Inference\nstage=answer") }
+        assertTrue(proxy.contains("audioEncodeProxyMs=275"))
+        assertTrue(proxy.contains("audioEncodeProxyBasis=text_ttft_same_session"))
+    }
+
+    private fun interval(ms: Long) = NativeNanoInterval(ms * 1_000_000 - 100, ms * 1_000_000 + 100)
 
     /**
      * Models the real lifecycle contract after a failed generation: the
@@ -301,7 +404,7 @@ class ConversationGenerationTest {
         cold: Boolean = false,
     ) = FrontDoorVerdict(
         FrontDoorDecision(if (cold) "cold" else "ACT", if (cold) 0.0 else .7,
-            if (cold) 0.0 else .1, if (cold) 0.0 else .2, toolsOffered, actIntended,
+            if (cold) 0.0 else .1, if (cold) 0.0 else .2, toolsOffered, if (cold) false else actIntended,
             false, vetoConfident, false), cold, if (cold) "cold_fail_open" else "classifier")
 
     private fun fakeActions(dispatched: MutableList<ActionRequest>) = ConversationActions(
@@ -328,6 +431,37 @@ class ConversationGenerationTest {
         assertEquals(listOf(true), backend.tools)
         assertEquals(listOf(ActionRequest("post_notification", mapOf("title" to "Update", "text" to "Testing"))), parked)
         assertEquals("Parked for approval.", draft.actionResultMessage)
+    }
+
+    @Test fun emptyDirectAudioCompletionDoesNotAdvanceNativeHistoryAndOneResubmissionAnswers() = runBlocking {
+        val empty = GenerationResult("", 1, null)
+        val backend = Backend(scriptedResults = listOf(empty, GenerationResult("Paris.", 2, null)))
+        val (draft, observed) = generate(audio = byteArrayOf(1, 2, 3), backend = backend,
+            supportsTools = false)
+        assertEquals(2, observed.requests.size)
+        assertEquals(listOf("Paris."), observed.nativeHistory)
+        assertEquals("Paris.", draft.generated.text)
+        assertFalse(draft.generated.text.isBlank())
+        assertTrue(observed.requests[0].audio!!.contentEquals(byteArrayOf(1, 2, 3)))
+        assertTrue(observed.requests[1].audio!!.contentEquals(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test fun referenceEligibleEmptyGenerationsResubmitUntilThirdProducesNonblankDraft() = runBlocking {
+        val backend = Backend(scriptedResults = listOf(
+            GenerationResult("", 1, null),
+            GenerationResult("", 1, null),
+            GenerationResult("The answer is 42.", 2, null)
+        ))
+        val draft = generateWithBackend(backend, null, directAudio = false,
+            plan = ActionTurnPlan.NotAction,
+            frontDoor = frontDoorVerdict(), promptText = "What is the answer?",
+            turnKind = TurnKind.FACTUAL_LOCAL_FIRST)
+
+        assertEquals("The answer is 42.", draft.generated.text)
+        assertFalse(draft.generated.text.isBlank())
+        assertEquals(3, backend.requests.size)
+        assertTrue(backend.requests.all { it.prompt == backend.requests.first().prompt })
+        assertEquals(listOf("The answer is 42."), backend.nativeHistory)
     }
 
     @Test fun discussionVetoAndNoPlanGuardDropAllProposals() = runBlocking {
@@ -434,8 +568,8 @@ class ConversationGenerationTest {
         // open_app and then submit its result into the rebuilt conversation,
         // which holds neither the user turn nor the assistant tool-call
         // message the result answers — a bare reset replays neither. The
-        // turn therefore regenerates without tools instead: nothing
-        // executes, no tool results are submitted, and the draft reports
+        // turn therefore regenerates with an explicit no-call correction:
+        // the certified folder stays fixed, nothing executes, no tool results are submitted, and the draft reports
         // that the requested actions did not run. On the pre-fix code the
         // salvaged call executes and its results are submitted, so every
         // assertion below fails there.
@@ -443,7 +577,9 @@ class ConversationGenerationTest {
         assertTrue(events.none { it.startsWith("execute:") })
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("could not be read"))
-        assertEquals(listOf(true, false), backend.tools)
+        // The failed multi-step action turn keeps its certified tool policy
+        // across the reset; the malformed call is still never executed.
+        assertTrue(backend.tools.all { it })
         assertEquals("A fresh answer.", draft.generated.text)
         assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
         assertNull(draft.actionName)
@@ -476,7 +612,7 @@ class ConversationGenerationTest {
         val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3))
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("could not be read"))
-        assertEquals(listOf(true, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertEquals("A fresh answer.", draft.generated.text)
         assertNull(draft.actionResultMessage)
     }
@@ -495,7 +631,7 @@ class ConversationGenerationTest {
         val (draft, backend) = generate()
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.startsWith(backend.requests.first().prompt + "\nThe previous output"))
-        assertEquals(listOf(false, false), backend.tools)
+        assertEquals(listOf(false), backend.tools) // One ordinary-text mode certification covers the retry.
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
         assertEquals("A fresh answer.", draft.generated.text)
         assertNull(draft.actionResultMessage)
@@ -553,29 +689,106 @@ class ConversationGenerationTest {
         val (_, downgradedFailOpen) = generate(audio = byteArrayOf(1), asrTranscript = "Play music",
             frontDoor = null, speakerActionEligible = false)
         assertEquals(listOf(false), downgradedFailOpen.tools)
+        assertSame(audio, backend.requests.last().audio)
+        // Direct audio stays in one system-plus-tools native configuration across recovery.
+        assertEquals(listOf(true), backend.tools)
+        assertTrue("No-transcript direct audio keeps tools on for its first authoritative generation",
+            backend.tools.first())
+        assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
     }
 
-    @Test fun directAudioChatVerdictRunsOneAuthoritativeToolsDisabledGeneration() = runBlocking {
+    @Test fun rejectedDirectAudioToolContinuesOnSameSessionWithCorrectionOnly() = runBlocking {
+        val audio = byteArrayOf(1, 2, 3)
+        val backend = Backend(continuable = true)
+        val diagnostics = mutableListOf<String>()
+        val draft = generateWithBackend(backend, audio, summaryLog = diagnostics)
+        assertEquals(2, backend.requests.size)
+        assertEquals(1, backend.continuationPrompts.size)
+        val correction = backend.continuationPrompts.single()
+        assertTrue(correction.startsWith("\nThe previous output contained an invalid tool call."))
+        assertEquals(listOf(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO),
+            backend.continuationModes)
+        assertFalse(correction.contains(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
+        assertSame(audio, backend.requests.first().audio)
+        assertEquals(correction, backend.requests.last().prompt)
+        assertTrue(diagnostics.contains("Rejected tool retry path=continuation"))
+        assertEquals("A fresh answer.", draft.generated.text)
+    }
+
+    @Test fun nonContinuableRejectedToolRetryRecordsReasonAndReseedsCertifiedMode() = runBlocking {
+        val diagnostics = mutableListOf<String>()
+        val backend = Backend(continuable = false, blockReason = "confirmed_history_rebuild_required")
+        val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3), summaryLog = diagnostics)
+        assertTrue(diagnostics.any { it ==
+            "Rejected tool retry path=reset_reseed reason=confirmed_history_rebuild_required" })
+        assertTrue(backend.continuationPrompts.isEmpty())
+        assertTrue(backend.requests.last().prompt.contains("The previous output contained an invalid tool call."))
+        assertTrue(backend.requests.last().audio?.contentEquals(byteArrayOf(1, 2, 3)) == true)
+        assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+            backend.liveConversationModeTag)
+        assertEquals("A fresh answer.", draft.generated.text)
+    }
+
+    @Test fun continuationFailureBeforeOutputFallsBackToVisibleResetAndReseed() = runBlocking {
+        val diagnostics = mutableListOf<String>()
+        val backend = Backend(continuable = true, failContinuationBeforeOutput = true)
+        val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3), summaryLog = diagnostics)
+        assertTrue(diagnostics.contains("Rejected tool retry path=continuation"))
+        assertTrue(diagnostics.any { it ==
+            "Rejected tool retry path=reset_reseed reason=continuation_failed_before_output:IllegalStateException" })
+        assertTrue(backend.requests.last().prompt.contains("invalid tool call"))
+        assertEquals("A fresh answer.", draft.generated.text)
+    }
+
+    @Test fun directAudioReadTurnUsesChatFolderAndDoesNotSubmitTheSupersededNoToolsSentence() = runBlocking {
         val events = mutableListOf<String>()
         val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
-            backend = Backend(events, emitToolCallWhenDisabled = false),
+            backend = Backend(events, emitToolCallWhenDisabled = false,
+                scriptedResults = listOf(GenerationResult("A fresh answer.", 1, null))),
             asrTranscript = "Hello there", frontDoor = frontDoorVerdict(toolsOffered = false,
                 actIntended = false))
         assertEquals("A fresh answer.", draft.generated.text)
         assertEquals(1, backend.requests.size)
         assertEquals(listOf(false), backend.tools)
+        assertFalse(draft.answer.toolCallsAllowed)
+        assertFalse(backend.requests.single().prompt.contains("Answer the user's current message directly as normal text. Do not call a tool."))
         assertEquals(listOf("tools:false", "generate"), events)
     }
 
-    @Test fun directAudioColdVerdictKeepsToolsEnabledOnFirstGeneration() = runBlocking {
-        val (_, backend) = generate(audio = byteArrayOf(1, 2, 3),
+    @Test fun directAudioColdVerdictDoesNotAuthorizeTools() = runBlocking {
+        val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3),
             asrTranscript = "What time is it?", frontDoor = frontDoorVerdict(cold = true))
-        assertTrue(backend.tools.first())
+        assertFalse(backend.tools.first())
+        assertFalse(draft.answer.toolCallsAllowed)
+        assertFalse(backend.requests.first().prompt.contains("Answer the user's current message directly as normal text. Do not call a tool."))
     }
 
-    private fun speculationDriver(resets: () -> Unit) = object : NativeSpeculationDriver {
+    @Test fun directAudioFolderReplacesTheSupersededNoToolsInstructionPolicy() {
+        val read = frontDoorVerdict(toolsOffered = false, actIntended = false)
+        val chatFolder = ToolFolders.pick(true, read.label, read.actIntended, read.toolsOffered,
+            null, false, "Tell me about Saturn")
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT, chatFolder)
+        assertTrue(ToolFolders.declaredNames(chatFolder).isEmpty())
+        val ready = ActionTurnPlan.Ready(listOf(
+            ActionTurnPlan.Step(ActionRequest("open_app", mapOf("app" to "Maps")), "Open Maps")))
+        val actionFolder = ToolFolders.pick(true, read.label, read.actIntended, read.toolsOffered,
+            ready.steps.first().request.name, false, "Open Maps")
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.PHONE, actionFolder)
+        assertTrue("open_app" in ToolFolders.declaredNames(actionFolder))
+    }
+
+    @Test fun directAudioSubmissionDoesNotCarryTheRequestBoilerplateAsUserPromptText() = runBlocking {
+        val (draft, backend) = generate(audio = byteArrayOf(1, 2, 3), asrTranscript = null)
+        assertFalse(backend.requests.first().prompt.contains(
+            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
+        assertFalse(backend.requests.first().prompt.contains("Answer the user's current message directly as normal text. Do not call a tool."))
+        assertTrue(draft.answer.invocation.userText is ConversationUserText.AudioOnly)
+    }
+
+    private fun speculationDriver(resets: () -> Unit, submittedPrompt: (String) -> Unit = {}) = object : NativeSpeculationDriver {
         override suspend fun generate(proposal: NativePauseProposal, exactPrompt: String,
             onToken: (String) -> Unit, onProgress: (InferenceProgress) -> Unit): GenerationResult {
+            submittedPrompt(exactPrompt)
             onToken("Prepared."); return GenerationResult("Prepared.", 20, null)
         }
         override suspend fun rollback() { resets() }
@@ -584,27 +797,40 @@ class ConversationGenerationTest {
         override fun timing(): NativeAudioCaptureTiming? = null
     }
 
-    @Test fun directAudioPromotesMatchingNativeSpeculationWhenToolsDisabled() = runBlocking {
-        // Promotion is eligible only when this turn will NOT run the
-        // tools-enabled authoritative pass, so this promotion case uses a
-        // tools-disabled model. The preview must carry the exact assembled
-        // submission prompt for promote to accept it. assemble is a pure
-        // function of the same inputs the production path uses, so
-        // computing it here yields the identical string.
+    @Test fun certifiedDirectAudioPromotesMatchingNativeSpeculationForChatFolder() = runBlocking {
+        // A READ/chat verdict keeps the fixed CHAT folder while the native
+        // session is still certified as DIRECT_AUDIO. A matching preview is
+        // eligible for promotion because this turn has no tool declarations.
         val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
-        val submitted = probePrompt.assemble("Hello", null, emptyList(), true, null, null, null, 10_000).text
+        val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
+        val promotionText = com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(submitted)
         var resets = 0
+        var speculativeSubmission: String? = null
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
         val wav = WavEncoder.pcm16Mono(full, 16000)
-        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
-            NativeVoicePromptPreview(submitted) { true }, { true }, { true })
+        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1,
+            speculationDriver({ resets++ }, { speculativeSubmission = it }),
+            NativeVoicePromptPreview(promotionText) { true }, { true }, { true })
         val proposal = NativePauseProposal("turn", 1, 1, 2, 300, pcm)
         assertTrue(candidate.onProposal(proposal))
         assertTrue(candidate.confirmCapture(NativePauseCertificate(proposal, full.size / 2, pcmHash(full), 1, 3, 650), wav))
-        val (draft, backend) = generate(wav, candidate, supportsTools = false)
+        // The preview can only run after the native owner has already been
+        // certified for this direct-audio chat turn. An untagged backend here
+        // would correctly trigger a mode transition and drain the candidate
+        // before the final prompt reaches the promotion boundary.
+        val backend = Backend().apply {
+            liveConversationModeTag = com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+            liveToolFolder = com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+        }
+        val (draft, _) = generate(wav, candidate, backend = backend, supportsTools = true,
+            frontDoor = frontDoorVerdict(toolsOffered = false, actIntended = false))
         assertEquals("Prepared.", draft.generated.text)
         assertTrue("promoted speculation must not fall through to the backend", backend.requests.isEmpty())
+        assertEquals("speculative submission must use the exact promotion key", promotionText, speculativeSubmission)
+        assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO,
+            backend.liveConversationModeTag)
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT, backend.liveToolFolder)
         assertFalse(draft.containsCurrentTurn)
         assertTrue(candidate.closeAndDrain())
     }
@@ -616,13 +842,14 @@ class ConversationGenerationTest {
         // the tools-enabled authoritative pass that can emit the action.
         // The turn must drain the speculation and run that pass instead.
         val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
-        val submitted = probePrompt.assemble("Hello", null, emptyList(), true, null, null, null, 10_000).text
+        val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
+        val promotionText = com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(submitted)
         var resets = 0
         val pcm = byteArrayOf(1, 0, 2, 0)
         val full = pcm + byteArrayOf(0, 0)
         val wav = WavEncoder.pcm16Mono(full, 16000)
-        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
-            NativeVoicePromptPreview(submitted) { true }, { true }, { true })
+        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver(resets = { resets++ }),
+            NativeVoicePromptPreview(promotionText) { true }, { true }, { true })
         val proposal = NativePauseProposal("turn", 1, 1, 2, 300, pcm)
         assertTrue(candidate.onProposal(proposal))
         assertTrue(candidate.confirmCapture(NativePauseCertificate(proposal, full.size / 2, pcmHash(full), 1, 3, 650), wav))
@@ -632,14 +859,14 @@ class ConversationGenerationTest {
         assertEquals("promoted prose must never stand in for the authoritative tools-enabled pass",
             2, backend.requests.size)
         assertTrue(backend.requests.all { it.audio === wav })
-        assertEquals(listOf(true, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertTrue(candidate.closeAndDrain())
     }
 
     @Test fun toolPhaseSettlesOutstandingSpeculationBeforeMutation() = runBlocking {
         var resets = 0
         val pcm = byteArrayOf(1, 0, 2, 0)
-        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver { resets++ },
+        val candidate = NativeVoiceSpeculation(this, "call", "turn", 1, speculationDriver(resets = { resets++ }),
             NativeVoicePromptPreview("unused") { true }, { true }, { true })
         assertTrue(candidate.onProposal(NativePauseProposal("turn", 1, 1, 2, 300, pcm)))
         // Never confirmed or promoted: the speculation is still outstanding
@@ -655,7 +882,7 @@ class ConversationGenerationTest {
             val events = mutableListOf<String>()
             val backend = Backend(events)
             val probePrompt = ConversationPrompt(ConversationPromptBuilder(ShortTermConversationContext()), true, { null }, { null })
-            val submitted = probePrompt.assemble("Hello", null, emptyList(), true, null, null, null, 10_000).text
+            val submitted = probePrompt.assemble("", null, emptyList(), true, null, null, null, 10_000).text
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             var rollbacks = 0
@@ -712,7 +939,7 @@ class ConversationGenerationTest {
             assertEquals("rejected speculation must fall through to the authoritative tools-enabled pass",
                 2, backend.requests.size)
             // The policy transition runs only after the blocked rollback drained.
-            assertEquals(listOf(true, false), backend.tools)
+            assertEquals(listOf(true), backend.tools)
             assertTrue(events.indexOf("rollback_returned") < events.indexOf("tools:true"))
             assertEquals(1, rollbacks)
             assertTrue(candidate.closeAndDrain())
@@ -791,11 +1018,18 @@ class ConversationGenerationTest {
 
     /** Snapshot synthesis: records which route each generation took. */
     private class SnapshotBackend : ConversationBackend {
+        data class CombinedRequest(val prompt: String, val audioBytes: ByteArray, val imageBytes: ByteArray)
+        data class SealedCombinedRequest(val prompt: String, val audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+                                         val imageBytes: ByteArray)
         val textPrompts = mutableListOf<String>()
         val imageRequests = mutableListOf<Pair<String, ByteArray>>()
         val audioRequests = mutableListOf<String>()
+        val audioImageRequests = mutableListOf<CombinedRequest>()
+        val sealedAudioImageRequests = mutableListOf<SealedCombinedRequest>()
         var failImageGenerate = false
         var failImageGenerateAfterToken = false
+        var failCombinedGenerate = false
+        var failCombinedGenerateAfterToken = false
         override val modelId = "fake"
         override var onPromptSubmitted: (String, Int) -> Unit = { _, _ -> }
         override var onInferenceProgress: (InferenceProgress) -> Unit = {}
@@ -817,6 +1051,27 @@ class ConversationGenerationTest {
         }
         override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
             audioRequests += prompt
+            return result(prompt, onToken)
+        }
+        override suspend fun generateAudioWithImage(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+            prompt: String, audioBytes: ByteArray, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
+            if (failCombinedGenerate) throw IllegalStateException("native combined reject")
+            if (failCombinedGenerateAfterToken) {
+                onToken("Partial combined answer.")
+                throw IllegalStateException("combined inference died mid-stream")
+            }
+            audioImageRequests += CombinedRequest(prompt, audioBytes, imageBytes)
+            return result(prompt, onToken)
+        }
+        override suspend fun generateSealedAudioWithImage(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+            prompt: String, audio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings,
+            imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
+            if (failCombinedGenerate) throw IllegalStateException("native combined reject")
+            if (failCombinedGenerateAfterToken) {
+                onToken("Partial combined answer.")
+                throw IllegalStateException("combined inference died mid-stream")
+            }
+            sealedAudioImageRequests += SealedCombinedRequest(prompt, audio, imageBytes)
             return result(prompt, onToken)
         }
         override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult {
@@ -864,39 +1119,39 @@ class ConversationGenerationTest {
         })
     }
 
-    @Test fun snapshotDecisionStaysUnattachedOnADirectAudioTurn() = runBlocking {
+    @Test fun snapshotDecisionAttachesItsImageOnADirectAudioTurn() = runBlocking {
         val backend = SnapshotBackend()
         val summaries = mutableListOf<String>()
         val image = byteArrayOf(9, 8, 7)
         generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
             callVisualContext = { snapshotDecision(image) },
             summaryLog = summaries)
+        assertEquals(1, backend.audioImageRequests.size)
+        assertTrue(image.contentEquals(backend.audioImageRequests.single().imageBytes))
+        assertTrue(backend.audioImageRequests.single().prompt.contains("SNAPSHOT BLOCK TEXT"))
         assertTrue(backend.imageRequests.isEmpty())
-        assertEquals(1, backend.audioRequests.size)
-        assertTrue(summaries.any { it == "Call snapshot: attached=false reason=direct_audio_turn submitted=false" })
-        assertTrue(summaries.none { it.startsWith("Call snapshot: attached=true") })
+        assertTrue(backend.audioRequests.isEmpty())
+        assertTrue(summaries.any { it == "Call snapshot: attached=true frameAgeMs=300 frameBytes=3 tracks=2 windowMs=15000 omitted=0 submitted=true" })
+        assertTrue(summaries.none { it.contains("direct_audio_turn") })
     }
 
-    @Test fun directAudioTurnGetsTheSummaryBlockNotTheSnapshotBlock() = runBlocking {
+    @Test fun directAudioTurnGetsTheSnapshotBlockWithItsImage() = runBlocking {
         val backend = SnapshotBackend()
         val summaries = mutableListOf<String>()
         val image = byteArrayOf(9, 8, 7)
+        val consultations = mutableListOf<Boolean>()
         generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
             callVisualContext = { capable ->
+                consultations += capable
                 if (capable) snapshotDecision(image) else CallVisualContext.Decision(
                     "SUMMARY BLOCK TEXT",
                     "Call visual context: injected=true mode=summary chars=18")
             },
             summaryLog = summaries)
-        // The direct-audio submission carries no image, so its prompt
-        // must not carry the snapshot block either: that block tells the
-        // model an image is attached and its boxes mark positions in it.
-        // The summary block describes the same scene with no such claim.
-        assertTrue(backend.imageRequests.isEmpty())
-        assertEquals(1, backend.audioRequests.size)
-        assertTrue(backend.audioRequests.single().contains("SUMMARY BLOCK TEXT"))
-        assertFalse(backend.audioRequests.single().contains("SNAPSHOT BLOCK TEXT"))
-        assertTrue(summaries.any { it == "Call snapshot: attached=false reason=direct_audio_turn submitted=false" })
+        assertEquals(listOf(true), consultations)
+        assertEquals(1, backend.audioImageRequests.size)
+        assertTrue(backend.audioImageRequests.single().prompt.contains("SNAPSHOT BLOCK TEXT"))
+        assertFalse(backend.audioImageRequests.single().prompt.contains("SUMMARY BLOCK TEXT"))
     }
 
     @Test fun snapshotTurnWhoseImageSubmissionFailsEverywhereGetsTheDisclosureNotALabelsAnswer() = runBlocking {
@@ -939,6 +1194,36 @@ class ConversationGenerationTest {
         assertTrue(summaries.none { it.contains("disclosure substituted") })
     }
 
+    @Test fun directAudioSnapshotTurnWhoseCombinedSubmissionFailsGetsTheDisclosure() = runBlocking {
+        val backend = SnapshotBackend().apply { failCombinedGenerate = true }
+        val summaries = mutableListOf<String>()
+        val image = byteArrayOf(9, 8, 7)
+        val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
+            callVisualContext = { snapshotDecision(image) }, summaryLog = summaries)
+        assertEquals(CallVisualContext.SNAPSHOT_DISCLOSURE, draft.generated.text)
+        assertTrue(backend.audioImageRequests.isEmpty())
+        assertTrue(backend.sealedAudioImageRequests.isEmpty())
+        assertTrue(backend.imageRequests.isEmpty())
+        assertTrue(backend.audioRequests.isEmpty())
+        assertTrue(summaries.any {
+            it == "Call snapshot: attached=true frameAgeMs=300 frameBytes=3 tracks=2 windowMs=15000 omitted=0" +
+                " submitted=false submitError=IllegalStateException: native combined reject"
+        })
+    }
+
+    @Test fun directAudioSnapshotFailureAfterOutputPropagatesInsteadOfDisclosure() = runBlocking {
+        val backend = SnapshotBackend().apply { failCombinedGenerateAfterToken = true }
+        val summaries = mutableListOf<String>()
+        val image = byteArrayOf(9, 8, 7)
+        val thrown = try {
+            generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = true,
+                callVisualContext = { snapshotDecision(image) }, summaryLog = summaries)
+            null
+        } catch (error: IllegalStateException) { error }
+        assertEquals("combined inference died mid-stream", thrown?.message)
+        assertTrue(summaries.none { it.contains("disclosure substituted") })
+    }
+
     @Test fun unattachedSnapshotDecisionRecordsSubmittedFalse() = runBlocking {
         val backend = SnapshotBackend()
         val summaries = mutableListOf<String>()
@@ -974,7 +1259,7 @@ class ConversationGenerationTest {
         assertFalse(final.contains("call:"))
     }
 
-    @Test fun unparseableLegacyMarkupRegeneratesWithoutToolsAndNeverSurfaces() = runBlocking {
+    @Test fun unparseableLegacyMarkupRegeneratesWithinCertifiedFolderAndNeverSurfaces() = runBlocking {
         // The build-1771 specimen emission itself: a hallucinated
         // namespaced tool in the wrapped legacy form. It parses to no
         // known tool, so no plan forms; the turn regenerates once without
@@ -985,7 +1270,7 @@ class ConversationGenerationTest {
         val draft = generateWithBackend(backend, null)
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().contains("tool-call markup"))
-        assertEquals(listOf(false, false), backend.tools)
+        assertTrue(backend.tools.none { it }) // CHAT's certified folder remains tool-free across the retry.
         assertEquals("The note says hello.", draft.generated.text)
         assertNull(draft.actionResultMessage)
         val final = ConversationFinalizer.resolve(AssistantText.forDisplay(draft.generated.text),

@@ -117,18 +117,16 @@ class SandboxRunner(
             false
         }
         val timedOut = !finished
+        // Watchdog: close() group-kills the engine and every guest
+        // thread in its process group (TerminalSession contract).
+        SessionManager.get().close(session)
         if (timedOut) {
-            // Watchdog: close() group-kills the engine and every guest
-            // thread in its process group (TerminalSession contract).
-            SessionManager.get().close(session)
             // Give the exit callback a brief chance to land for bookkeeping.
             try {
                 exited.await(2, TimeUnit.SECONDS)
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
             }
-        } else {
-            SessionManager.get().close(session)
         }
         manager.onSessionClosed(session)
 

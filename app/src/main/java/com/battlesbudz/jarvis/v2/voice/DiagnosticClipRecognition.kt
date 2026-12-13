@@ -3,7 +3,7 @@ package com.battlesbudz.jarvis.v2.voice
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-/** Full bounded diagnostic clip; the interruption probe API is limited to four seconds. */
+/** Full bounded diagnostic clip; it is independent of reply interruption capture. */
 internal suspend fun recognizeDiagnosticClip(transcriber: StreamingTranscriber, pcm: ByteArray): String {
     try {
         require(pcm.isNotEmpty() && pcm.size <= 12 * 32000 && pcm.size % 2 == 0)

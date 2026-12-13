@@ -50,12 +50,15 @@ internal fun ChatAttachmentPicker(model: LocalModelSpec, enabled: Boolean,
 
 @Composable
 internal fun ChatAttachmentPreview(attachment: ChatAttachment, playbackEnabled: Boolean = true) {
-    val thumbnail by produceState<Bitmap?>(null, attachment.uri) {
-        if (attachment.kind == AttachmentKind.IMAGE) value = withContext(Dispatchers.IO) {
-            runCatching {
-                val path = android.net.Uri.parse(attachment.uri).path
-                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 4 })
-            }.getOrNull()
+    var thumbnail by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(attachment.uri) {
+        if (attachment.kind == AttachmentKind.IMAGE) {
+            thumbnail = withContext(Dispatchers.IO) {
+                runCatching {
+                    val path = android.net.Uri.parse(attachment.uri).path
+                    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 4 })
+                }.getOrNull()
+            }
         }
     }
     if (attachment.kind == AttachmentKind.AUDIO) VoiceMessagePlayback(attachment, playbackEnabled)

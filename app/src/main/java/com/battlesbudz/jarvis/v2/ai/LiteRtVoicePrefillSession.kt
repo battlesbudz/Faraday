@@ -48,6 +48,33 @@ internal class LiteRtVoicePrefillSession(private val session: VoiceNativeSession
     private val benchmarkInitializationMs: Long? = null,
     private val onBenchmarkNativeWorkStarted: () -> Unit = {},
     private val onInferenceProgress: (InferenceProgress) -> Unit = {}) : VoicePrefillSession {
+    private data class AudioChunk(
+        val startRow: Int,
+        val rowCount: Int,
+        val includeBeginMarker: Boolean,
+        val includeEndMarker: Boolean,
+    )
+
+    private companion object { const val CHUNK_ROWS = 72 }
+
+    private fun planAudioChunks(totalRows: Int, chunkRows: Int = CHUNK_ROWS): List<AudioChunk> {
+        require(totalRows >= 1) { "An utterance must produce at least one audio token" }
+        require(chunkRows >= 1) { "Chunk size must be positive" }
+        val chunks = mutableListOf<AudioChunk>()
+        var start = 0
+        while (start < totalRows) {
+            val count = minOf(chunkRows, totalRows - start)
+            chunks += AudioChunk(
+                startRow = start,
+                rowCount = count,
+                includeBeginMarker = start == 0,
+                includeEndMarker = start + count == totalRows,
+            )
+            start += count
+        }
+        return chunks
+    }
+
     private val accessLock = Any()
     private var nativeBorrowed = false
     private var started = false
@@ -136,7 +163,7 @@ internal class LiteRtVoicePrefillSession(private val session: VoiceNativeSession
             check(appendedImageBytes == 0) { "Route B audio turns never carry a snapshot image" }
             check(appendedAudioTokens == 0) { "Only one audio payload per turn" }
         }
-        for (chunk in RouteBPrefillSpike.planAudioChunks(tokenCount)) {
+        for (chunk in planAudioChunks(tokenCount)) {
             val slice = rows.copyOfRange(chunk.startRow * embeddingWidth,
                 (chunk.startRow + chunk.rowCount) * embeddingWidth)
             appendAudioChunk(slice, chunk.rowCount, embeddingWidth,

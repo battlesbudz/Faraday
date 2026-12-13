@@ -1,7 +1,6 @@
 package com.battlesbudz.jarvis.v2.voice
 
 import android.media.AudioTrack
-import android.os.Build
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import kotlinx.coroutines.*
@@ -31,20 +30,50 @@ class PiperVoiceOutput internal constructor(
     private val speakerId: Int = engine.speaker,
     private val log: (String) -> Unit = {},
     /** Text-free System.nanoTime / 1e6 boundaries, emitted once per answer speech session. */
-    private val onTiming: (stage: String, monotonicMs: Long) -> Unit = { _, _ -> }
+    private val onTiming: (stage: String, monotonicMs: Long) -> Unit = { _, _ -> },
+    private val audioTrackFactory: SpeechAudioTrackFactory
 ) : VoiceOutput {
     private val numThreads = 4
-    private val audioTrackFactory = SpeechAudioTrackFactory(log)
     private val evidenceStream = LiveCallAudioEvidence.newStream("answer")
     @Volatile private var stopped = false
-    @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var audioTrack: SpeechAudioTrack? = null
     private val speaking = AtomicBoolean(false)
     private val playbackBoundaryReported = AtomicBoolean(false)
+
+    /** Loads and immediately returns the call-owned lease; the slot retains warm weights for speak(). */
+    internal suspend fun preloadForCall() {
+        val session = modelSession ?: return
+        withContext(session.ttsDispatcher) {
+            val modelKey = ttsModelKey()
+            val started = System.nanoTime()
+            val lease = session.tts.acquire(modelKey) { createTts() }
+            var healthy = false
+            try {
+                // Acquiring the OfflineTts instance loads its native weights; no phrase is synthesized.
+                healthy = true
+                log("tts_call_warmup complete reused=${lease.reused} loadMs=${(System.nanoTime() - started) / 1_000_000}")
+            } finally {
+                lease.finish(healthy)
+            }
+        }
+    }
+
+    private fun ttsModelKey() = "${engine.id}:$modelDirectory:$numThreads:natural-v1"
+    private fun createTts() = OfflineTts(config = sherpaTtsConfig(engine, modelDirectory, numThreads,
+        piperWholePassage = true))
+
     private fun reportPlaybackEnded() {
         if (recentSpokenText().isNotBlank() && playbackBoundaryReported.compareAndSet(false, true)) onPlaybackEnded()
     }
     private val playbackLock = Any()
     @Volatile private var interrupted = false
+    @Volatile private var bargePaused = false
+    @Volatile private var bargePauseStartedAtMs: Long? = null
+    @Volatile private var bargePauseHead = 0L
+    @Volatile private var playbackConfirmed = false
+    @Volatile private var firstAudibleFrame = -1L
+    @Volatile private var bargePauseCount = 0
+    @Volatile private var bargeResumeCount = 0
     private val deliveryFailed = AtomicBoolean(false)
     private val playbackClock = PlaybackClock()
     private val spokenReference = StringBuilder()
@@ -59,11 +88,17 @@ class PiperVoiceOutput internal constructor(
 
     val isPlayingAudio: Boolean get() = synchronized(playbackLock) {
         val now = System.nanoTime() / 1_000_000
-        val audible = !stopped && !interrupted && audioTrack?.let {
+        val audible = !stopped && !interrupted && !bargePaused && audioTrack?.let {
             it.playState == AudioTrack.PLAYSTATE_PLAYING && unsignedHead(it) < writtenFrames
         } == true
         if (audible) lastAudibleAt = now
         audible || now - lastAudibleAt < 350 // Speaker/reverberation tail after drain.
+    }
+    /** True only after the AudioTrack advances beyond its first audible sample. */
+    val hasAudiblePlayback: Boolean get() = synchronized(playbackLock) {
+        val track = audioTrack ?: return@synchronized false
+        playbackConfirmed && firstAudibleFrame >= 0 && unsignedHead(track) > firstAudibleFrame &&
+            (bargePaused || (!interrupted && track.playState == AudioTrack.PLAYSTATE_PLAYING && unsignedHead(track) < writtenFrames))
     }
     fun queuedPlaybackMs(): Long? = synchronized(playbackLock) {
         audioTrack?.let { track ->
@@ -75,7 +110,7 @@ class PiperVoiceOutput internal constructor(
     fun canContinueInterruption(): Boolean = DuplexPlaybackBudget.allows(
         queuedPlaybackMs(), continuing = true, unavailable = stopped || interrupted)
     private fun applyPause() {
-        val paused = interrupted
+        val paused = interrupted || bargePaused
         playbackClock.setPaused(paused)
         audioTrack?.let { if (paused) it.pause() else if (!stopped) it.play() }
     }
@@ -86,8 +121,29 @@ class PiperVoiceOutput internal constructor(
         applyPause()
         log("audio_interruption paused=$value playbackHead=${audioTrack?.let(::unsignedHead) ?: 0}")
     }
+    /** Barge pauses freeze playback without yielding the microphone or changing reply ownership. */
+    fun setBargePaused(value: Boolean, outcome: String = "no_words") = synchronized(playbackLock) {
+        if (bargePaused == value) return@synchronized
+        val now = System.nanoTime() / 1_000_000
+        if (value) {
+            if (!hasAudiblePlayback) return@synchronized
+            bargePaused = true
+            bargePauseStartedAtMs = now
+            bargePauseHead = audioTrack?.let(::unsignedHead) ?: 0L
+            bargePauseCount++
+            applyPause()
+            log("barge_pause count=$bargePauseCount startedAtMs=$now head=$bargePauseHead")
+        } else {
+            val head = audioTrack?.let(::unsignedHead) ?: bargePauseHead
+            bargePaused = false
+            bargeResumeCount++
+            bargePauseStartedAtMs = null
+            applyPause()
+            log("barge_resume count=$bargeResumeCount outcome=$outcome head=$head frozenHead=$bargePauseHead")
+        }
+    }
     private suspend fun awaitPlaybackPermission() {
-        while (interrupted && !stopped) delay(25)
+        while ((interrupted || bargePaused) && !stopped) delay(25)
         currentCoroutineContext().ensureActive()
     }
 
@@ -121,12 +177,12 @@ class PiperVoiceOutput internal constructor(
         var piperOpening = 0
         val firstPcmTiming = PiperFirstPcmTiming({ at -> onTiming("first_piper_pcm", at) })
         val firstTextAt = AtomicLong()
-        val firstAudibleFrame = AtomicLong(-1)
+        firstAudibleFrame = -1L
         var inputChars = 0
         val textHash = java.security.MessageDigest.getInstance("SHA-256")
         val captions = SpokenCaptionTimeline()
         var playbackMonitor: Job? = null
-        var playbackConfirmed = false
+        playbackConfirmed = false
         var completed = false
         var failureMessage: String? = null
         var finalUnderruns = 0
@@ -171,9 +227,9 @@ class PiperVoiceOutput internal constructor(
             try {
                 val loadStart = System.nanoTime()
                 log("tts_engine_preload_started")
-                val modelKey = "${this@PiperVoiceOutput.engine.id}:$modelDirectory:$numThreads:natural-v1"
+                val modelKey = ttsModelKey()
                 engineLease = modelSession?.tts?.acquire(modelKey) {
-                    OfflineTts(config = sherpaTtsConfig(this@PiperVoiceOutput.engine, modelDirectory, numThreads, piperWholePassage = true))
+                    createTts()
                 }
                 val tts = engineLease?.value ?: OfflineTts(config =
                     sherpaTtsConfig(this@PiperVoiceOutput.engine, modelDirectory, numThreads, piperWholePassage = true))
@@ -316,12 +372,12 @@ class PiperVoiceOutput internal constructor(
                                     if (!draining.get()) streamingUnderruns.addAndGet((underruns - previousUnderruns).toLong())
                                     previousUnderruns = underruns
                                 }
-                                val audibleFrame = firstAudibleFrame.get()
+                                val audibleFrame = firstAudibleFrame
                                 if (audibleFrame >= 0 && head > audibleFrame && !playbackConfirmed) {
                                     playbackConfirmed = true
                                     firstTextToPlaybackMs = firstTextAt.get().takeIf { it != 0L }?.let(::elapsedMs)
-                                    log("audio_playback_confirmed playbackHead=$head routeType=${startedTrack.routedDevice?.type} " +
-                                        "routeId=${startedTrack.routedDevice?.id}")
+                                    log("audio_playback_confirmed playbackHead=$head routeType=${startedTrack.routeType} " +
+                                        "routeId=${startedTrack.routeId}")
                                     onChunkStarted("audio")
                                 }
                                 deliveryLedger?.advance(head.coerceAtMost(writtenFrames))
@@ -339,9 +395,9 @@ class PiperVoiceOutput internal constructor(
                     val queued = (framesWritten.toLong() - unsignedHead(track)).coerceAtLeast(0)
                     log("audio_phrase_ready index=${phrase.index} pcmFrames=${phrase.pcm.size} " +
                         "queuedBeforeFrames=$queued underruns=${track.underrunCount}")
-                    if (firstAudibleFrame.get() < 0) {
+                    if (firstAudibleFrame < 0) {
                         val audible = phrase.pcm.indexOfFirst { kotlin.math.abs(it.toInt()) >= 64 }
-                        if (audible >= 0) firstAudibleFrame.set(framesWritten.toLong() + audible)
+                        if (audible >= 0) firstAudibleFrame = framesWritten.toLong() + audible
                     }
                     rememberPlayback(phrase.text)
                     captions.append(framesWritten.toLong(), phrase.sampleRate, phrase.pcm, phrase.text, phrase.captionGroup)
@@ -377,7 +433,7 @@ class PiperVoiceOutput internal constructor(
                     val track = requireNotNull(audioTrack)
                     // Older Android versions cannot lower the start threshold. A finite
                     // short stream must fill that threshold with silence to start at all.
-                    val threshold = if (Build.VERSION.SDK_INT >= 31) track.startThresholdInFrames else track.bufferSizeInFrames
+                    val threshold = track.startThresholdInFrames
                     val padding = (threshold - framesWritten).coerceAtLeast(0)
                     if (padding > 0 && unsignedHead(track) == 0L) {
                         log("audio_short_clip_padding frames=$padding")
@@ -419,13 +475,15 @@ class PiperVoiceOutput internal constructor(
             }
             deliveryLedger?.advance(playedFrames.coerceAtMost(writtenFrames),
                 if (completed && !wasStopped && failureMessage == null) SpeechDeliveryState.COMPLETED
-                else if (deliveryFailed.get()) SpeechDeliveryState.FAILED else SpeechDeliveryState.INTERRUPTED)
+                else if (deliveryFailed.get()) SpeechDeliveryState.FAILED
+                else if (playedFrames == 0L) SpeechDeliveryState.CANCELLED
+                else SpeechDeliveryState.INTERRUPTED)
             withContext(NonCancellable + Dispatchers.IO) {
                 runCatching { audioTrace?.finish(playedFrames) }
                     .onFailure { log("speech_audio_trace_failed reason=${it.message}") }
             }
             onPlayback(if (wasStopped) VoicePlaybackFrame() else captions.at(playedFrames).copy(level = 0f))
-            val outputRoute = audioTrack?.routedDevice?.let { "type=${it.type} id=${it.id}" }
+            val outputRoute = audioTrack?.let { "type=${it.routeType} id=${it.routeId}" }
             finalUnderruns = audioTrack?.underrunCount ?: finalUnderruns
             synchronized(playbackLock) {
                 audioTrack?.let(audioTrackFactory::releaseAfterWriterStops)
@@ -458,11 +516,13 @@ class PiperVoiceOutput internal constructor(
             audioTrack?.let { track ->
                 runCatching { track.pause() }
                 runCatching { stoppedPlaybackHead.accumulateAndGet(unsignedHead(track)) { previous, current -> maxOf(previous, current) } }
-                deliveryLedger?.advance(stoppedPlaybackHead.get().coerceAtMost(writtenFrames), SpeechDeliveryState.INTERRUPTED)
+                deliveryLedger?.advance(stoppedPlaybackHead.get().coerceAtMost(writtenFrames),
+                    if (stoppedPlaybackHead.get() == 0L) SpeechDeliveryState.CANCELLED else SpeechDeliveryState.INTERRUPTED)
                 LiveCallAudioEvidence.event("playback_stop stream=$evidenceStream head=${stoppedPlaybackHead.get()} written=$writtenFrames")
                 runCatching { track.flush() }
             }
-            deliveryLedger?.advance(stoppedPlaybackHead.get().coerceAtMost(writtenFrames), SpeechDeliveryState.INTERRUPTED)
+            deliveryLedger?.advance(stoppedPlaybackHead.get().coerceAtMost(writtenFrames),
+                if (stoppedPlaybackHead.get() == 0L) SpeechDeliveryState.CANCELLED else SpeechDeliveryState.INTERRUPTED)
         }
         if (wasActive) reportPlaybackEnded()
     }
@@ -470,7 +530,7 @@ class PiperVoiceOutput internal constructor(
     fun release() { stopSpeaking() }
 
     private fun elapsedMs(start: Long) = (System.nanoTime() - start) / 1_000_000
-    private fun unsignedHead(track: AudioTrack) = track.playbackHeadPosition.toLong() and 0xffffffffL
+    private fun unsignedHead(track: SpeechAudioTrack) = track.playbackHeadPosition.toLong() and 0xffffffffL
 
     private suspend fun drainAudioTrack(framesWritten: Int, sampleRate: Int, speed: Float): Boolean {
         val track = audioTrack ?: return false

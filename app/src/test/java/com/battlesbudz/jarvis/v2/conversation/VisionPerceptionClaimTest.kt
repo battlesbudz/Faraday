@@ -186,11 +186,20 @@ class VisionPerceptionClaimTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.UNKNOWN
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
+            if (liveConversationModeTag == mode) return false
+            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+            liveConversationModeTag = mode
+            return true
         }
         private fun result(prompt: String, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, benchmarkPurpose))
@@ -249,7 +258,7 @@ class VisionPerceptionClaimTest {
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.contains("cannot see anything right now"))
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
-        assertEquals(listOf(false, false), backend.tools)
+        assertEquals(listOf(false), backend.tools) // The reset preserves the already-certified text mode.
         assertEquals(HONEST_REGEN, draft.generated.text)
         assertNull(draft.actionResultMessage)
     }
@@ -329,7 +338,14 @@ class VisionPerceptionClaimTest {
             backend, reply, "original submitted prompt", imageBytes, directAudio,
             AssistantStreamFilter { }, null,
             ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics),
-            visualContextInjected = visualContextInjected)
+            visualContextInjected = visualContextInjected).also {
+                // Recovery must rebuild the mode that was certified for this
+                // turn. These backstop cases model a tool-capable voice/chat
+                // session; direct-audio cases use the unified audio mode.
+                it.certifiedNativeMode = if (directAudio)
+                    com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+                else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE
+            }
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String): String? = null
             override fun isInsufficientAnswer(answer: String) = answer.isBlank()
@@ -378,7 +394,7 @@ class VisionPerceptionClaimTest {
         f.recovery.recover(draft)
         assertEquals(1, f.backend.requests.size)
         assertTrue(f.backend.requests.single().prompt.contains("cannot see anything right now"))
-        assertEquals(listOf(false), f.backend.tools)
+        assertEquals(listOf(true), f.backend.tools)
         assertEquals(1, f.resets)
         assertEquals(HONEST_REGEN, draft.cleanedResponse)
     }
@@ -592,7 +608,8 @@ class VisionPerceptionClaimTest {
         val draft = generateDirectAudio(backend, summaryLines = lines)
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.contains("cannot see anything right now"))
-        assertEquals(listOf(true, false), backend.tools)
+        assertFalse(backend.requests.last().prompt.contains(GemmaAudioInputPolicy.REQUEST))
+        assertEquals(listOf(true), backend.tools)
         assertEquals(HONEST_REGEN, draft.generated.text)
         assertTrue(lines.any { it.contains("outcome=regenerated stage=generation " +
             "trigger=direct_audio_claim") })
@@ -635,8 +652,12 @@ class VisionPerceptionClaimTest {
             GenerationResult(SPECIMEN_ONE, 1, null),
             GenerationResult(HONEST_REGEN, 1, null)))
         val draft = generateDirectAudio(backend, summaryLines = lines)
-        assertEquals(1, backend.requests.size)
-        assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
+        assertEquals(3, backend.requests.size)
+        assertEquals(listOf(true), backend.tools)
+        assertTrue(lines.any { it.contains("does_not_match_current_intent") })
+        assertEquals(HONEST_REGEN, draft.generated.text)
+        assertTrue(lines.any { it.contains("outcome=regenerated stage=generation " +
+            "trigger=direct_audio_claim") })
     }
 
     @Test fun directAudio1771SpecimenIsRegeneratedWithTheClaimNamed() = runBlocking {
@@ -647,6 +668,7 @@ class VisionPerceptionClaimTest {
         val draft = generateDirectAudio(backend, summaryLines = lines)
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.last().prompt.contains("cannot see anything right now"))
+        assertFalse(backend.requests.last().prompt.contains(GemmaAudioInputPolicy.REQUEST))
         assertEquals(HONEST_REGEN, draft.generated.text)
         assertTrue(lines.any { it.contains("outcome=regenerated stage=generation " +
             "trigger=direct_audio_claim") })

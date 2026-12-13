@@ -2,11 +2,28 @@ package com.battlesbudz.jarvis.v2.voice
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class CallModelSlotTest {
+    @Test fun callStartupWarmupAcquiresAndReturnsTheTtsSlotLease() = runBlocking {
+        var creates = 0
+        val slot = CallModelSlot<String>({})
+        launchCallTtsWarmup(this, Dispatchers.Unconfined) {
+            slot.acquire("piper") { "engine-${++creates}" }.finish()
+        }.join()
+
+        assertEquals(1, creates)
+        assertTrue(slot.canReuse("piper", Int.MAX_VALUE))
+        val speakLease = slot.acquire("piper") { "unexpected" }
+        assertTrue(speakLease.reused)
+        assertEquals("engine-1", speakLease.value)
+        speakLease.finish()
+    }
+
     @Test fun warmProbeIsExclusiveAndCannotLoadOrChangeModels() {
         var releases = 0
         val slot = CallModelSlot<Any>({ releases++ })

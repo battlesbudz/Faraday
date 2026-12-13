@@ -236,9 +236,7 @@ public final class UserlandRootfs {
     /** The symlink target of {@code file}, or null when it is not a symlink. */
     private static String readlinkOrNull(File file) {
         try {
-            if (!OsConstants.S_ISLNK(Os.lstat(file.getAbsolutePath()).st_mode)) {
-                return null;
-            }
+            if (!isSymlink(file)) return null;
             return Os.readlink(file.getAbsolutePath());
         } catch (ErrnoException e) {
             return null; // doesn't exist / can't stat: not a link we can follow
@@ -459,8 +457,7 @@ public final class UserlandRootfs {
         // identity" setting is resolved against the rootfs passwd/group here.
         // An empty/invalid/unresolvable value yields 0:0 (root), matching the
         // historical default that apt/dpkg insist on.
-        argv.add("--fake-id");
-        argv.add(UserlandIdentity.resolveFakeId(root, opts.identity));
+        addFlag(argv, "--fake-id", UserlandIdentity.resolveFakeId(root, opts.identity));
         // /proc is always shared across sessions of this rootfs (registry keyed
         // by rootfs), so ps/top see processes from every session.
         argv.add("--shared-proc");
@@ -477,8 +474,7 @@ public final class UserlandRootfs {
         // home from /etc/passwd, else "/". guestDir validates existence, so
         // --work-dir (fatal on a missing dir) is always safe to pass.
         String workDir = resolveGuestDir(root, opts.workDir, opts.identity);
-        argv.add("--work-dir");
-        argv.add(workDir);
+        addFlag(argv, "--work-dir", workDir);
         // FARADAY (security review M-3): upstream bound the host's whole
         // /sys here. That bind is forbidden for Faraday — the engine
         // synthesizes /proc and whitelists /dev itself, and no host tree
@@ -486,8 +482,7 @@ public final class UserlandRootfs {
         // bound in.
         if (extraBinds != null) {
             for (String bind : extraBinds) {
-                argv.add("--bind");
-                argv.add(bind);
+                addFlag(argv, "--bind", bind);
             }
         }
         // Guest environment via native -E: chroot-ng starts the guest with a
@@ -496,22 +491,17 @@ public final class UserlandRootfs {
         // from the "Home directory" setting; USER tracks the identity — the
         // passwd name for the resolved uid, or the uid number when unlisted.
         String home = resolveGuestDir(root, opts.home, opts.identity);
-        argv.add("-E");
-        argv.add("HOME=" + home);
-        argv.add("-E");
-        argv.add("USER=" + UserlandIdentity.userNameForIdentity(root, opts.identity));
-        argv.add("-E");
-        argv.add("TERM=xterm-256color");
+        addFlag(argv, "-E", "HOME=" + home);
+        addFlag(argv, "-E", "USER=" + UserlandIdentity.userNameForIdentity(root, opts.identity));
+        addFlag(argv, "-E", "TERM=xterm-256color");
         // Guest locale from the "Locale" setting; a blank value falls back to
         // C.UTF-8, which the minimal rootfs always provides.
         String locale = opts.locale == null ? "" : opts.locale.trim();
-        argv.add("-E");
-        argv.add("LANG=" + (locale.isEmpty() ? "C.UTF-8" : locale));
+        addFlag(argv, "-E", "LANG=" + (locale.isEmpty() ? "C.UTF-8" : locale));
         // Guest PATH from the "Executable path" setting; a blank value falls
         // back to the standard search path.
         String path = opts.path == null ? "" : opts.path.trim();
-        argv.add("-E");
-        argv.add("PATH=" + (path.isEmpty() ? UserlandOptions.DEFAULT_PATH : path));
+        addFlag(argv, "-E", "PATH=" + (path.isEmpty() ? UserlandOptions.DEFAULT_PATH : path));
         // Positional rootfs, then the guest program tokens, run directly.
         argv.add(root.getAbsolutePath());
         argv.addAll(guestProgram);
@@ -529,6 +519,12 @@ public final class UserlandRootfs {
                 .getAbsolutePath();
         return new SessionCommand(null, argv.toArray(new String[0]),
                 env.toArray(new String[0]), cwd, label, true);
+    }
+
+    /** Appends a flag and its value to the engine argv, in order. */
+    private static void addFlag(List<String> argv, String flag, String value) {
+        argv.add(flag);
+        argv.add(value);
     }
 
     /**
@@ -593,12 +589,7 @@ public final class UserlandRootfs {
             String rel = guestRelativePath(bind.substring(sep + 1).trim());
             if (rel == null || rel.isEmpty()) continue;
             File target = new File(root, rel);
-            try {
-                String canon = target.getCanonicalPath();
-                if (!canon.startsWith(rootCanon + File.separator)) continue;
-            } catch (IOException e) {
-                continue; // escapes through a planted symlink, or unprovable
-            }
+            if (!withinRoot(rootCanon, target)) continue;
             if (!target.exists()) target.mkdirs();
         }
     }
@@ -633,9 +624,9 @@ public final class UserlandRootfs {
      */
     public static String deriveLoginShell(File root, String identity) {
         String passwdShell = UserlandIdentity.shellForIdentity(root, identity);
-        if (shellExists(root, passwdShell)) return passwdShell + " -l";
-        if (shellExists(root, "/bin/bash")) return "/bin/bash -l";
-        if (shellExists(root, "/bin/sh")) return "/bin/sh -l";
+        for (String shell : new String[] {passwdShell, "/bin/bash", "/bin/sh"}) {
+            if (shellExists(root, shell)) return shell + " -l";
+        }
         return null;
     }
 
@@ -1034,13 +1025,7 @@ public final class UserlandRootfs {
 
     /** Removes {@code file} only if it is itself a symlink (the link, not its target). */
     private static void deleteIfSymlink(File file) {
-        try {
-            if (OsConstants.S_ISLNK(Os.lstat(file.getAbsolutePath()).st_mode)) {
-                file.delete();
-            }
-        } catch (ErrnoException ignored) {
-            // doesn't exist (or can't stat) — nothing to remove
-        }
+        if (isSymlink(file)) file.delete();
     }
 
     /** Joins a tar path under root, rejecting absolute/".." escapes. */

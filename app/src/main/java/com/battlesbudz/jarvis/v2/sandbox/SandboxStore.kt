@@ -118,11 +118,7 @@ class SandboxStore(private val context: Context) {
         try {
             ensureLayout()
             val file = File(stateDir, "resets.txt")
-            val count = (try {
-                file.readText().trim().toInt()
-            } catch (e: Exception) {
-                0
-            }) + 1
+            val count = readCount(file) + 1
             file.writeText(count.toString())
         } catch (e: Exception) {
             // Bookkeeping only.
@@ -130,11 +126,7 @@ class SandboxStore(private val context: Context) {
     }
 
     /** Resets performed in this install's lifetime. */
-    fun resetsCount(): Int = try {
-        File(stateDir, "resets.txt").readText().trim().toInt()
-    } catch (e: Exception) {
-        0
-    }
+    fun resetsCount(): Int = readCount(File(stateDir, "resets.txt"))
 
     /** Clear workspace (decision D2): empties /workspace, keeps the rootfs. */
     fun clearWorkspace() {
@@ -154,11 +146,7 @@ class SandboxStore(private val context: Context) {
         try {
             ensureLayout()
             val countFile = File(stateDir, "run-count.txt")
-            val count = (try {
-                countFile.readText().trim().toInt()
-            } catch (e: Exception) {
-                0
-            }) + 1
+            val count = readCount(countFile) + 1
             countFile.writeText(count.toString())
             File(stateDir, "last-run.txt").writeText(
                 "exit=${exitCode ?: "none"}\ntimedOut=$timedOut\ndurationMs=$durationMs\n"
@@ -169,11 +157,7 @@ class SandboxStore(private val context: Context) {
     }
 
     /** Runs recorded by [recordRun] in this install's lifetime. */
-    fun runCount(): Int = try {
-        File(stateDir, "run-count.txt").readText().trim().toInt()
-    } catch (e: Exception) {
-        0
-    }
+    fun runCount(): Int = readCount(File(stateDir, "run-count.txt"))
 
     // -- Phase 2 agent-run counters (see SandboxAgentCounters) -------------
 
@@ -205,6 +189,13 @@ class SandboxStore(private val context: Context) {
         File(stateDir, "last-run.txt").readText().trim().replace("\n", ", ")
     } catch (e: Exception) {
         null
+    }
+
+    /** Persisted counter value, or 0 when the file is missing or malformed. */
+    private fun readCount(file: File): Int = try {
+        file.readText().trim().toInt()
+    } catch (e: Exception) {
+        0
     }
 
     private fun treeBytes(file: File): Long {

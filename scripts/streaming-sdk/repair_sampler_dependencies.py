@@ -8,17 +8,42 @@ from pathlib import Path
 import struct
 import subprocess
 
-PROVIDER = 'liblitertlm_jni.so'
+# Reviewed source-built LiteRT-LM 0.20.1 inputs, observed from producer CI.
+PROVIDER = 'libLiteRt.so'
 TOOL_SHA256 = 'b699cb82300dfd08ea6c895d8829b46bea970cfa737fa34188d8256ca89404e5'
 TARGETS = {
-    'libLiteRtTopKOpenClSampler.so': '0f77c888ad2a2ae044e189fd0fb87844c47fe46c8e68a677e6f204dac1096e24',
-    'libLiteRtTopKWebGpuSampler.so': '1ab8e8b49d3c7e4fa64c5a50f58d507de2db7936e4b8fc0d008782724aa5862c',
+    'libLiteRtTopKOpenClSampler.so': '368c24fff8a67fa7e0f2f824c7d6d046774ae878fe4e077c5915d695387a1d82',
+    'libLiteRtTopKWebGpuSampler.so': '09877d9dba250812fbd23781f18ae4b024878653575966ef3fcd751552220b36',
+}
+TARGET_BYTES = {
+    'libLiteRtTopKOpenClSampler.so': 16880104,
+    'libLiteRtTopKWebGpuSampler.so': 16766912,
 }
 OUTPUTS = {
-    'libLiteRtTopKOpenClSampler.so': '7907ac482ee33e9d06361078afbd99975389db87367e5a9d72486a787a30c61e',
-    'libLiteRtTopKWebGpuSampler.so': '932632f79393440cc9e9ec83248a59191b0949db6dd81284fdabacf73ed3c92b',
+    'libLiteRtTopKOpenClSampler.so': 'f2314408837ac46c76c1dbe55e0bc6569668449b131dc84a06d82c6d6f690085',
+    'libLiteRtTopKWebGpuSampler.so': '74259812a8afa596c793701eaeaef5d891a2fbf17837e1df9a8616249ff19002',
+}
+OUTPUT_BYTES = {
+    'libLiteRtTopKOpenClSampler.so': 17753529,
+    'libLiteRtTopKWebGpuSampler.so': 17629737,
 }
 METADATA = {'.dynamic', '.dynstr', '.note.android.ident', '.note.gnu.build-id'}
+# AArch64 dynamic relocations whose writes are fully covered by the target LOAD
+# check below. COPY (1024) is deliberately excluded: its write size is symbol
+# dependent. TLSDESC (1031) writes a 16-byte descriptor; all other admitted
+# non-NONE kinds write one 8-byte slot.
+REVIEWED_RELOCATION_WIDTHS = {
+    0: 0,       # R_AARCH64_NONE
+    257: 8,     # R_AARCH64_ABS64
+    1025: 8,    # R_AARCH64_GLOB_DAT
+    1026: 8,    # R_AARCH64_JUMP_SLOT
+    1027: 8,    # R_AARCH64_RELATIVE
+    1028: 8,    # R_AARCH64_TLS_DTPMOD64
+    1029: 8,    # R_AARCH64_TLS_DTPREL64
+    1030: 8,    # R_AARCH64_TLS_TPREL64
+    1031: 16,   # R_AARCH64_TLSDESC (two-word descriptor)
+    1032: 8,    # R_AARCH64_IRELATIVE
+}
 
 
 def sha(data):
@@ -71,6 +96,108 @@ def android_packed_relocations(data):
             result.append((offset, entry_info))
     need(position == len(data), 'Trailing packed relocation data')
     return result
+
+
+def plain_rela_relocations(data):
+    """Read ELF64 SHT_RELA entries (r_offset, r_info, r_addend)."""
+    need(len(data) % 24 == 0, 'Malformed SHT_RELA relocations')
+    return [(offset, info) for offset, info, _ in struct.iter_unpack('<QQq', data)]
+
+
+def relr_relocations(data):
+    """Expand ELF64 RELR addresses and 63-slot bitmaps to relative targets."""
+    need(len(data) % 8 == 0, 'Malformed SHT_RELR relocations')
+    result = []
+    where = None
+    for (entry,) in struct.iter_unpack('<Q', data):
+        if not entry & 1:
+            need(entry % 8 == 0, 'Unaligned RELR address')
+            result.append((entry, 1027))
+            where = entry + 8
+        else:
+            need(where is not None, 'RELR bitmap precedes address')
+            bitmap = entry >> 1
+            for bit in range(63):
+                if bitmap & (1 << bit):
+                    offset = where + bit * 8
+                    need(offset < 1 << 64, 'RELR target overflow')
+                    result.append((offset, 1027))
+            where += 63 * 8
+            need(where < 1 << 64, 'RELR cursor overflow')
+    return result
+
+
+def relocation_inventory(elf):
+    """Describe all section headers and relocation-section prefixes for diagnostics."""
+    sections = []
+    relocation_sections = []
+    for name in elf.section_order:
+        section = elf.section(name)
+        entry = {'name': name, 'type': section[1], 'size': section[5]}
+        sections.append(entry)
+        if 'rel' in name.lower() or section[1] in {4, 9, 19, 0x60000001, 0x60000002}:
+            entry = dict(entry)
+            entry['first16_hex'] = elf.bytes_for(section)[:16].hex()
+            relocation_sections.append(entry)
+    return {'sections': sections, 'relocation_sections': relocation_sections}
+
+
+def section_relocations(elf, name):
+    """Select the reviewed relocation decoder using the section type and bytes."""
+    section = elf.section(name)
+    kind = section[1]
+    data = elf.bytes_for(section)
+    if kind == 19 or name == '.relr.dyn':
+        need(kind == 19, 'Unexpected RELR section type')
+        return relr_relocations(data)
+    if data.startswith(b'APS2'):
+        need(kind in {4, 0x60000002}, 'Unexpected APS2 section type')
+        return android_packed_relocations(data)
+    if kind == 4:
+        return plain_rela_relocations(data)
+    if kind == 0x60000002:
+        raise ValueError('Unrecognized Android relocation encoding')
+    raise ValueError(f'Unrecognized relocation encoding: section={name} type={kind}')
+
+
+def dynamic_relocations(elf):
+    names = [name for name in ('.rela.dyn', '.relr.dyn') if name in elf.sections]
+    need(names, 'Missing dynamic relocation sections')
+    relocations = []
+    for name in names:
+        try:
+            relocations.extend(section_relocations(elf, name))
+        except ValueError as error:
+            inventory = relocation_inventory(elf)
+            raise ValueError(f'{error}; section inventory: {inventory["sections"]}; '
+                             f'relocation section prefixes: {inventory["relocation_sections"]}') from error
+    return relocations
+
+
+def all_dynamic_relocations(elf):
+    relocations = dynamic_relocations(elf)
+    if '.rela.plt' in elf.sections:
+        data = elf.content('.rela.plt')
+        need(len(data) % 24 == 0, 'Malformed PLT relocations')
+        relocations += [(offset, info) for offset, info, _ in struct.iter_unpack('<QQq', data)]
+    return relocations
+
+
+def relocation_audit(elf):
+    """Return kind counts and any targets outside original writable LOADs."""
+    relocations = all_dynamic_relocations(elf)
+    counts = {}
+    violations = []
+    for offset, info in relocations:
+        kind = info & 0xffffffff
+        counts[kind] = counts.get(kind, 0) + 1
+        width = REVIEWED_RELOCATION_WIDTHS.get(kind)
+        if width is None:
+            continue
+        if width and not any(p[0] == 1 and p[1] & 2 and p[3] <= offset and
+                             offset + width <= p[3] + p[6] for p in elf.ph):
+            violations.append({'kind': kind, 'offset': offset, 'width': width})
+    return counts, violations
 
 
 class Elf:
@@ -195,18 +322,15 @@ def harden_and_verify(original, patched):
     # Every relocation byte is unchanged and every original allocation is below
     # the new segment. Pinned inputs cannot introduce relocation writes there.
     for name in before.sections:
-        if 'rel' in name and before.section(name)[1] in {4, 9, 0x60000001, 0x60000002}:
+        if 'rel' in name and before.section(name)[1] in {4, 9, 19, 0x60000001, 0x60000002}:
             need(before.content(name) == after.content(name), 'Relocation bytes changed')
-    relocations = android_packed_relocations(before.content('.rela.dyn'))
-    plt = before.content('.rela.plt')
-    need(len(plt) % 24 == 0, 'Malformed PLT relocations')
-    relocations += [(offset, info) for offset, info, _ in struct.iter_unpack('<QQq', plt)]
-    for offset, info in relocations:
-        kind = info & 0xffffffff
-        need(kind in {0, 257, 1025, 1026, 1027}, 'Unreviewed ARM64 relocation kind')
-        if kind:
-            need(any(p[1] & 2 and p[3] <= offset and offset+8 <= p[3]+p[6] for p in old_loads),
-                 'Relocation target outside original writable storage')
+    relocations = all_dynamic_relocations(before)
+    histogram, violations = relocation_audit(before)
+    unreviewed = sorted(kind for kind in histogram if kind not in REVIEWED_RELOCATION_WIDTHS)
+    need(not unreviewed and not violations,
+         f'ARM64 relocation audit failed: unreviewed_kinds={unreviewed}; '
+         f'all_kind_counts={dict(sorted(histogram.items()))}; '
+         f'target_range_violations={violations}')
     need(before.content('.note.android.ident') == after.content('.note.android.ident') and
          before.content('.note.gnu.build-id') == after.content('.note.gnu.build-id'), 'Original notes changed')
     output = bytearray(patched)
@@ -230,7 +354,11 @@ def harden_and_verify(original, patched):
 def repair(source, destination, tool):
     source, destination, tool = Path(source), Path(destination), Path(tool)
     original = source.read_bytes()
-    need(source.name in TARGETS and sha(original) == TARGETS[source.name], 'Sampler input pin mismatch')
+    observed_sha = sha(original)
+    need(source.name in TARGETS and observed_sha == TARGETS[source.name] and
+         (source.name not in TARGET_BYTES or len(original) == TARGET_BYTES[source.name]),
+         f'Sampler input pin mismatch: {source.name} observed_sha256={observed_sha} observed_bytes={len(original)} '
+         f'expected_sha256={TARGETS.get(source.name)} expected_bytes={TARGET_BYTES.get(source.name, "not pinned")}')
     need(sha(tool.read_bytes()) == TOOL_SHA256, 'PatchELF tool pin mismatch')
     need(not destination.exists(), 'Derived output must be fresh')
     destination.write_bytes(original)
@@ -238,7 +366,10 @@ def repair(source, destination, tool):
                     str(destination.resolve())], check=True, timeout=20)
     rewritten = destination.read_bytes()
     final, receipt = harden_and_verify(original, rewritten)
-    need(sha(final) == OUTPUTS[source.name], 'Derived sampler output pin mismatch')
+    final_sha = sha(final)
+    need(final_sha == OUTPUTS[source.name] and len(final) == OUTPUT_BYTES[source.name],
+         f'Derived sampler output pin mismatch: {source.name} sha256={final_sha} bytes={len(final)} '
+         f'expected sha256={OUTPUTS[source.name]} bytes={OUTPUT_BYTES[source.name]}')
     destination.write_bytes(final)
     receipt.update(input_sha256=sha(original), input_bytes=len(original),
         intermediate_sha256=sha(rewritten), output_sha256=sha(final), output_bytes=len(final),

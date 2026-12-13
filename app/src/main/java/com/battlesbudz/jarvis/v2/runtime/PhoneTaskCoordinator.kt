@@ -118,19 +118,15 @@ internal class PhoneTaskCoordinator(
 
 
     /** Called synchronously during runtime construction, before any alarm can own an effect. */
-    fun recoverAfterRestart(): Boolean {
-        return try {
-            ledger.recoverAfterRestart()
-            val journal = ledger.journal()
-            journal.groups.filter { group -> !journal.isWorkflowOwned(group) && journal.attempts.any {
-                it.groupId == group.id && it.state != ToolTaskState.SUCCEEDED
-            } }.forEach { projectPhoneTask(it.id, recovered = true) }
-            true
-        } catch (failure: ToolTaskStorageException) {
-            storageFailure(failure)
-            false
-        } finally { refreshPhoneTasks() }
-    }
+    fun recoverAfterRestart(): Boolean = try {
+        ledger.recoverAfterRestart()
+        val journal = ledger.journal()
+        journal.groups.filter { group -> !journal.isWorkflowOwned(group) && journal.attempts.any {
+            it.groupId == group.id && it.state != ToolTaskState.SUCCEEDED
+        } }.forEach { projectPhoneTask(it.id, recovered = true) }; true
+    } catch (failure: ToolTaskStorageException) {
+        storageFailure(failure); false
+    } finally { refreshPhoneTasks() }
 
     fun admitPhoneTask(plan: ActionTurnPlan.Ready, conversationId: String): String? = try {
         ledger.admit(plan.steps.map { it.request }, conversationId,
@@ -219,26 +215,24 @@ internal class PhoneTaskCoordinator(
      * (approval consumption and dispatch eligibility commit together in the
      * ledger claim). Returns a truthful not-yet receipt, never a success.
      */
-    fun parkScreenTaskForApproval(request: ActionRequest, conversationId: String): ExecutionResult {
-        return try {
-            val group = ledger.admit(listOf(request), conversationId)
-            val attempt = ledger.get(group.attemptIds.single())
-                ?: return ExecutionResult(false,
-                    "I couldn't save the screen action, so I didn't start it.")
-            ledger.requestApproval(attempt.id, attempt.generation, "native",
-                MobileToolCatalog.VERSION)
-            refreshPhoneTasks()
-            recordDiagnostic("Screen task parked for approval: ${request.name} group=${group.id}")
-            ExecutionResult(false,
-                "I need your approval before I control the screen. " +
-                    "Approve \"${request.describeForOverlay()}\" in the conversation to continue.")
-        } catch (_: ToolTaskStorageException) {
-            ExecutionResult(false,
+    fun parkScreenTaskForApproval(request: ActionRequest, conversationId: String): ExecutionResult = try {
+        val group = ledger.admit(listOf(request), conversationId)
+        val attempt = ledger.get(group.attemptIds.single())
+            ?: return ExecutionResult(false,
                 "I couldn't save the screen action, so I didn't start it.")
-        } catch (_: IllegalArgumentException) {
-            ExecutionResult(false,
-                "I couldn't verify the requested screen action.")
-        }
+        ledger.requestApproval(attempt.id, attempt.generation, "native",
+            MobileToolCatalog.VERSION)
+        refreshPhoneTasks()
+        recordDiagnostic("Screen task parked for approval: ${request.name} group=${group.id}")
+        ExecutionResult(false,
+            "I need your approval before I control the screen. " +
+                "Approve \"${request.describeForOverlay()}\" in the conversation to continue.")
+    } catch (_: ToolTaskStorageException) {
+        ExecutionResult(false,
+            "I couldn't save the screen action, so I didn't start it.")
+    } catch (_: IllegalArgumentException) {
+        ExecutionResult(false,
+            "I couldn't verify the requested screen action.")
     }
 
     /**
@@ -285,27 +279,25 @@ internal class PhoneTaskCoordinator(
      * cancels the attempt with nothing executed. Returns a truthful
      * not-yet receipt, never a success.
      */
-    fun parkSandboxRunForApproval(request: ActionRequest, conversationId: String): ExecutionResult {
-        return try {
-            val group = ledger.admit(listOf(request), conversationId)
-            val attempt = ledger.get(group.attemptIds.single())
-                ?: return ExecutionResult(false,
-                    "I couldn't save the sandbox command, so I didn't run it.")
-            ledger.requestApproval(attempt.id, attempt.generation, "native",
-                MobileToolCatalog.VERSION)
-            refreshPhoneTasks()
-            com.battlesbudz.jarvis.v2.sandbox.SandboxStore(appContext).recordAgentProposal()
-            recordDiagnostic("Sandbox command parked for approval: group=${group.id}")
-            ExecutionResult(false,
-                "I need your approval before I run that command in the sandbox. " +
-                    "Approve \"${request.describeForOverlay()}\" in the conversation to continue.")
-        } catch (_: ToolTaskStorageException) {
-            ExecutionResult(false,
+    fun parkSandboxRunForApproval(request: ActionRequest, conversationId: String): ExecutionResult = try {
+        val group = ledger.admit(listOf(request), conversationId)
+        val attempt = ledger.get(group.attemptIds.single())
+            ?: return ExecutionResult(false,
                 "I couldn't save the sandbox command, so I didn't run it.")
-        } catch (_: IllegalArgumentException) {
-            ExecutionResult(false,
-                "I couldn't verify the requested sandbox command.")
-        }
+        ledger.requestApproval(attempt.id, attempt.generation, "native",
+            MobileToolCatalog.VERSION)
+        refreshPhoneTasks()
+        com.battlesbudz.jarvis.v2.sandbox.SandboxStore(appContext).recordAgentProposal()
+        recordDiagnostic("Sandbox command parked for approval: group=${group.id}")
+        ExecutionResult(false,
+            "I need your approval before I run that command in the sandbox. " +
+                "Approve \"${request.describeForOverlay()}\" in the conversation to continue.")
+    } catch (_: ToolTaskStorageException) {
+        ExecutionResult(false,
+            "I couldn't save the sandbox command, so I didn't run it.")
+    } catch (_: IllegalArgumentException) {
+        ExecutionResult(false,
+            "I couldn't verify the requested sandbox command.")
     }
 
     /** Re-evaluate only at process startup or foreground/unlock; no periodic memory polling. */

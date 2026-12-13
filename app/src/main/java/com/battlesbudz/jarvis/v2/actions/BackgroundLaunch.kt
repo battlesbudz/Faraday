@@ -83,10 +83,9 @@ fun backgroundLaunchRefusal(label: String): ExecutionResult =
  *   record this as unknown outcome, workflows stop without repeating
  *   it, and later steps never inherit its success.
  *
- * A background-route submission is never promoted to a verified launch.
- * Callers that verified the opening through ScreenshotLaunchVerifier pass
- * its result; production background paths that could not verify leave it
- * unconfirmed and report honestly.
+ * A background-route submission remains unconfirmed unless its caller
+ * verifies the opening after handoff through ScreenshotLaunchVerifier and
+ * passes that result; paths without verification report honestly.
  */
 fun verifiedLaunchReceipt(
     label: String,

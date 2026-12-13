@@ -54,14 +54,7 @@ internal class SandboxRingBuffer {
     fun text(): String = String(snapshot(), Charsets.UTF_8).replace("\r\n", "\n")
 
     /** The last [SURFACED_CHARS] characters of [text] (decision D4). */
-    fun surfacedText(): String {
-        val decoded = text()
-        return if (decoded.length <= SURFACED_CHARS) {
-            decoded
-        } else {
-            decoded.substring(decoded.length - SURFACED_CHARS)
-        }
-    }
+    fun surfacedText(): String = text().takeLast(SURFACED_CHARS)
 
     companion object {
         const val CAPACITY_BYTES = 64 * 1024

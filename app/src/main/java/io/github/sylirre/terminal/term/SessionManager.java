@@ -118,9 +118,7 @@ public final class SessionManager {
      * is alive — so it must leave no dead sessions behind for a later
      * relaunch to re-attach to.
      */
-    public void closeAll() {
-        closeSessions();
-    }
+    public void closeAll() { closeSessions(); }
 
     public boolean isEmpty() {
         synchronized (this) {

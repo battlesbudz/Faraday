@@ -17,12 +17,16 @@ class PackagedSamplerContracts(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.payloads = {name: ('reviewed-' + name).encode() for name in target.OUTPUTS}
         self.pins = {name: target.sha256(data) for name, data in self.payloads.items()}
+        self.output_bytes = {name: len(data) for name, data in self.payloads.items()}
         override = patch.object(target, 'OUTPUTS', self.pins)
         override.start(); self.addCleanup(override.stop)
+        size_override = patch.object(target, 'OUTPUT_BYTES', self.output_bytes)
+        size_override.start(); self.addCleanup(size_override.stop)
         self.notice = (target.HERE / 'SAMPLER-DEPENDENCY-NOTICE.md').read_bytes()
         self.producer = {'aar_sha256': 'a' * 64, 'source': {'workflow_identity': {'GITHUB_RUN_ID': '123'}},
                          'native_sha256': self.pins,
-                         'sampler_dependency_derivations': {n: {'output_sha256': h} for n, h in self.pins.items()},
+                         'sampler_dependency_derivations': {n: {'output_sha256': h,
+                             'output_bytes': self.output_bytes[n]} for n, h in self.pins.items()},
                          'sampler_modifications_notice_sha256': target.sha256(self.notice)}
         self.provenance = self.root / 'producer.json'
         self.provenance.write_text(json.dumps(self.producer))

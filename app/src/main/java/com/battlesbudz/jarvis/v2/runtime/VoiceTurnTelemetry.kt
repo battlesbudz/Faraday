@@ -15,7 +15,6 @@ import com.battlesbudz.jarvis.v2.voice.TtsSessionMetrics
 import com.battlesbudz.jarvis.v2.voice.VoiceSessionController
 import com.battlesbudz.jarvis.v2.voice.VoiceSessionUi
 import com.battlesbudz.jarvis.v2.voice.VoiceTurnTrace
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 
 /**
  * Per-turn telemetry owner. Capture work, synthesized PCM and actual playback stay separate,
@@ -30,7 +29,6 @@ internal class VoiceTurnTelemetry(
     private val captionAsrEnabled: Boolean,
     private val benchmark: PipelineBenchmarkCapture,
     private val turnTrace: VoiceTurnTrace,
-    private val comparison: LiveComparison.Trial?,
     private val diagnosticRecorder: DiagnosticRecorder,
     private val asrComparisonStore: AsrComparisonStore,
     private val ttsComparisonStore: TtsComparisonStore,
@@ -152,8 +150,6 @@ internal class VoiceTurnTelemetry(
             benchmark.metric("asr_vad_energy_contrast_db", acoustic.speechToNonSpeechEnergyDb)
             benchmark.metric("asr_noise_floor_rms", acoustic.noiseFloorRms)
         }
-        comparison?.put("asr_metrics", metrics.toString())
-        comparison?.put("speech_start_to_asr_first_partial_ms", metrics.firstPartialAfterSpeechMs ?: org.json.JSONObject.NULL)
         asrComparisonStore.add(asrTurnId, metrics, text, asrEngine)
         capture?.lastSpeechAtMs?.let { speechEndedAt.set(it) }
         diagnosticRecorder.recordSummary("Voice input summary: turn=$asrTurnId " +
@@ -163,7 +159,6 @@ internal class VoiceTurnTelemetry(
     }
 
     fun recordTts(metrics: TtsSessionMetrics) {
-        comparison?.put("tts_metrics", metrics.toString())
         replyTtsMetrics.set(metrics)
         benchmark.tts(PipelineBenchmarkTts(
             ttsEngine.id, loadMs = metrics.loadMs, firstTextToPcmMs = metrics.firstTextToPcmMs,
@@ -196,7 +191,6 @@ internal class VoiceTurnTelemetry(
                 }
             }
             nativeTiming?.observations()?.forEach { (name, value) -> benchmark.metric(name, value) }
-            comparison?.mark("answer_audio")
             turnTrace.mark(VoiceTurnTrace.Stage.FIRST_REPLY_AUDIO)
             benchmark.markAt("first_reply_audio", playbackAt)
             asrComparisonStore.update(asrTurnId, "final_to_playback_start_ms",

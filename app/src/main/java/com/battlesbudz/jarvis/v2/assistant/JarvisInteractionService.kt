@@ -23,8 +23,8 @@ class JarvisInteractionService : VoiceInteractionService() {
             if (!isSelected(context)) return null
             return runCatching {
                 // User's explicit app command reaches this on the main thread, after validation.
-                // The binding cannot observe the destination, so a handed-off
-                // request is submitted/unverified — never a verified launch.
+                // The binding cannot observe the destination; the executor
+                // verifies the opening after this handoff returns.
                 service.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 assistantSubmittedLaunchReceipt(label)
             }.getOrElse {

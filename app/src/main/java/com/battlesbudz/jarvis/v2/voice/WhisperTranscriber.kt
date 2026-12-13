@@ -8,7 +8,7 @@ class WhisperTranscriber(private val directory: File, live: Boolean = true, priv
     init { require(!warmProbe || (!live && modelSession != null)) }
     private val audio = RollingAudioBuffer(AudioFormat(16_000), maxDurationMs = 25_000)
     // Bound idle room audio, then retain the contiguous phrase through endpoint.
-    // Final-only probes without observeSpeech() still receive their complete PCM.
+    // Final-only diagnostic sessions without observeSpeech() still receive their complete PCM.
     private val speechGate = ExternalSpeechGate.completePhrase()
     private fun createRecognizer(): WhisperDecoder {
         if (!preferNpu) return CpuWhisperDecoder(directory)
@@ -34,11 +34,6 @@ class WhisperTranscriber(private val directory: File, live: Boolean = true, priv
     override val retryEmptyFinal: Boolean get() = false
     override val completedEndpointCue get() = streaming?.completedEndpointCue
     override val noTextSilenceMs: Long get() = 900
-    override fun prepareForBoundedProbe(maxAudioMs: Long): String {
-        check(streaming == null && audio.sizeBytes() == 0L)
-        require(maxAudioMs in 1..4000)
-        return "whisper_final_only_v1"
-    }
     override fun observeSpeech(speech: Boolean) {
         if (streaming != null) streaming.observeSpeech(speech) else speechGate.observe(speech)
     }

@@ -10,7 +10,6 @@ import com.battlesbudz.jarvis.v2.memory.ConversationMemoryResult
 import com.battlesbudz.jarvis.v2.memory.MemoryDeliveryFence
 import com.battlesbudz.jarvis.v2.memory.MemoryTurnContext
 import com.battlesbudz.jarvis.v2.voice.IncrementalVoiceInput
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 
 /** Immutable accepted input; the call owner retains the model lease until its returned job joins. */
 internal data class ConversationInvocation(
@@ -24,7 +23,6 @@ internal data class ConversationInvocation(
     val replyIdentity: String? = null,
     val conversationIdentity: String? = null,
     val callIdentity: String? = null,
-    val comparison: LiveComparison.Trial? = null,
     val audioUri: Uri? = null,
     val frozenActionPlan: ActionTurnPlan.Ready? = null,
     val frozenVoiceFinal: Boolean = false,
@@ -34,8 +32,6 @@ internal data class ConversationInvocation(
     val sealedVoiceAudio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings? = null,
     /** Candidate output is still held until exact final prompt/input and ordinary routing match. */
     val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
-    /** Route B: primed-audio owner for this turn, armed only for parity-eligible shapes. */
-    val primedVoiceAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null,
     /**
      * This turn's final ASR transcript, when one exists. On a direct-audio
      * turn [prompt] is the audio boilerplate rather than the spoken words,
@@ -44,8 +40,32 @@ internal data class ConversationInvocation(
      * blank when no transcript exists for the turn.
      */
     val asrTranscript: String? = null,
-    val speakerActionEligible: Boolean = true
-)
+    val speakerActionEligible: Boolean = true,
+    /** Final sealed-capture timing belongs to this accepted turn, not process-global state. */
+    val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null,
+    val earlyPrep: EarlyTurnPrepResult? = null,
+    val provisionalAudioSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null,
+    val provisionalAudioPrompt: String? = null,
+    val provisionalAudioRowsFed: Int = 0,
+    val provisionalAudioChunks: Int = 0,
+    val provisionalAudioReason: String? = null,
+    val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
+    val provisionalAudioOutcomeSink: (String) -> Unit = {}
+) {
+    val userText: ConversationUserText
+        get() = if (directVoiceAudio) ConversationUserText.AudioOnly(replyIdentity ?: "unknown_capture")
+            else ConversationUserText.Text(prompt)
+}
+
+internal sealed interface ConversationUserText {
+    data class Text(val value: String) : ConversationUserText
+    data class AudioOnly(val captureId: String) : ConversationUserText
+}
+
+internal fun ConversationUserText.recordKey(): String = when (this) {
+    is ConversationUserText.Text -> value
+    is ConversationUserText.AudioOnly -> "[Audio-only request: $captureId]"
+}
 
 internal data class ConversationCallbacks(
     val onToken: (String) -> Unit,
@@ -69,6 +89,9 @@ internal data class ConversationCallbacks(
 internal interface ConversationMemoryAccess {
     val deliveryFence: MemoryDeliveryFence
     fun approvedSnapshot(query: String, maxChars: Int): MemoryTurnContext?
+    /** Snapshot with per-record content capped for direct-audio voice turns. */
+    fun approvedSnapshotCapped(query: String, maxChars: Int, maxEntryChars: Int): MemoryTurnContext? =
+        approvedSnapshot(query, maxChars)
     fun adopt(context: MemoryTurnContext): Boolean
     fun clearNativeToken()
     fun isCurrent(context: MemoryTurnContext): Boolean

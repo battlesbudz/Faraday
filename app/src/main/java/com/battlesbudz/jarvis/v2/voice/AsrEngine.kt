@@ -12,8 +12,6 @@ enum class AsrEngine(val id: String, val label: String, val modelVersion: String
         WhisperTranscriber(directory, live, log, modelSession, audioEvidence, preferNpu = this == WHISPER_NPU)
     fun createDiagnostic(directory: File, log: (String) -> Unit = {}, audioEvidence: RecognitionAudioEvidence? = null): StreamingTranscriber =
         create(directory, live = false, log = log, audioEvidence = audioEvidence)
-    fun createProbe(directory: File, log: (String) -> Unit, modelSession: VoiceModelSession?): StreamingTranscriber =
-        WhisperTranscriber(directory, live = false, log = log, modelSession = modelSession, warmProbe = true, preferNpu = this == WHISPER_NPU)
     suspend fun prepare(context: Context, status: (String) -> Unit): File = when (this) {
         WHISPER -> RecognitionModelStore(context).whisper(status)
         WHISPER_NPU -> WhisperQnnModelStore(context).prepare(status)

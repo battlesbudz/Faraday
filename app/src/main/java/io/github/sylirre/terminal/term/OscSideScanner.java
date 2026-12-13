@@ -157,23 +157,23 @@ final class OscSideScanner {
             int semi2 = valStr.indexOf(';');   // ignore any trailing params
             if (semi2 >= 0) valStr = valStr.substring(0, semi2);
         }
-        int st;
-        try {
-            st = Integer.parseInt(stStr.trim());
-        } catch (NumberFormatException e) {
-            return;
-        }
+        Integer st = parseIntOrNull(stStr);
+        if (st == null) return;
         if (st < 0 || st > 4) return;
         int val = 0;
         if (!valStr.trim().isEmpty()) {
-            try {
-                val = Integer.parseInt(valStr.trim());
-            } catch (NumberFormatException e) {
-                val = 0;
-            }
+            Integer parsed = parseIntOrNull(valStr);
+            val = parsed == null ? 0 : parsed;
         }
-        if (val < 0) val = 0;
-        else if (val > 100) val = 100;
+        val = Math.max(0, Math.min(100, val));
         sink.onProgress(st, val);
+    }
+
+    private static Integer parseIntOrNull(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

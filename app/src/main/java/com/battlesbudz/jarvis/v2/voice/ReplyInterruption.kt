@@ -34,19 +34,20 @@ suspend fun <T> runInterruptibleReply(
     val replyJob = async { reply() }
     val listener = async { listen { confirmed.complete(Unit) } }
     try {
-        val interrupted = select<Boolean> {
-            confirmed.onAwait { true }
-            replyJob.onAwait { false }
+        val completed = select<CapturedVoiceTurn?> {
+            confirmed.onAwait { null }
+            replyJob.onAwait { null }
+            listener.onAwait { it }
         }
-        // An already confirmed correction wins a simultaneous completion. Otherwise
-        // release the keyword reader immediately: the retained microphone replays
-        // post-playback audio into ordinary follow-up ASR, without a keyword-only wait.
-        if (interrupted || confirmed.isCompleted) {
+        // Confirmation wins a simultaneous reply/listener completion. A capture
+        // completed before any audible playback is returned as an ordinary followup;
+        // it never cancels or marks the reply interrupted.
+        if (confirmed.isCompleted) {
             replyJob.cancel(VoiceControlCancellation(VoiceControl.STOP_REPLY))
             stopReply()
             replyJob.join()
             ReplyOutcome.Interrupted(listener.await())
-        } else ReplyOutcome.Finished(replyJob.await())
+        } else ReplyOutcome.Finished(replyJob.await(), completed?.takeIf { it.transcript.isNotBlank() || it.wav.size > 44 })
     } finally {
         withContext(NonCancellable) { listener.cancelAndJoin(); replyJob.cancelAndJoin() }
     }

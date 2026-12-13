@@ -64,7 +64,6 @@ internal class VoiceTurnRecognition(
         val endpointAt = System.nanoTime()
         observation.telemetry.finalReadyAt.set(endpointAt)
         val audioBytes = prepared.correction?.wav ?: prepared.activeCapture.stop()
-        request.comparison?.wav = audioBytes.copyOf()
         val speculativeCaptureConfirmed = lifetime.nativeSpeculation?.confirmCapture(
             prepared.activeCapture.nativePauseCertificate, audioBytes) == true
         if (lifetime.nativeSpeculation?.consumedEncoder == true) {
@@ -73,11 +72,10 @@ internal class VoiceTurnRecognition(
             if (!speculativeCaptureConfirmed) lifetime.nativeSpeculation?.beforeNativeMutation()
         }
         (prepared.correction?.speechEndedAtMs ?: prepared.activeCapture.lastSpeechAtMs)?.let {
-            request.comparison?.mark("speech_end", it); observation.telemetry.speechEndedAt.set(it)
+            observation.telemetry.speechEndedAt.set(it)
             observation.benchmark.markAt("speech_ended", it)
             observation.telemetry.publishLiveMetrics { metrics -> metrics.speechEnded(it) }
         }
-        request.comparison?.mark("capture_final")
         if (prepared.correction == null) observation.turnTrace.mark(com.battlesbudz.jarvis.v2.voice.VoiceTurnTrace.Stage.CAPTURE_CONSUMER_RELEASED)
         kotlin.coroutines.coroutineContext.ensureActive()
         if (call.controller.currentCallId() != prepared.expectedCallId) {
@@ -103,7 +101,7 @@ internal class VoiceTurnRecognition(
             captionFinalizationReason = prepared.correction?.captionFinalizationReason ?: prepared.activeCapture.captionFinalizationReason,
             recognitionIssue = prepared.correction?.recognitionIssue ?: prepared.activeCapture.recognitionIssue,
             rejectedByPlaybackEcho = rejectedByPlaybackEcho)
-        if (prepared.directAudioTurn && request.comparison == null) {
+        if (prepared.directAudioTurn) {
             val ended = call.state.inputQueue.publishWithoutNextInput(inputBoundary) {
                 synchronized(call.controller) {
                     val goodbye = finalWhisperSnapshot.farewellIfCurrent(currentSnapshotOwner())
@@ -128,7 +126,15 @@ internal class VoiceTurnRecognition(
             recognitionIssue = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.retainedAudioIssue(
                 recognitionIssue, prepared.engine.audioEnabled, audioIsComplete, audioBytes.size)
         }
+        val finalizedCaptionPreview = com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.liveTranscript.value
         if (call.state.capture === prepared.activeCapture) call.state.capture = null
+        if (prepared.directAudioTurn) call.events.post {
+            // Retire this capture's provisional preview at its endpoint. A later
+            // interruption may already own a new preview; never clear that text.
+            if (call.controller.currentCallId() == prepared.expectedCallId) {
+                com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.liveTranscript.compareAndSet(finalizedCaptionPreview, "")
+            }
+        }
         call.status("Processing your Voice Call turn locally…")
         if (prepared.correction == null && !prepared.activeCapture.hasSpeech) {
             observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.NO_SPEECH
@@ -147,7 +153,7 @@ internal class VoiceTurnRecognition(
             return VoiceStageResult.Finished(lifetime.finalMessage)
         }
         // Final ASR text belongs on screen immediately, before pending input processing is joined.
-        if (asrTranscript.isNotBlank()) call.events.post {
+        if (!prepared.directAudioTurn && asrTranscript.isNotBlank()) call.events.post {
             if (call.controller.currentCallId() == prepared.expectedCallId) call.events.transcript("You", asrTranscript, true)
         }
         diagnosticRecorder.recordSummary("Voice recognition turn=${request.asrTurnId} path=${if (prepared.correction == null) "normal" else "after_keyword"} " +
@@ -164,18 +170,17 @@ internal class VoiceTurnRecognition(
             "sinceEndpointMs=${(System.nanoTime() - endpointAt) / 1_000_000}")
         val resolvedInput = FinalVoiceInputResolver(
             engine = com.battlesbudz.jarvis.v2.runtime.LiteRtFinalVoiceTranscriptionEngine(prepared.engine),
-            resetConversation = { conversation.reset() },
-            benchmark = observation.benchmark, turnTrace = observation.turnTrace, comparison = request.comparison,
+            resetConversation = { reason -> conversation.reset(reason) },
+            benchmark = observation.benchmark, turnTrace = observation.turnTrace,
             recordDiagnostic = diagnosticRecorder::recordImportant, reportStatus = call::status
         ).resolve(asrTranscript, audioBytes, prepared.directAudioTurn, recognitionIssue, request.asrEngine.label,
             requireWordConfirmation = prepared.correction == null &&
-                prepared.activeCapture.followupAdmittedWithoutLiveWords)
+                prepared.activeCapture.followupAdmittedWithoutLiveWords,
+            residentCallContext = prepared.callSessionReusable)
         val resolvedTranscript = resolvedInput.text
         recognitionIssue = resolvedInput.recognitionIssue
         observation.failure = recognitionIssue
         if (recognitionIssue != null) observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.REJECTED
-        request.comparison?.put("recognition_issue", recognitionIssue ?: "none")
-        request.comparison?.put("resolved_transcript", resolvedTranscript)
         if (com.battlesbudz.jarvis.v2.voice.TranscriptContent.isSoundOnly(resolvedTranscript)) {
             observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.NO_SPEECH
             prepared.incremental.close()
@@ -184,20 +189,22 @@ internal class VoiceTurnRecognition(
             return VoiceStageResult.Finished(lifetime.finalMessage)
         }
         val transcript = com.battlesbudz.jarvis.v2.voice.TranscriptContent.speech(resolvedTranscript)
-        if (recognitionIssue == null && request.comparison?.request?.path != com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison.Path.GEMMA_DIRECT &&
-            com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(transcript)) request.comparison?.mark("transcript_final")
-        request.comparison?.put("resolved_transcript", transcript)
-        request.comparison?.put("raw_asr", asrTranscript)
-        request.comparison?.put("recognition_issue", recognitionIssue ?: "none")
         diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_text",
-            "engine=${request.asrEngine.id} transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete\n" +
+            if (prepared.directAudioTurn)
+                "engine=${request.asrEngine.id} audioOnlyResolution=audio_only recognizerOutput=$asrTranscript " +
+                    "transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete"
+            else "engine=${request.asrEngine.id} transcriptionFallback=${asrTranscript.isBlank()} audioComplete=$audioIsComplete\n" +
                 "asr=$asrTranscript\nresolved=$transcript")
-        if (asrTranscript.isBlank()) diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_decode",
-            prepared.activeCapture.finalRecognitionEvidence ?: "attempted=0 decoded=0 emptyReason=no_segments noSpeechMeasure=unavailable")
         if (asrTranscript.isBlank()) {
+            diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_decode",
+                (prepared.activeCapture.finalRecognitionEvidence ?: "attempted=0 decoded=0 emptyReason=no_segments noSpeechMeasure=unavailable") +
+                    " finalAsrStatus=${prepared.correction?.finalAsrStatus ?: prepared.activeCapture.finalAsrStatus}" +
+                    " captionFinalizationReason=${prepared.correction?.captionFinalizationReason ?: prepared.activeCapture.captionFinalizationReason}")
             diagnosticRecorder.recordImportant("Voice audio fallback finished: chars=${transcript.length} source=gemma")
         }
-        if (recognitionIssue == null && transcript.isNotBlank()) {
+        if (prepared.correction == null) diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "caption_finalization",
+            "finalAsrStatus=${prepared.activeCapture.finalAsrStatus} captionFinalizationReason=${prepared.activeCapture.captionFinalizationReason}")
+        if (!prepared.directAudioTurn && recognitionIssue == null && transcript.isNotBlank()) {
             memory.capture(prepared.correction?.utteranceId ?: request.asrTurnId, conversationHistory.current.value.id,
                 prepared.expectedCallId, if (prepared.correction?.origin == com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED)
                     ConversationMemorySource.TEXT else ConversationMemorySource.VOICE,
@@ -209,7 +216,7 @@ internal class VoiceTurnRecognition(
             prepared.incremental.close()
             call.controller.appendTranscript("You", transcript)
             call.events.returnToWake(prepared.expectedCallId)
-            if (transcript != asrTranscript) call.events.post { call.events.transcript("You", transcript, true) }
+            if (!prepared.directAudioTurn && transcript != asrTranscript) call.events.post { call.events.transcript("You", transcript, true) }
             diagnosticRecorder.record("Voice call ended reason=spoken_goodbye")
             lifetime.finalMessage = com.battlesbudz.jarvis.v2.voice.VoiceCallPolicy.ENDED_PREFIX + " goodbye."
             return VoiceStageResult.Finished(lifetime.finalMessage)
@@ -219,39 +226,90 @@ internal class VoiceTurnRecognition(
             observation.benchmark.configuration("request_scope", "voice_control_stop")
             prepared.incremental.close()
             call.controller.appendTranscript("You", transcript)
-            conversation.reset()
+            conversation.reset("recognition_cleanup")
             diagnosticRecorder.recordImportant("Voice control: stop_reply source=final_transcript call_remains_active=true")
             lifetime.finalMessage = "Voice Call is listening — speak now."
             return VoiceStageResult.Finished(lifetime.finalMessage)
         }
         asrComparisonStore.update(request.asrTurnId, "prepared", false)
-        diagnosticRecorder.record("Voice ASR final\ntext=$transcript\naudioBytes=${audioBytes.size}\n" +
-            "prepared=false inputMode=${if (prepared.directAudioTurn) "gemma_audio" else "incremental_text"} audioForAnswer=${prepared.directAudioTurn}")
-        if (transcript != asrTranscript) call.events.post {
+        val transcriptDisposition = prepared.activeCapture.finalTranscriptDisposition
+        diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "recognition_transcript_landing",
+            "asrTranscriptChars=${asrTranscript.length} disposition=$transcriptDisposition " +
+                "decodeEvidence=${prepared.activeCapture.finalRecognitionEvidence ?: "unavailable"}")
+        if (prepared.directAudioTurn) {
+            diagnosticRecorder.record("Direct audio resolution\nmode=audio_only captureId=${request.asrTurnId}\n" +
+                "recognizerOutput=${asrTranscript ?: "absent"}\ntranscriptDisposition=$transcriptDisposition\n" +
+                "audioBytes=${audioBytes.size} prepared=false")
+        } else {
+            diagnosticRecorder.record("Voice ASR final\ntext=$transcript\naudioBytes=${audioBytes.size}\n" +
+                "prepared=false inputMode=incremental_text audioForAnswer=false")
+        }
+        if (!prepared.directAudioTurn && transcript != asrTranscript) call.events.post {
             if (call.controller.currentCallId() == prepared.expectedCallId) call.events.transcript("You", transcript, true)
         }
         diagnosticRecorder.recordSummary("Voice pipeline turn=${request.asrTurnId} stage=reply_dispatch " +
             "sinceEndpointMs=${(System.nanoTime() - endpointAt) / 1_000_000}")
         // Action mode is entered only after final ASR and the shared strict plan. It keeps
         // native work on acceptedVoiceActions while this turn owns an ASR-only follow-up pump.
-        val initialActionPlan = if (recognitionIssue == null)
+        val initialActionPlan = if (!prepared.directAudioTurn && recognitionIssue == null)
             turnOrchestrator.plan(transcript, prepared.voiceHistory.map { it.role to it.text }).actionPlan
             else ActionTurnPlan.NotAction
-        // Route B: a rejected direct-audio turn may still run the Gemma
-        // transcription fallback on the Conversation route; a held primed
-        // Session would make that route's lifecycle admission fail, so the
-        // priming is released here and never reaches the reply stage.
-        if (prepared.primedAudio != null && recognitionIssue != null) prepared.primedAudio.close()
+        var provisionalSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null
+        val provisional = lifetime.provisionalAudio
+        val captureForAudio = lifetime.nativeAudioCapture
+        val canFinalizeProvisional = prepared.directAudioTurn && recognitionIssue == null &&
+            lifetime.nativeSpeculation?.consumedEncoder != true
+        if (provisional != null && lifetime.nativeSpeculation?.consumedEncoder == true) {
+            provisional.disable("disabled_speculation")
+        }
         val sealedNativeAudio = if (prepared.directAudioTurn && recognitionIssue == null &&
             lifetime.nativeSpeculation?.consumedEncoder != true) {
-            lifetime.nativeAudioCapture?.sealAfterCaptureJoined(audioBytes,
+            captureForAudio?.sealAfterCaptureJoined(audioBytes,
                 prepared.activeCapture.endpointDecisionAtNs, prepared.activeCapture.retainedPreRollSampleCount)
         } else null
+        if (provisional != null && canFinalizeProvisional && provisional.isAlive && sealedNativeAudio != null) {
+            try {
+                val sealed = sealedNativeAudio.content
+                provisionalSession = provisional.complete(sealed.projectedRows(),
+                    sealed.audioTokenCount, sealed.embeddingWidth)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Throwable) {
+                provisional.disable("sealed_rows_unavailable:${error.javaClass.simpleName}")
+            }
+        }
+        if (provisionalSession != null) {
+            val sealed = sealedNativeAudio?.content
+            if (sealed == null || provisional?.matchesSealedShape(sealed.audioTokenCount, sealed.embeddingWidth) != true) {
+                runCatching { provisionalSession?.close() }
+                provisional?.disable("sealed_identity_mismatch")
+                provisionalSession = null
+            }
+        }
+        if (provisional != null && provisionalSession == null && provisional.deadReason == null)
+            provisional.disable("provisional_session_unavailable")
+        if (captureForAudio != null && provisionalSession == null) {
+            val reason = provisional?.deadReason ?: when {
+                lifetime.provisionalAudioAdmissionReason != null -> lifetime.provisionalAudioAdmissionReason!!
+                lifetime.nativeSpeculation?.consumedEncoder == true -> "disabled_speculation"
+                prepared.correction != null -> "correction_turn"
+                prepared.callSessionReusable -> "persistent_call"
+                else -> "no_preview"
+            }
+            val outcome = if (provisional == null) "not_offered" else "discarded"
+            if (lifetime.provisionalAudioSummaryRecorded.compareAndSet(false, true))
+                diagnosticRecorder.recordSummary("provisional_audio outcome=$outcome reason=$reason " +
+                    "rowsFed=${provisional?.rowsFed ?: 0} chunks=${provisional?.chunksFed ?: 0}")
+        }
         kotlin.coroutines.coroutineContext.ensureActive()
+        val earlyPrep = lifetime.earlyPrep?.resultIfReady()
+        diagnosticRecorder.recordSummary("early_prep offered=${earlyPrep != null} partialChars=${earlyPrep?.partialText?.length ?: 0}")
         return VoiceStageResult.Ready(FinalizedVoiceTurn(transcript, asrTranscript, audioBytes, audioIsComplete,
             recognitionIssue, preparedText, endpointAt, initialActionPlan, sealedNativeAudio?.content,
             sealedNativeAudio?.timing,
-            lifetime.nativeSpeculation?.takeIf { it.consumedEncoder },
-            primedAudio = prepared.primedAudio?.takeIf { sealedNativeAudio != null }))
+            lifetime.nativeSpeculation?.takeIf { it.consumedEncoder }, earlyPrep,
+            provisionalSession, provisional?.expectedPrompt,
+            provisional?.rowsFed ?: 0, provisional?.chunksFed ?: 0,
+            provisional?.deadReason ?: if (provisionalSession == null && provisional != null) "provisional_session_unavailable" else null,
+            provisional?.let { it::previewIsStillCurrent } ?: { false }))
     }
 }

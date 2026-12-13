@@ -31,7 +31,7 @@ class VoiceTurnTelemetryTest {
 
     private fun telemetry(captionAsrEnabled: Boolean, capture: PipelineBenchmarkCapture) =
         VoiceTurnTelemetry("turn-1", "conversation-1", AsrEngine.WHISPER, TtsEngine.PIPER_NORTHERN,
-            captionAsrEnabled, capture, VoiceTurnTrace("turn-1"), null,
+            captionAsrEnabled, capture, VoiceTurnTrace("turn-1"),
             DiagnosticRecorder(preferences("diagnostics")), AsrComparisonStore(preferences("asr")),
             TtsComparisonStore(preferences("tts")))
 

@@ -22,7 +22,7 @@ data class EmbeddingAcquisition(val installed: Boolean, val reused: Boolean, val
  * carry payload or URL text.
  */
 class EmbeddingModelStore(
-    private val modelDirectory: File,
+    val modelDirectory: File,
     private val transfer: EmbeddingTransfer,
 ) {
     fun fileFor(spec: EmbeddingModelSpec): File = File(modelDirectory, spec.fileName)

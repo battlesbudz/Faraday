@@ -43,6 +43,7 @@ for the decision to keep package/collaborator boundaries before adding build mod
 | `work/ProcessConversationAdmission` | One shared atomic admission owner for conversation and model-file operations; `ConversationWork` is its compatibility view |
 | `conversation/ConversationCoordinator` | Typed invocation admission, ordered stages and exact returned child-job cleanup; native resource release waits for this job |
 | `conversation/FrontDoorClassifier` | EmbeddingGemma classification head, nonblocking warmup and fail-open tool-routing verdict; exact-approval veto and completion-claim guard remain in generation |
+| `conversation/EarlyTurnPrepper` | Best-effort parallel approved-memory snapshot and FrontDoor work on admitted partial voice transcripts; final-turn matching gates all consumption |
 | `conversation/PromptSurfaceGovernance` | Prompt template placeholder and system/tool separation checks, plus pinned source-byte inventory validation; prompt assembly stays in the existing conversation seams |
 | `voice/JarvisModelSetupWorker` | Foreground WorkManager download/setup surviving activity recreation and backgrounding |
 | `memory/AndroidMemoryOs` | Process access to private SQLite memory/source storage and archive-expiry maintenance |
@@ -129,11 +130,13 @@ caption stream without a new final decode; short, quiet, playback-tail-risk,
 segmented and busy cases keep final ASR. The same serialized close returns its
 one recognizer lease before authoritative reply-interruption probes. No detached
 caption owner is introduced, and this caption-retirement path does not itself
-change endpointing. Endpoint authority for the conversation captures and for
-the reply/barge-in capture is the REFERENCE turn-stop policy (`TurnStopPolicy`
-in `AudioTurnCapture.kt`): the Smart Turn analyzer's COMPLETE is the only
-verdict-based endpoint, an undecided turn stays open until the 5s turn-stop
-backstop, and with no analyzer the plain speech-timeout window decides. See the
+change endpointing. Endpoint authority for conversation captures and for the
+reply/barge-in capture is the fused `DEADLINE` policy (`TurnStopPolicy` in
+`AudioTurnCapture.kt`): sane Smart Turn probability and adaptive transcript
+completeness can end at the 300 ms floor, while unresolved/conflicting signals
+wait through the 600 ms ceiling. Strong-negative evidence then continues the
+turn with the existing classified-quiet protection; absent evidence ends at
+the ceiling. Non-DEADLINE captures retain legacy arbitration. See the
 [idle-caption contract](../verification/idle-native-caption-finalization-2026-10-09.md).
 
 A turn prepares bounded history, memory and references, chooses a validated action
@@ -154,12 +157,13 @@ playback evidence; unplayed generated text must not become heard conversation co
 | `ai/` | Model catalog/compatibility, LiteRT adapters, prompt/context policies and supplied/network references | `ModelCatalog`, `ModelStore`, `LiteRtLmEngine`, `ConversationPromptBuilder`, `TurnOrchestrator` |
 | `ai/storage/` | Download transport, hash/integrity and Android Downloads lookup | `ModelDownloader`, `ModelFileHash`, `DownloadedModelLookup` |
 | `chat/` | Persistent threads, shared context and display/speech text formatting | `ConversationHistory`, `ShortTermConversationContext`, `AssistantText` |
-| `voice/` | Capture/ASR, turn timing, wake/interruption, call resource leases, synthesis/playback and saved call evidence | `AudioTurnCapture`, `VoiceCallResources`, `VoiceSession`, `PiperVoiceOutput` |
+| `voice/` | Capture/ASR, turn timing, wake/interruption, call resource leases, synthesis/playback and saved call evidence; `ProvisionalAudioPrefill` owns a guest prefill and ordered provisional-row lifetime for eligible fresh direct-audio turns | `AudioTurnCapture`, `GemmaStreamingAudioCapture`, `ProvisionalAudioPrefill`, `VoiceCallResources`, `VoiceSession`, `PiperVoiceOutput` |
 | `voice/speaker/` | Enrolled speaker profile storage, WAV/PCM decoding, embedding comparison and enrollment controller; call turns, chat dictation and barge confirmations consume the shared decision policy | `SpeakerGate`, `SpeakerGatePolicy`, `SpeakerProfileStore`, `SpeakerEnrollmentController` |
-| `voice/smartturn/` / `CaptureShadowObserver` / `SmartTurnBenchmarkTelemetry` | Default-on installed-model native endpoint control; one retained worker, bounded immutable PCM and current-pause verdicts; serialized ready events can shorten COMPLETE or hold CONTINUE within a bound; capture-first follow-ups still require exact old-reply drain; ASR-text mode unchanged | `SmartTurnCallOwner`, `SmartTurnCaptureObserver`, `SmartTurnEndpointPolicy`, `NativeSmartTurnBackend` |
-| `ai/audio/` and native audio capture | Pinned local graph reconstruction, immutable artifact leases and bounded PCM-to-native worker; sealed inputs enter ordinary Conversation | `GemmaStreamingArtifactStore`, `WeightlessEncoderRecipe`, `RetainedPcmEncoderWorker`, `GemmaStreamingAudioCapture` |
+| `voice/smartturn/` / `CaptureShadowObserver` / `SmartTurnBenchmarkTelemetry` | Installed-model endpoint observation through one retained worker and bounded immutable PCM; DEADLINE captures fuse sane current-pause probability with adaptive transcript completeness between 300 ms and 600 ms, while legacy arbitration and ASR-text mode stay unchanged; capture-first follow-ups still require exact old-reply drain | `SmartTurnCallOwner`, `SmartTurnCaptureObserver`, `SmartTurnEndpointPolicy`, `NativeSmartTurnBackend` |
+| `ai/audio/` and native audio capture | Pinned local graph reconstruction, immutable artifact leases and bounded PCM-to-native worker; sealed inputs remain authoritative, and `projectedRows()` supplies the final matrix for the guest prefill path | `GemmaStreamingArtifactStore`, `WeightlessEncoderRecipe`, `RetainedPcmEncoderWorker`, `GemmaStreamingAudioCapture` |
 | `voice/comparison/` | Explicit live comparison trial data; does not replace normal turn ownership | `LiveComparison` |
 | `actions/` | Strict action contracts, complete plans, authority/approval, Android effects and durable journals | `ActionTurnPlan`, `ActionTurnRunner`, `JournaledActionPipeline`, `AndroidMobileActionExecutor` |
+| `actions/ToolFolders.kt` | Owns the fixed model-visible tool bundles and pure per-turn picker; direct-audio conversation setup filters the already runtime-gated catalog, and the certified folder stays fixed through turn retries. | `ToolFolders`, `ToolFolder` |
 | `actions/ActionControlPolicy.kt` | Shared app-control approval classes and D-05 enforcement contract consumed by action admission, dispatch, external-agent access and conversation routing. |
 | `actions/OperatedActionDeclaration.kt` | Operated-action declarations (S12): per-tool risk, approval class, target/content fields, batchability, routability, off-screen eligibility and D-10 single-task concurrency, attached to the existing catalog; an action without a complete declaration cannot register. |
 | `display/` | Helper-owned operated display identity/create/move/release and read-frame pull channel, 10 fps / 360 px single-slot mailbox and watch-surface bitmap feed, focus and lifecycle events, main-screen-untouched assertion, `specialUse` operated-task foreground service with Pause / Stop / hand-back controls, watch surface with in-place approval decisions and high-importance approval notification, launch SessionReconciler sweep (displays, locks, runner records, in order). |
@@ -167,7 +171,7 @@ playback evidence; unplayed generated text must not become heard conversation co
 | `actions/TaskOutcomeContracts.kt` | Outcome-classification and evidence-ledger contracts (B10 Phase 0): stable DONE/PARTIAL/NOT_POSSIBLE/UNKNOWN labels, produced-evidence-only ledger interface, and async delivery-neutral classification sink; the acting model's say-so is never evidence. |
 | `eval/` | Explicit local-model fixture checks through exclusive model admission and checked engine teardown; exact file/suite-bound reports; never Android side-effect dispatch | `ToolReliabilityBenchmark`, `LiteRtLmToolCallRunner`, `ToolReliabilityFixtures`, `ToolReliabilityScorer`, `ReliabilityReportStore` |
 | `memory/` | Memory policy, captured facts (immediate commit since 2026-11-01; no user approval step), source archives, SQLite/migration, retrieval and delivery validity; embedding projection (rebuildable vectors stamped by content fingerprint, model and dimension) reconciled from the canonical ledger; hybrid recall and embedding-model setup/sync; nightly dream synthesis (journal + watermark, similarity grouping, LLM judge under a deterministic gate, create-only commits, episodic extraction) | `ConversationMemory`, `MemoryFactSegmenter`, `MemoryOs`, `SQLiteMemoryStore`, `MemoryDeliveryFence`, `MemoryEmbeddingIndexer`, `SQLiteMemoryVectorStore`, `MemoryHybridRetrieval`, `MemoryEmbeddingSetupController`, `MemoryEmbeddingSyncScheduler`, `MemoryDreamPass`, `MemoryDreamGrouping`, `MemoryDreamJudge`, `MemoryDreamGate`, `MemoryDreamExtraction`, `MemoryDreamJournal`, `MemoryDreamWorker` |
-| `diagnostics/` | Per-reply latency, production benchmark capture/journals/exports and bounded diagnostic evidence | `PipelineBenchmarks`, `ReplyCaptureBenchmark`, `PipelineBenchmarkCapture`, `AndroidPipelineBenchmarkStore`, `DiagnosticRecorder`, `ConversationMetricsExport`, `PipelineBenchmarkTextExport` |
+| `diagnostics/` | Per-reply latency, production benchmark capture/journals/exports and bounded diagnostic evidence, including persisted LiteRT-LM requested-backend outcomes | `PipelineBenchmarks`, `ReplyCaptureBenchmark`, `PipelineBenchmarkCapture`, `AndroidPipelineBenchmarkStore`, `DiagnosticRecorder`, `EngineBackendLog`, `ConversationMetricsExport`, `PipelineBenchmarkTextExport` |
 | `presentation/` | Model setup operations through a narrow session port; durable download work identity | `ModelSetupOperations`, `ModelSetupContract` |
 | `ui/` | Compose screens, model presentation, call overlay, attachments, task/memory panels and evidence exports | `JarvisApp`, `ModelSetupState`, `ModelSelectionSection`, `ConversationScreen`, `VoiceCallScreen`, `MemoryScreen`, `ConversationMetricsControls` |
 | `assistant/` | Android default-assistant integration entry points | `JarvisInteractionService`, `JarvisRecognitionService` |
@@ -184,7 +188,7 @@ unfinished drafts do not authorize effects.
 | --- | --- |
 | Admit/sequence | `VoiceTurnRunner`: one active turn, typed queue claim, ordered stages, bounded error/rearm policy |
 | Typed input | `TypedVoiceInputStage` and `VoiceTypedInputOwnership`: final queued message, exact native child and claim/terminal handoff |
-| Prepare | `VoiceTurnPreparation`: acquire/reuse selected native/model/microphone/output/prefill/capture resources |
+| Prepare | `VoiceTurnPreparation`: acquire/reuse selected native/model/microphone/output/prefill/capture resources and submit admitted partial transcripts to `EarlyTurnPrepper` |
 | Recognize | `VoiceTurnRecognition`: endpoint, echo, captions and controls become final recognition/audio/action evidence |
 | Accepted follow-up | `AcceptedVoiceFollowupStage`: bounded capture/report pump; process `AcceptedVoiceActionCoordinator` retains the accepted tasks |
 | Ordinary reply | `OrdinaryVoiceReplyStage`: frozen conversation dispatch, valid-memory token/TTS delivery and final direct-audio caption update |
@@ -259,8 +263,8 @@ inputs and narrow collaborators, not the process runtime.
 
 | Stage | Owner and boundary |
 | --- | --- |
-| Route | `ConversationRouting`: complete literal actions, status and integrity before memory/lookup; classifier verdict supplements NotAction routing; consults prepared voice speaker action eligibility before the operated-task starter; returns `RoutedConversation` or a terminal reply |
-| Context | `ConversationContextPreparation`: approved memory snapshot, cutoff/capture/recall and reference context; returns `PreparedConversation` |
+| Route | `ConversationRouting`: complete literal actions, status and integrity before memory/lookup; classifier verdict supplements NotAction routing and consults prepared voice speaker action eligibility before the operated-task starter, consuming early work only when `EarlyPrepMatch` accepts the final transcript; returns `RoutedConversation` or a terminal reply |
+| Context | `ConversationContextPreparation`: approved memory snapshot, cutoff/capture/recall and reference context; matching early snapshots re-enter the same adoption/fence path; returns `PreparedConversation` |
 | Session/prompt | `ConversationModelSession`: resident engine/context budget and bounded summary; `ConversationPrompt`: assembled prompt/compaction policy |
 | Generate | `ConversationGeneration`: selected multimodal input, safe stream/draft, front-door tool proposals and completion honesty guard, strict native-tool receipt compatibility; returns `ConversationDraft` |
 | Recover | `ConversationRecovery`: bounded read-only factuality/reference/repetition work; cannot admit phone effects |

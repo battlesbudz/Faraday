@@ -19,6 +19,7 @@ import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkProvenance
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkSubmission
 import com.battlesbudz.jarvis.v2.memory.MemoryDeliveryFence
+import com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -99,11 +100,20 @@ class AudioAccessRefusalTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.UNKNOWN
         override fun inputContextDescription() = "fake"
         override var toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools.add(enabled)
             val changed = toolsEnabled != enabled
             toolsEnabled = enabled
             return changed
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
+            if (liveConversationModeTag == mode) return false
+            setToolsEnabled(mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO)
+            liveConversationModeTag = mode
+            return true
         }
         private fun result(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
             requests.add(Request(prompt, audio, benchmarkPurpose))
@@ -166,10 +176,14 @@ class AudioAccessRefusalTest {
             GenerationResult(REFUSAL_ONE, 1, null),
             GenerationResult("A fresh answer.", 1, null)))
         val draft = generate(backend, audio)
-        assertEquals(1, backend.requests.size)
-        assertTrue(backend.requests.single().audio === audio)
+        assertEquals(3, backend.requests.size)
+        assertTrue(backend.requests.all { it.audio === audio })
+        assertTrue(backend.requests.last().prompt.contains("IS attached to this message"))
+        assertFalse(backend.requests.last().prompt.contains(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
+        assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
         assertEquals(listOf(true), backend.tools)
-        assertEquals("I couldn't verify the requested phone actions.", draft.actionResultMessage)
+        assertEquals("A fresh answer.", draft.generated.text)
+        assertNull(draft.actionResultMessage)
     }
 
     @Test fun firstGenerationRefusalIsRegeneratedWithAudio() = runBlocking {
@@ -192,8 +206,9 @@ class AudioAccessRefusalTest {
         assertEquals(2, backend.requests.size)
         assertTrue(backend.requests.all { it.audio === audio })
         assertTrue(backend.requests.last().prompt.contains("IS attached to this message"))
+        assertFalse(backend.requests.last().prompt.contains(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST))
         assertEquals(PipelineBenchmarkPurpose.RETRY, backend.requests.last().purpose)
-        assertEquals(listOf(true, false), backend.tools)
+        assertEquals(listOf(true), backend.tools)
         assertEquals("What don't you want, sir? Tell me and I will stop.", draft.generated.text)
         assertNull(draft.actionResultMessage)
     }
@@ -301,7 +316,15 @@ class AudioAccessRefusalTest {
             backend, reply, "original submitted prompt", null, directAudio,
             AssistantStreamFilter(gate::accept), null,
             ConversationInferenceTelemetry(invocation, callbacks, reply, diagnostics))
-            .also { it.audioRefusalStreamGate = gate }
+            .also {
+                it.audioRefusalStreamGate = gate
+                it.certifiedNativeMode = if (directAudio)
+                    com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO
+                else com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
+                it.certifiedToolFolder = if (directAudio)
+                    com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+                else com.battlesbudz.jarvis.v2.actions.ToolFolder.FAILOPEN_ALL
+            }
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String): String? = null
             override fun isInsufficientAnswer(answer: String) = answer.isBlank()
@@ -323,9 +346,22 @@ class AudioAccessRefusalTest {
         override var benchmarkPurpose = PipelineBenchmarkPurpose.ANSWER
         override fun inputContextDescription() = "fake"
         override val toolsEnabled = false
+        override var liveConversationModeTag: com.battlesbudz.jarvis.v2.ai.NativeConversationMode? = null
+        override var liveToolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder? = null
         override suspend fun setToolsEnabled(enabled: Boolean): Boolean {
             tools += enabled
             return false
+        }
+        override suspend fun ensureMode(mode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode,
+                                        toolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder): Boolean {
+            if (liveConversationModeTag == mode && liveToolFolder == toolFolder) return false
+            val enabled = mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE ||
+                mode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.DIRECT_AUDIO &&
+                toolFolder != com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT
+            setToolsEnabled(enabled)
+            liveConversationModeTag = mode
+            liveToolFolder = toolFolder
+            return true
         }
         private fun next(prompt: String, audio: ByteArray?, emit: (String) -> Unit): GenerationResult {
             requests += Request(prompt, audio)
@@ -351,7 +387,9 @@ class AudioAccessRefusalTest {
         assertEquals(1, f.backend.requests.size)
         assertSame(audio, f.backend.requests.single().audio)
         assertTrue(f.backend.requests.single().prompt.contains("IS attached to this message"))
+        assertFalse(f.backend.requests.single().prompt.contains(GemmaAudioInputPolicy.REQUEST))
         assertEquals(listOf(false), f.backend.tools)
+        assertEquals(com.battlesbudz.jarvis.v2.actions.ToolFolder.CHAT, f.backend.liveToolFolder)
         assertEquals(1, f.resets)
         assertEquals("A fresh answer.", draft.cleanedResponse)
     }
@@ -365,6 +403,7 @@ class AudioAccessRefusalTest {
         assertEquals(1, f.backend.requests.size)
         assertSame(audio, f.backend.requests.single().audio)
         assertTrue(f.backend.requests.single().prompt.contains("IS attached to this message"))
+        assertFalse(f.backend.requests.single().prompt.contains(GemmaAudioInputPolicy.REQUEST))
         assertEquals(AudioAccessRefusal.FALLBACK, draft.cleanedResponse)
     }
 

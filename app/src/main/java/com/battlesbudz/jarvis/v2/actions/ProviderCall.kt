@@ -87,16 +87,20 @@ class ProviderDispatcher(
 ) {
     private val sourceAccess = ToolSourceAccess(ledger)
 
+    /** The model-exposure denial when [caller] is the model and model exposure is off, else null. */
+    private fun modelExposureDenial(caller: ProviderCallerKind): ProviderCallResult? =
+        if (caller == ProviderCallerKind.MODEL && !ProviderExposure.MODEL_EXPOSURE_ENABLED) {
+            ProviderCallResult.TypedError(ProviderErrorCode.DENIED_PERMISSION,
+                "Provider tools are not available to the model in this build.")
+        } else null
+
     /** Resolve a model-visible alias, then dispatch. Unknown aliases never guess. */
     fun dispatchByAlias(
         alias: String,
         arguments: Map<String, Any?> = emptyMap(),
         caller: ProviderCallerKind = ProviderCallerKind.INTERNAL
     ): ProviderCallResult {
-        if (caller == ProviderCallerKind.MODEL && !ProviderExposure.MODEL_EXPOSURE_ENABLED) {
-            return ProviderCallResult.TypedError(ProviderErrorCode.DENIED_PERMISSION,
-                "Provider tools are not available to the model in this build.")
-        }
+        modelExposureDenial(caller)?.let { return it }
         return when (val resolution = appFunctions.aliasRegistry.resolve(alias)) {
             is AliasResolution.Resolved -> {
                 val binding = resolution.binding
@@ -114,10 +118,7 @@ class ProviderDispatcher(
         call: ProviderCall,
         caller: ProviderCallerKind = ProviderCallerKind.INTERNAL
     ): ProviderCallResult {
-        if (caller == ProviderCallerKind.MODEL && !ProviderExposure.MODEL_EXPOSURE_ENABLED) {
-            return ProviderCallResult.TypedError(ProviderErrorCode.DENIED_PERMISSION,
-                "Provider tools are not available to the model in this build.")
-        }
+        modelExposureDenial(caller)?.let { return it }
         val meta = lookupMeta(call)
             ?: return ProviderCallResult.TypedError(ProviderErrorCode.NOT_FOUND,
                 "Unknown provider function '${call.functionId}' on '${call.provider.id}'.")

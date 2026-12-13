@@ -16,7 +16,7 @@ internal class SmartTurnCallOwner(
 
     @Synchronized fun beginCapture(
         expectedCallId: String, turnId: String, captureGeneration: Long,
-        enabled: Boolean, model: File?, telemetry: SmartTurnTelemetry,
+        model: File?, telemetry: SmartTurnTelemetry,
         ownerIsCurrent: () -> Boolean, admissionBlocker: () -> String?,
         observeCapture: Boolean = true,
         endpointEnabled: Boolean = false,
@@ -28,7 +28,7 @@ internal class SmartTurnCallOwner(
             evidence.configuration("smart_turn_mode", "owner_not_current"); return null
         }
         if (disposed) { evidence.configuration("smart_turn_mode", "runtime_disposed"); return null }
-        if (callId != null && (callId != expectedCallId || !enabled || model == null)) revoke()
+        if (callId != null && (callId != expectedCallId || model == null)) revoke()
         if (closing) {
             if (shadow?.awaitClosed(0) == false) {
                 evidence.configuration("smart_turn_mode", "unavailable_previous_owner_draining")
@@ -36,14 +36,13 @@ internal class SmartTurnCallOwner(
             }
             shadow = null; callId = null; closing = false
         }
-        if (!enabled || model == null || !ownerIsCurrent()) {
-            evidence.configuration("smart_turn_mode", if (!enabled) "disabled" else if (model == null) "model_unavailable" else "owner_not_current")
+        if (model == null || !ownerIsCurrent()) {
+            evidence.configuration("smart_turn_mode", if (model == null) "model_unavailable" else "owner_not_current")
             return null
         }
         observer?.close()
         observer = null
-        // Already sealed follow-ups need no observer. Still apply disable, unavailable
-        // model and changed-call revocation above, while retaining a valid call worker.
+        // Already sealed follow-ups need no observer while retaining a valid call worker.
         if (!observeCapture) {
             evidence.configuration("smart_turn_mode", "ineligible_sealed_capture")
             return null

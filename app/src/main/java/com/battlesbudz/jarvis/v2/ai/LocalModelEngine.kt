@@ -10,6 +10,8 @@ interface LocalModelEngine {
     suspend fun generate(prompt: String, onToken: (String) -> Unit): GenerationResult
 }
 
+enum class GenerationCompletion { COMPLETE, EMPTY }
+
 data class GenerationResult(
     val text: String,
     val timeToFirstTokenMs: Long,
@@ -23,7 +25,10 @@ data class GenerationResult(
     val nativeSubmitMs: Long? = null,
     /** First native message callback of any kind, including tool/control output. */
     val firstCallbackMs: Long? = null
-)
+) {
+    val completion: GenerationCompletion
+        get() = if (text.isBlank() && toolCalls.isEmpty()) GenerationCompletion.EMPTY else GenerationCompletion.COMPLETE
+}
 
 
 data class ToolCall(val name: String, val arguments: String)

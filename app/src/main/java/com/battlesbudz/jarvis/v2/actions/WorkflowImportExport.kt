@@ -72,7 +72,7 @@ fun reviewWorkflowManifest(json: String, caps: DeviceCapabilities): ImportReview
         if (manifest.documentation.isNotBlank()) appendLine(manifest.documentation)
         if (manifest.setupBindings.isNotEmpty())
             appendLine("${manifest.setupBindings.size} value(s) were redacted by the sender and need filling in before enabling.")
-        if (!ready(missingTools, missingScopes, runtimeProblems))
+        if (missingTools.isNotEmpty() || missingScopes.isNotEmpty() || runtimeProblems.isNotEmpty())
             appendLine("Missing on this device: " + listOf(
                 missingTools.map { "tool ${it.name} (v${it.minVersion})" },
                 missingScopes.map { "scope $it" },
@@ -81,9 +81,6 @@ fun reviewWorkflowManifest(json: String, caps: DeviceCapabilities): ImportReview
     }
     return ImportReview(manifest, missingTools, missingScopes, runtimeProblems, manifest.setupBindings, preview)
 }
-
-private fun ready(missingTools: List<ToolContract>, missingScopes: List<String>, runtimeProblems: List<String>) =
-    missingTools.isEmpty() && missingScopes.isEmpty() && runtimeProblems.isEmpty()
 
 /**
  * The script runtime a manifest actually needs. The declared top-level

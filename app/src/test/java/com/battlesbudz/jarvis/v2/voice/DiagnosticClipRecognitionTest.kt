@@ -10,7 +10,6 @@ class DiagnosticClipRecognitionTest {
         val audio = ByteArrayOutputStream()
         var closed = false
         var finished = false
-        override fun prepareForBoundedProbe(maxAudioMs: Long): String = error("Not a four-second interruption probe")
         override fun accept(pcm: ByteArray): String = error("Partial decode must be disabled")
         override fun accept(pcm: ByteArray, allowPartial: Boolean): String {
             check(!allowPartial)

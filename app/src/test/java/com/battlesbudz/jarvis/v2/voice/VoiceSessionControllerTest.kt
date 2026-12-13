@@ -9,8 +9,8 @@ class VoiceSessionControllerTest {
     @Test fun finalGemmaCaptionReplacesOnlyItsPairedUserEntry() {
         val controller = VoiceSessionController(MemoryStore())
         val call = controller.beginCall()
-        controller.appendTranscript("You", "What do you think of thinking?")
-        controller.beginReply(call.id, "audio-reply")
+        controller.appendTranscript("You", "What do you think of thinking?", captureId = "capture-n")
+        controller.beginReply(call.id, "audio-reply", captureId = "capture-n")
         controller.updateReplyText(call.id, "audio-reply", "An answer", finished = true)
         controller.appendTranscript("You", "A newer request")
         assertTrue(controller.updateUserTranscriptForReply(call.id, "audio-reply", "What do you think of vaping?"))
@@ -18,7 +18,7 @@ class VoiceSessionControllerTest {
         assertEquals("What do you think of vaping?", controller.currentTranscript()[0].text)
         assertEquals("A newer request", controller.currentTranscript()[2].text)
         assertFalse(controller.updateUserTranscriptForReply(call.id, "audio-reply", VoiceTranscriptResolver.UNTRANSCRIBED,
-            expectedText = "voice request"))
+            expectedText = GemmaAudioInputPolicy.PENDING_TRANSCRIPT))
         assertEquals("What do you think of vaping?", controller.currentTranscript()[0].text)
         assertFalse(controller.updateUserTranscriptForReply("wrong-call", "audio-reply", "wrong"))
         assertFalse(controller.updateUserTranscriptForReply(call.id, "wrong-reply", "wrong"))
@@ -29,13 +29,35 @@ class VoiceSessionControllerTest {
     @Test fun unavailableCaptionReplacesOnlyStillPendingPairedMessage() {
         val controller = VoiceSessionController(MemoryStore())
         val call = controller.beginCall()
-        controller.appendTranscript("You", "voice request")
-        controller.beginReply(call.id, "pending-audio-reply")
+        controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "capture-n")
+        controller.beginReply(call.id, "pending-audio-reply", captureId = "capture-n")
         assertTrue(controller.updateUserTranscriptForReply(call.id, "pending-audio-reply", VoiceTranscriptResolver.UNTRANSCRIBED,
-            expectedText = "voice request"))
+            expectedText = GemmaAudioInputPolicy.PENDING_TRANSCRIPT))
         assertEquals(VoiceTranscriptResolver.UNTRANSCRIBED, controller.currentTranscript().first().text)
         assertFalse(controller.updateUserTranscriptForReply(call.id, "pending-audio-reply", "late failure",
-            expectedText = "voice request"))
+            expectedText = GemmaAudioInputPolicy.PENDING_TRANSCRIPT))
+    }
+
+    @Test fun lateCaptionForCaptureNNeverRewritesCaptureNPlusOne() {
+        val controller = VoiceSessionController(MemoryStore())
+        val call = controller.beginCall()
+        controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "N")
+        controller.beginReply(call.id, "reply-N", captureId = "N")
+        val ticket = controller.captionTicket(call.id, "reply-N", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, "N")!!
+        controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "N+1")
+        controller.beginReply(call.id, "reply-N+1", captureId = "N+1")
+        assertEquals(null, controller.commitCaption(ticket, "unverified machine caption", { true }))
+        assertEquals(GemmaAudioInputPolicy.PENDING_TRANSCRIPT,
+            controller.currentTranscript().first { it.captureId == "N+1" }.text)
+    }
+
+    @Test fun captionCommitRejectsMismatchedCaptureIdentity() {
+        val controller = VoiceSessionController(MemoryStore())
+        val call = controller.beginCall()
+        controller.appendTranscript("You", GemmaAudioInputPolicy.PENDING_TRANSCRIPT, captureId = "capture-a")
+        controller.beginReply(call.id, "reply-a", captureId = "capture-a")
+        assertEquals(null, controller.captionTicket(call.id, "reply-a", GemmaAudioInputPolicy.PENDING_TRANSCRIPT,
+            "capture-b"))
     }
 
     @Test fun lateModelLoadCannotReviveAnEndedOrReplacementCall() {
@@ -129,6 +151,36 @@ class VoiceSessionControllerTest {
         assertEquals(VoiceTaskState.INTERRUPTED, ended.taskStatus?.state)
         assertFalse(ended.transcript.last().complete)
         assertEquals(VoiceSessionState.PASSIVE_LISTENING, controller.state.value)
+    }
+
+    @Test fun interruptedBlankReplySlotGetsTerminalNonblankText() {
+        val controller = VoiceSessionController(MemoryStore())
+        val call = controller.beginCall()
+        controller.beginReply(call.id, "empty-reply", "capture-empty")
+        val ended = controller.interrupt()
+        val reply = ended.transcript.single { it.replyId == "empty-reply" }
+        assertTrue(reply.generationComplete)
+        assertEquals(VoiceSessionController.EMPTY_REPLY_FALLBACK, reply.text)
+    }
+
+    @Test fun partialReplyQuestionIsNotUsedAsRecentRequestAfterNewerTurn() {
+        val controller = VoiceSessionController(MemoryStore())
+        val call = controller.beginCall()
+        controller.appendTranscript("You", "unverified machine caption placeholder", captureId = "N")
+        controller.beginReply(call.id, "reply-N", "N")
+        controller.updateReplyText(call.id, "reply-N", "partial", finished = false)
+        controller.appendTranscript("You", "newer question", captureId = "N+1")
+        val context = controller.conversationContext().joinToString("\n") { it.text }
+        assertFalse(context.contains("unverified machine caption placeholder"))
+        assertTrue(context.contains("newer question"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun finishedReplyCannotBeBlank() {
+        val controller = VoiceSessionController(MemoryStore())
+        val call = controller.beginCall()
+        controller.beginReply(call.id, "reply")
+        controller.updateReplyText(call.id, "reply", "", finished = true)
     }
 
     @Test

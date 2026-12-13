@@ -42,7 +42,6 @@ internal class FinalWhisperFarewellSnapshot private constructor(
             val eligible = owner.callId.isNotBlank() && owner.turnId.isNotBlank() &&
                 currentOwner == owner && isWhisper && finalAsrStatus == "finalized" &&
                 captionFinalizationReason.isNotBlank() && captionFinalizationReason != "not_attempted" &&
-                !captionFinalizationReason.startsWith("clean_native_idle") &&
                 recognitionIssue == null && !rejectedByPlaybackEcho && transcript.isNotBlank()
             val farewell = transcript.takeIf { eligible && VoiceCallPolicy.isGoodbye(it) }
             return FinalWhisperFarewellSnapshot(owner, farewell)

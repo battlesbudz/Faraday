@@ -18,4 +18,5 @@ class MicrophoneInterruptionPolicy(private val quietMs: Long = 3000) {
         }
         return interrupted
     }
+    fun reset() { interrupted = false; quietSince = null }
 }

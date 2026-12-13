@@ -13,9 +13,7 @@ class AssistantStreamFilter(
 
     fun accept(chunk: String) {
         if (chunk.isEmpty()) return
-        if (suppressControl) {
-            return
-        }
+        if (suppressControl) return
         if (decided) {
             emit(chunk)
             return

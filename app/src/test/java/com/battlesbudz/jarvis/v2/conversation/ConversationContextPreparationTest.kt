@@ -30,11 +30,18 @@ class ConversationContextPreparationTest {
         var captureReads = 0
         var cutoffReads = 0
         var packet = "approved packet"
+        val cappedCalls = mutableListOf<Triple<String, Int, Int>>()
         val snapshotBudgets = mutableListOf<Int>()
+        var snapshotCalls = 0
         override fun approvedSnapshot(query: String, maxChars: Int): MemoryTurnContext? {
             snapshotBudgets.add(maxChars)
+            snapshotCalls++
             return if (available) MemoryTurnContext(packet, "token", query, null, 1,
                 hasApprovedMemories = true, currentEpoch = { 1 }) else null
+        }
+        override fun approvedSnapshotCapped(query: String, maxChars: Int, maxEntryChars: Int): MemoryTurnContext? {
+            cappedCalls.add(Triple(query, maxChars, maxEntryChars))
+            return approvedSnapshot(query, maxChars)
         }
         override fun adopt(context: MemoryTurnContext) = changed.also { adoptions++ }
         override fun clearNativeToken() { tokenCleared = true }
@@ -74,7 +81,7 @@ class ConversationContextPreparationTest {
             val finalPrompt = ConversationPrompt(builder, true, { model.contextTokens }, { reply.memoryContext })
             val request = ConversationTurnRequest(requestText, null,
                 listOf(ChatEntry("You", "nominal voice seed that is not post-cutoff authority")),
-                "conversation", false, false, true, true, false, null, null, false, null)
+                "conversation", false, false, true, true, null, null, false)
             val router = ConversationRouting({ currentHistory }, TurnOrchestrator(ReferenceGroundingClient()),
                 models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}))
             val actions = ConversationActions({ error("No action executor in direct audio") },
@@ -85,13 +92,17 @@ class ConversationContextPreparationTest {
             val prepared = requireNotNull(stage.prepare(request, routed, reply, finalPrompt, limit) { ticket, _ -> bound.add(ticket) })
             val history = models.prepareHistory(prepared.history, prepared.memoryHistoryInvalidated,
                 finalPrompt.pendingSize(requestText, null, prepared.history, prepared.referenceContext), limit)
-            return finalPrompt.assemble(requestText, null, history, !models.hasContext,
+            val assembled = finalPrompt.assemble("", null, history, !models.hasContext,
                 routed.plan.activeSubject, routed.plan.resolvedQuestion, prepared.referenceContext, limit).text
+            // Match ConversationInput's direct-audio native submission: the
+            // preview is compared to submitted user text, not the full
+            // persona/system prompt that the engine strips before inference.
+            return com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.directAudioUserText(assembled)
         }
         suspend fun prepare(text: String, plan: TurnPlan = TurnPlan(TurnKind.NORMAL_CHAT),
                             history: List<ChatEntry> = listOf(ChatEntry("You", "old retained context"))) = stage.prepare(
             ConversationTurnRequest(text, null, emptyList(), "conversation", false, false, false,
-                false, false, null, null, false, null),
+                false, null, null, false),
             RoutedConversation(history, plan, ActionTurnPlan.NotAction, null),
             reply, prompt, 10_000, { ticket, _ -> bound.add(ticket) })
     }
@@ -120,13 +131,53 @@ class ConversationContextPreparationTest {
             f.models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}),
             frontDoor = { current, previous -> seen.add(current to previous); cold })
         val request = ConversationTurnRequest("Send a message to Andrea saying testing", null, emptyList(),
-            "conversation", false, false, false, false, false, null, null, false, null)
+            "conversation", false, false, false, false, null, null, false)
         val actions = ConversationActions({ error("No Android executor") }, { _, _ -> error("No action admission") },
             { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
         val routed = requireNotNull(router.route(request, f.reply, actions) {})
         assertTrue(routed.actionPlan is ActionTurnPlan.NotAction)
         assertSame(cold, routed.frontDoor)
         assertEquals(listOf(request.prompt to "new topic"), seen)
+    }
+
+    @Test fun matchingEarlyFrontDoorIsConsumedAndDivergedEarlyVerdictIsReclassified() = runBlocking {
+        val f = Fixture()
+        val early = FrontDoorVerdict(FrontDoorDecision("CHAT", .1, .1, .8,
+            false, false, true, false, false), false, "early")
+        val seen = mutableListOf<String>()
+        val router = ConversationRouting({ f.currentHistory }, TurnOrchestrator(ReferenceGroundingClient()),
+            f.models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}),
+            frontDoor = { current, _ -> seen += current; early })
+        val actions = ConversationActions({ error("No Android executor") }, { _, _ -> error("No action admission") },
+            { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
+        suspend fun route(text: String, partial: String) = router.route(
+            ConversationTurnRequest(text, null, emptyList(), "conversation", false, false, false, false,
+                null, null, false, EarlyTurnPrepResult(partial, null, early, 0, 7, 1)),
+            f.reply, actions) {}
+
+        val matching = requireNotNull(route("what is the weather please", "what is the weather"))
+        assertSame(early, matching.frontDoor)
+        assertTrue(seen.isEmpty())
+        val diverged = requireNotNull(route("what is tomorrow's weather", "what is the weather"))
+        assertSame(early, diverged.frontDoor)
+        assertEquals(listOf("what is tomorrow's weather"), seen)
+    }
+
+    @Test fun matchingEarlyMemorySkipsSnapshotAndDivergedMemoryFetchesAgain() = runBlocking {
+        val f = Fixture()
+        val earlyContext = MemoryTurnContext("early approved", "early-token", "what is the weather",
+            null, 1, hasApprovedMemories = true, currentEpoch = { 1 })
+        suspend fun prepare(text: String, partial: String) {
+            val request = ConversationTurnRequest(text, null, emptyList(), "conversation", false, false,
+                false, false, null, null, false,
+                EarlyTurnPrepResult(partial, earlyContext, null, 3, 0, 1))
+            f.stage.prepare(request, RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT),
+                ActionTurnPlan.NotAction, null), f.reply, f.prompt, 10_000) { ticket, _ -> f.bound.add(ticket) }
+        }
+        prepare("what is the weather?", "what is the weather")
+        assertEquals(0, f.memory.snapshotCalls)
+        prepare("what will the weather be?", "what is the weather")
+        assertEquals(1, f.memory.snapshotCalls)
     }
 
     @Test fun directAudioFrontDoorUsesOnlyFinalAsrAndOrdinaryTurnsKeepPromptRouting() = runBlocking {
@@ -142,17 +193,19 @@ class ConversationContextPreparationTest {
         val actions = ConversationActions({ error("No Android executor") }, { _, _ -> error("No action admission") },
             { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
         fun request(prompt: String, asr: String?, direct: Boolean) = ConversationTurnRequest(
-            prompt, asr, emptyList(), "conversation", false, false, direct, direct, false,
-            null, null, false, asr)
+            prompt, asr, emptyList(), "conversation", false, false, direct, direct,
+            null, null, false)
 
         val voice = request("audio request boilerplate", "Play some music", direct = true)
         val voiceRouted = requireNotNull(router.route(voice, f.reply, actions) {})
         assertSame(cold, voiceRouted.frontDoor)
         assertEquals(listOf("Play some music" to "new topic"), seen)
-        assertTrue(summaries.single().startsWith("Front door verdict label=cold toolsOffered=true"))
+        assertTrue(summaries.single().startsWith("Front door verdict label=cold toolsOffered=false"))
 
         val blank = request("audio request boilerplate", "  ", direct = true)
-        assertNull(requireNotNull(router.route(blank, f.reply, actions) {}).frontDoor)
+        val blankVerdict = requireNotNull(router.route(blank, f.reply, actions) {}).frontDoor
+        assertEquals("caption_gate", blankVerdict?.source)
+        assertFalse(requireNotNull(blankVerdict).toolsOffered)
         assertEquals(1, seen.size)
         val absent = request("audio request boilerplate", null, direct = true)
         assertNull(requireNotNull(router.route(absent, f.reply, actions) {}).frontDoor)
@@ -162,6 +215,33 @@ class ConversationContextPreparationTest {
         val ordinaryRouted = requireNotNull(router.route(ordinary, f.reply, actions) {})
         assertSame(cold, ordinaryRouted.frontDoor)
         assertEquals(listOf("Play some music" to "new topic", "What is the weather?" to "new topic"), seen)
+    }
+
+    @Test fun routeGatesUnverifiedMachineOutputBeforeClassifierAndPassesWordCaptionVerbatim() = runBlocking {
+        val f = Fixture()
+        val seen = mutableListOf<String>()
+        val classifierVerdict = FrontDoorVerdict(
+            FrontDoorDecision("CHAT", .1, .1, .8, false, false, true, false, false),
+            cold = false, source = "classifier")
+        val router = ConversationRouting({ f.currentHistory }, TurnOrchestrator(ReferenceGroundingClient()),
+            f.models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}),
+            frontDoor = { current, _ -> seen += current; classifierVerdict })
+        val actions = ConversationActions({ error("No Android executor") }, { _, _ -> error("No action admission") },
+            { _, _, _, _ -> error("No action dispatch") }, {}, "conversation", { _, _, _ -> })
+        suspend fun route(unverifiedMachineOutput: String): RoutedConversation = requireNotNull(router.route(
+            ConversationTurnRequest("audio-only", unverifiedMachineOutput, emptyList(), "conversation",
+                false, false, true, true, null, null, false), f.reply, actions) {})
+
+        for (unverifiedMachineOutput in listOf("[ [ [ [ [", "[SOUND]", "")) {
+            val routed = route(unverifiedMachineOutput)
+            assertEquals("unverified machine output: $unverifiedMachineOutput", "caption_gate", routed.frontDoor?.source)
+            assertFalse(routed.frontDoor?.toolsOffered ?: true)
+            assertFalse(routed.frontDoor?.actIntended ?: true)
+        }
+        assertTrue("non-word captions must not reach the classifier", seen.isEmpty())
+        val wordCaption = "What's the capital of France?"
+        assertSame(classifierVerdict, route(wordCaption).frontDoor)
+        assertEquals(listOf(wordCaption), seen)
     }
 
     @Test fun adoptedMemoryReloadsPostCutoffHistoryBeforeBuildingPrompt() = runBlocking {
@@ -310,19 +390,24 @@ class ConversationContextPreparationTest {
 
     private fun directAudioRequest() = ConversationTurnRequest(
         com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST, null,
-        emptyList(), "conversation", false, false, true, true, false, null, null, false, null)
+        emptyList(), "conversation", false, false, true, true, null, null, false)
 
     private fun directAudioRouted() = RoutedConversation(emptyList(), TurnPlan(TurnKind.NORMAL_CHAT),
         ActionTurnPlan.NotAction, null)
 
-    @Test fun directAudioPreviewAndPrepareShareTheGeneralMemoryPacketBudget() = runBlocking {
-        val f = Fixture(); f.state.hasContext = false; f.state.characters = 0
-        val limit = ConversationPrompt.contextLimit(f.model.contextTokens, false)
-        f.stage.previewDirectAudio(ConversationPromptBuilder(f.context))
-        val turnPrompt = ConversationPrompt(ConversationPromptBuilder(f.context), true, { null }, { f.reply.memoryContext })
-        assertNotNull(f.stage.prepare(directAudioRequest(), directAudioRouted(), f.reply, turnPrompt, limit) { _, _ -> })
-        assertEquals(listOf((limit / 5).coerceIn(240, 1_200), (limit / 5).coerceIn(240, 1_200)),
-            f.memory.snapshotBudgets)
+    @Test fun directAudioTurnUsesTheCappedVoiceMemoryBudget() = runBlocking {
+        val f = Fixture()
+        val prompt = ConversationPrompt(ConversationPromptBuilder(f.context), true, { null }, { f.reply.memoryContext })
+        val prepared = f.stage.prepare(directAudioRequest(), directAudioRouted(), f.reply, prompt, 10_000) { _, _ -> }
+        assertNotNull(prepared)
+        // Voice turns cap the packet total and each record; other turns keep
+        // the general snapshot (asserted by every pre-existing test here,
+        // whose fixtures record no capped call).
+        assertEquals(listOf(Triple("",
+            ConversationContextPreparation.VOICE_MEMORY_BUDGET_MAX_CHARS,
+            ConversationContextPreparation.VOICE_MEMORY_ENTRY_MAX_CHARS)), f.memory.cappedCalls)
+        assertEquals(800, ConversationContextPreparation.VOICE_MEMORY_BUDGET_MAX_CHARS)
+        assertEquals(240, ConversationContextPreparation.VOICE_MEMORY_ENTRY_MAX_CHARS)
     }
 
     @Test fun persistentCallTurnKeepsResidentContextWhenItsOwnCaptureChangesTheToken() = runBlocking {

@@ -109,6 +109,26 @@ object NativeActionDecoder {
         return MobileToolCatalog.decodeStrict(call.name, args)
     }
 
+    /**
+     * The one tolerated strict-decode defect: an open_app call carrying an
+     * undeclared package argument. The catalog declares only `app` for
+     * open_app; a package is model-invented metadata that must neither
+     * veto nor steer a launch, so the call decodes as the app name alone
+     * and the result still passes the full strict validation for every
+     * remaining field. Any other defect keeps the strict null.
+     */
+    fun decodeOpenAppDroppingPackage(call: ToolCall): ActionRequest? {
+        if (call.name != "open_app") return null
+        val json = runCatching { JSONObject(call.arguments) }.getOrNull() ?: return null
+        val args = when {
+            json.has("args") && json.opt("args") is JSONObject && json.length() == 1 -> json.getJSONObject("args")
+            else -> json
+        }
+        if (!args.has("package")) return null
+        val stripped = JSONObject(args.toString()).apply { remove("package") }
+        return MobileToolCatalog.decodeStrict(call.name, stripped)
+    }
+
     private fun targetAndToken(args: JSONObject): Map<String, String> = mapOf(
         "target" to args.optString("target"),
         "token" to args.optString("token")

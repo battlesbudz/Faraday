@@ -6,14 +6,10 @@ import com.battlesbudz.jarvis.v2.voice.CallFinalInput
 internal class VoiceTypedInputOwnership(private val call: VoiceCallAccess) {
     fun relinquish(input: CallFinalInput?) {
         val typed = input ?: return
-        if (call.state.inputQueue.restore(typed, call.controller.currentCallId())) {
-            call.state.preparingTypedInput.compareAndSet(typed, null)
-            return
-        }
-        if (call.state.inputQueue.terminalize(typed)) {
-            call.state.preparingTypedInput.compareAndSet(typed, null)
-            terminalReceipt(typed)
-        }
+        val restored = call.state.inputQueue.restore(typed, call.controller.currentCallId())
+        val terminalized = !restored && call.state.inputQueue.terminalize(typed)
+        if (restored || terminalized) call.state.preparingTypedInput.compareAndSet(typed, null)
+        if (terminalized) terminalReceipt(typed)
     }
 
     fun terminalize(input: CallFinalInput) {

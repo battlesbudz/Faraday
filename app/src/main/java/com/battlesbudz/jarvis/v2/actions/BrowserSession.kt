@@ -238,12 +238,17 @@ class BrowserSession(
         current?.let { backStack.addLast(it) }
         if (backStack.size > 50) backStack.removeFirst()
         forwardStack.clear()
-        fills.clear()
-        admission = null
-        pausedForTakeover = false
+        clearPageBindings()
         val page = createPage(url, title, textExcerpt, links, forms)
         current = page
         return page
+    }
+
+    /** Drop the fills, submission admission and takeover pause bound to the old page. */
+    private fun clearPageBindings() {
+        fills.clear()
+        admission = null
+        pausedForTakeover = false
     }
 
     fun currentPage(): BrowserPage? = current
@@ -429,9 +434,7 @@ class BrowserSession(
     fun adoptSnapshot(url: String, title: String, textExcerpt: String,
                       links: List<BrowserLink>, forms: List<BrowserForm>,
                       fingerprint: String?): BrowserPage {
-        fills.clear()
-        admission = null
-        pausedForTakeover = false
+        clearPageBindings()
         val page = createPage(url, title, textExcerpt, links, forms)
         current = page
         if (fingerprint != null) pageFingerprints[page.pageToken] = fingerprint
@@ -464,9 +467,7 @@ class BrowserSession(
         backStack.clear()
         forwardStack.clear()
         current = null
-        fills.clear()
-        admission = null
-        pausedForTakeover = false
+        clearPageBindings()
         pageFingerprints.clear()
     }
 }

@@ -64,6 +64,39 @@ class ShortTermConversationContext(
         }.take(policy.contextCapChars)
     }
 
+    /** Voice seed: keep the last two exchanges verbatim within entry caps and compact older turns. */
+    fun voiceSeedContext(history: List<Pair<String, String>>, maxChars: Int): String {
+        if (maxChars <= 0) return ""
+        val policy = policyProvider()
+        val olderTurns = history.dropLast(4).takeIf { it.isNotEmpty() }
+            ?.let { older ->
+                older.takeLast(recentEntryLimit)
+                    .joinToString("\n") { (role, text) -> "$role: ${text.trim()}" }
+                    .takeLast(policy.compactSnapshotTailChars)
+            }.orEmpty()
+        val summaryBlock = summary?.takeIf { it.isNotBlank() }
+            ?.let { "Summary (background):\n$it" }.orEmpty()
+        val recentEntries = history.takeLast(4).map { (role, text) ->
+            val limit = if (role == "You") policy.userEntryChars else policy.assistantEntryChars
+            "$role: ${text.trim().take(limit)}"
+        }
+        val recent = recentEntries.joinToString("\n").let {
+            if (it.isBlank()) "" else "Recent dialogue:\n$it"
+        }
+        if (recent.length >= maxChars) return recent.takeLast(maxChars)
+        val separator = if ((summaryBlock.isNotBlank() || olderTurns.isNotBlank()) && recent.isNotBlank()) "\n\n" else ""
+        val olderBudget = (maxChars - recent.length - separator.length).coerceAtLeast(0)
+        val summary = summaryBlock.take(olderBudget)
+        val dialogueBudget = (olderBudget - summary.length -
+            if (summary.isNotBlank() && olderTurns.isNotBlank()) 2 else 0).coerceAtLeast(0)
+        val dialogueHeader = "Newest turns:\n"
+        val dialogue = if (olderTurns.isNotBlank() && dialogueBudget >= dialogueHeader.length)
+            dialogueHeader + olderTurns.takeLast(dialogueBudget - dialogueHeader.length) else ""
+        val older = listOf(summary, dialogue)
+            .filter { it.isNotBlank() }.joinToString("\n\n")
+        return listOf(older, recent).filter { it.isNotBlank() }.joinToString("\n\n").takeLast(maxChars)
+    }
+
     /** Budget newest exchanges first; an old summary must not truncate the last reply. */
     private fun voiceContext(history: List<Pair<String, String>>,
                              policy: HarnessConfig.HistoryPolicyConfig): String {

@@ -27,6 +27,5 @@ internal class VoiceDialogueContext(
         contextCallId = callId
         recordDiagnostic("Voice context boundary: call=$callId summary=cleared subject=cleared nativeConversation=fresh")
     }
-    fun resetForComparison() { shortTermContext.clear(); turnOrchestrator.reset() }
     fun summaryCharacters(): Int = shortTermContext.summaryForDiagnostics()?.length ?: 0
 }

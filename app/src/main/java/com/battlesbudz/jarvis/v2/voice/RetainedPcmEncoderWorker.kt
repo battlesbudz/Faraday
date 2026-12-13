@@ -123,6 +123,11 @@ internal class RetainedPcmEncoderWorker<T : Any>(
         }
     }
 
+    /** Candidate fence used by adapters forwarding snapshots outside worker internals. */
+    fun isCurrentCandidate(candidateId: Long): Boolean = synchronized(gate) {
+        phase == Phase.ACCEPTING && candidate == candidateId && isGenerationCurrent()
+    }
+
     override fun onCandidateDiscarded() {
         var discarded = 0L
         try {
@@ -281,21 +286,29 @@ internal class RetainedPcmEncoderWorker<T : Any>(
                         val snapshotOwner = current
                         if (snapshotOwner != null && !snapshotOwner.provisionalDisabled &&
                             isWanted(event.candidate)) {
+                            var delivered = false
+                            var snapshot: ProvisionalRows? = null
                             try {
-                                val snapshot = snapshotOwner.encoder?.provisionalRows(
+                                snapshot = snapshotOwner.encoder?.provisionalRows(
                                     snapshotOwner.provisionalDelivered)
                                 if (snapshot != null) {
-                                    val rows = snapshot.totalRows - snapshot.firstRow
-                                    require(snapshot.firstRow == snapshotOwner.provisionalDelivered &&
-                                        rows > 0 && snapshot.values.isNotEmpty() &&
-                                        snapshot.values.size % rows == 0) {
+                                    val currentSnapshot = snapshot
+                                    val rows = currentSnapshot.totalRows - currentSnapshot.firstRow
+                                    require(currentSnapshot.firstRow == snapshotOwner.provisionalDelivered &&
+                                        rows > 0 && currentSnapshot.values.isNotEmpty() &&
+                                        currentSnapshot.values.size % rows == 0) {
                                         "native_audio_provisional_snapshot_shape"
                                     }
-                                    snapshotOwner.provisionalDelivered = snapshot.totalRows
-                                    runCatching { onProvisionalRows(event.candidate, snapshot) }
+                                    snapshotOwner.provisionalDelivered = currentSnapshot.totalRows
+                                    if (isWanted(event.candidate)) {
+                                        delivered = true
+                                        runCatching { onProvisionalRows(event.candidate, currentSnapshot) }
+                                    }
                                 }
                             } catch (_: Throwable) {
                                 snapshotOwner.provisionalDisabled = true
+                            } finally {
+                                if (!delivered) snapshot?.values?.fill(0f)
                             }
                         }
                     } catch (error: Throwable) {

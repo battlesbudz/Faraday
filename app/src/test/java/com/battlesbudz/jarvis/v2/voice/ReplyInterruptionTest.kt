@@ -92,6 +92,56 @@ class ReplyInterruptionTest {
         }
         assertEquals(ReplyOutcome.Finished("done"), outcome)
     }
+    @Test fun captureCompletedBeforeAudibleReplyBecomesOrdinaryFollowupWithoutStoppingReply() = runBlocking {
+        var stopped = 0
+        val correction = CapturedVoiceTurn("unverified machine transcript", byteArrayOf(1, 2, 3, 4))
+        val outcome = runInterruptibleReply(
+            reply = { delay(10); "answer completed" },
+            listen = { correction },
+            stopReply = { stopped++ })
+        assertEquals(0, stopped)
+        val finished = outcome as ReplyOutcome.Finished
+        assertEquals("answer completed", finished.value)
+        assertEquals(correction, finished.followup)
+    }
+
+    @Test fun wordBearingPartialAndCompletionBeforeAudiblePlaybackAreOrdinaryFollowup() = runBlocking {
+        val playbackStarted = CompletableDeferred<Unit>()
+        val marks = mutableListOf<String>()
+        var stopped = 0
+        val completion = CapturedVoiceTurn("unverified machine transcript at completion", byteArrayOf(1, 2, 3, 4))
+        val outcome = runInterruptibleReply(
+            // The reply is still playing when the capture completes, but it
+            // does complete: Finished carries the reply's own result, so no
+            // outcome can exist before then (the production handoff path
+            // awaits the reply the same way). A never-completing reply here
+            // deadlocked this test and stalled the full suite.
+            reply = { playbackStarted.complete(Unit); delay(50); "answer completed" },
+            listen = { confirm ->
+                playbackStarted.await()
+                val hasAudiblePlayback = false
+                val partial = "unverified machine partial transcript"
+                if (hasAudiblePlayback && partial.isNotBlank()) {
+                    marks += "INTERRUPTION_CONFIRMED"
+                    marks += "PLAYBACK_STOP_REQUESTED"
+                    confirm()
+                }
+                if (hasAudiblePlayback && completion.transcript.isNotBlank()) {
+                    marks += "INTERRUPTION_CONFIRMED"
+                    marks += "PLAYBACK_STOP_REQUESTED"
+                    confirm()
+                }
+                completion
+            },
+            stopReply = { stopped++ })
+
+        assertEquals(0, stopped)
+        assertTrue(marks.isEmpty())
+        val finished = outcome as ReplyOutcome.Finished
+        assertEquals("answer completed", finished.value)
+        assertNotNull(finished.followup)
+        assertEquals(completion, finished.followup)
+    }
     @Test fun confirmationAtReplyCompletionWinsAndRetainsCorrectionOnce() = runBlocking {
         val replyDone = CompletableDeferred<String>()
         var stopped = 0

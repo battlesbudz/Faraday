@@ -136,19 +136,13 @@ class ConversationHistory(private val preferences: SharedPreferences) {
         replace(thread.copy(messages = entries), complete)
     }
     @Synchronized fun updateReplyMetrics(threadId: String, id: String, durable: Boolean = true, transform: (ReplyMetrics) -> ReplyMetrics) {
-        val thread = threads[threadId] ?: return
-        val index = thread.messages.indexOfFirst { it.id == id }
-        if (index < 0) return
-        val entries = thread.messages.toMutableList()
+        val (thread, index, entries) = mutableEntries(threadId, id) ?: return
         entries[index] = entries[index].copy(metrics = transform(entries[index].metrics ?: ReplyMetrics.unavailable))
         replace(thread.copy(messages = entries), durable = durable)
     }
 
     @Synchronized fun recordReplyAction(threadId: String, id: String, receipt: ActionReceipt) {
-        val thread = threads[threadId] ?: return
-        val index = thread.messages.indexOfFirst { it.id == id }
-        if (index < 0) return
-        val entries = thread.messages.toMutableList()
+        val (thread, index, entries) = mutableEntries(threadId, id) ?: return
         val prior = entries[index]
         val actions = prior.actions + receipt // the runner, not receipt values, decides replay deduplication.
         val visible = listOf(prior.text, receipt.message).filter { it.isNotBlank() }.joinToString("\n")
@@ -226,6 +220,12 @@ class ConversationHistory(private val preferences: SharedPreferences) {
         }.filter { (excludingCall == null || it.callId != excludingCall) && it.contextText.isNotBlank() }
             .takeLast(128).map { ChatEntry(it.role, it.contextText) }
     }
+
+    private fun mutableEntries(threadId: String, id: String) =
+        threads[threadId]?.let { thread ->
+            val index = thread.messages.indexOfFirst { it.id == id }
+            if (index < 0) null else Triple(thread, index, thread.messages.toMutableList())
+        }
 
     private fun replace(thread: ConversationThread, durable: Boolean = true) {
         threads[thread.id] = thread

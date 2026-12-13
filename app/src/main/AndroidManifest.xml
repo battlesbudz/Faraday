@@ -10,8 +10,10 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <!-- Code-and-export Decision B (Unit 5): exported project APKs are
          installed from inside the app through the Code screen's Install
          button, not saved and sideloaded from Files. -->
@@ -100,14 +102,6 @@
         </service>
         <service android:name=".voice.VoiceCallService" android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
-        <!-- M7: external-agent endpoint. Other on-device apps bind here to call
-             the five exposed Jarvis functions. Caller identity comes from the
-             Binder UID; authorization is grant-based (user opt-in per caller). -->
-        <service android:name=".actions.ExternalAgentService" android:exported="true">
-            <intent-filter>
-                <action android:name="com.battlesbudz.jarvis.v2.actions.EXTERNAL_AGENT" />
-            </intent-filter>
-        </service>
         <!-- Slice 1: camera companion for video calls. Never touches audio. -->
         <service android:name=".voice.VideoCallService" android:exported="false"
             android:foregroundServiceType="camera|specialUse">
@@ -127,6 +121,7 @@
             android:permission="android.permission.BIND_SPEECH_RECOGNITION_SERVICE">
             <intent-filter><action android:name="android.speech.RecognitionService" /></intent-filter>
         </service>
+        <!-- Disposable GPU creation trials isolate native crashes from the app process. -->
         <!-- M2: re-arms workflow alarms after reboot/timezone changes and claims due occurrences. -->
         <receiver android:name=".actions.WorkflowScheduleReceiver" android:exported="false">
             <intent-filter>

@@ -13,7 +13,9 @@ internal class ConversationInferenceTelemetry(
     private val invocation: ConversationInvocation,
     private val callbacks: ConversationCallbacks,
     private val reply: ConversationReply,
-    private val diagnostics: ConversationDiagnostics
+    private val diagnostics: ConversationDiagnostics,
+    private val callTextTtft: (String?) -> Long? = { null },
+    private val rememberCallTextTtft: (String?, Long) -> Unit = { _, _ -> }
 ) {
     private val liveRate = LiveTokenRateEstimator { System.nanoTime() / 1_000_000 }
     private var lastLiveRate: Double? = null
@@ -34,12 +36,10 @@ internal class ConversationInferenceTelemetry(
     }
 
     fun begin(engine: ConversationBackend) {
-        invocation.comparison?.mark("answer_submit")
         val progressSink: (com.battlesbudz.jarvis.v2.ai.InferenceProgress) -> Unit = { progress ->
             progress.submittedAtMs?.let { callbacks.onLiveInference(it, null, null, true) }
             progress.firstRawTokenAtMs?.let {
                 liveRate.rawToken(it)
-                invocation.comparison?.mark("answer_first_token")
                 callbacks.onLiveInference(null, it, null, true)
             }
         }
@@ -55,8 +55,13 @@ internal class ConversationInferenceTelemetry(
     }
 
     fun record(label: String, result: GenerationResult, promptChars: Int) {
+        val rawAudio = invocation.directVoiceAudio && invocation.sealedVoiceAudio == null && label == "answer"
+        val baseline = if (rawAudio) callTextTtft(invocation.callIdentity) else null
+        val audioProxy = if (baseline != null && result.firstCallbackMs != null)
+            result.firstCallbackMs - baseline else null
+        if (!invocation.directVoiceAudio && invocation.callIdentity != null && label == "answer")
+            rememberCallTextTtft(invocation.callIdentity, result.timeToFirstTokenMs)
         reply.benchmark.metric("inference_passes_completed", reply.inferencePasses.size + 1)
-        invocation.comparison?.put("inference_$label", "nativeTTFTMs=${result.timeToFirstTokenMs} totalMs=${result.totalGenerationTimeMs} nativeSubmitMs=${result.nativeSubmitMs} firstCallbackMs=${result.firstCallbackMs}")
         reply.inferencePasses += InferenceTiming.from(label, result, prepared = label == "answer" && invocation.nativeSpeculation?.promoted == true)
         diagnostics.summary("Inference\n" + "stage=$label\n" + "promptChars=$promptChars\n" +
             "timeToFirstTokenMs=${result.timeToFirstTokenMs}\n" +
@@ -64,11 +69,18 @@ internal class ConversationInferenceTelemetry(
             "totalGenerationTimeMs=${result.totalGenerationTimeMs}\n" +
             "outputTokensEstimated=${result.outputTokens ?: -1}\n" +
             "streamEvents=${result.streamEvents}\n" +
-            "decodeTokensPerSecondEstimated=${result.decodeTokensPerSecond ?: -1.0}")
+            "decodeTokensPerSecondEstimated=${result.decodeTokensPerSecond ?: -1.0}" +
+            if (rawAudio) {
+                if (audioProxy != null) "\naudioEncodeProxyMs=$audioProxy audioEncodeProxyBasis=text_ttft_same_session"
+                else "\naudioEncodeProxyMs=unavailable audioEncodeProxyReason=${if (baseline == null) "no_same_session_text_ttft" else "audio_first_callback_unavailable"}"
+            } else "")
     }
 
     fun terminal(result: GenerationResult) {
         callbacks.onLiveInference(null, null, result.decodeTokensPerSecond ?: lastLiveRate, true)
+    }
+    fun rejectedTool(name: String, basis: String) {
+        callbacks.onActionResult(name, "Not executed: $basis", false)
     }
     fun finishProgress() { lastLiveRate?.let { callbacks.onLiveInference(null, null, it, true) } }
 }

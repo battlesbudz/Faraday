@@ -9,7 +9,14 @@ import com.google.ai.edge.litertlm.OpenApiTool
 object MobileActionToolDefinitions {
     fun all(): List<OpenApiTool> = MobileToolCatalog.all().map(::CatalogTool)
 
+    /** Filter at conversation creation while preserving the caller's ordered names for native declarations. */
+    internal fun filter(tools: List<OpenApiTool>, names: Set<String>): List<OpenApiTool> {
+        val byName = tools.filterIsInstance<CatalogTool>().associateBy { it.name }
+        return names.mapNotNull(byName::get)
+    }
+
     private class CatalogTool(private val tool: MobileToolCatalog.Tool) : OpenApiTool {
+        val name: String get() = tool.name
         override fun getToolDescriptionJsonString(): String = tool.schemaJson()
 
         /** Automatic LiteRT tool execution is disabled; validated runtime dispatch owns side effects. */

@@ -32,8 +32,7 @@ object ActionControlPolicy {
             return Disposition.HAND_BACK
         // The only dispatch route for code retrieval is the exact-approval claim.
         if (name in codeRetrievalActions) return Disposition.NEEDS_EXACT_APPROVAL
-        if (name in exactApprovalTools || name in BROWSE_APPROVAL_TOOLS || name in SCREEN_MUTATION_TOOLS ||
-            name in SANDBOX_APPROVAL_TOOLS) return Disposition.NEEDS_EXACT_APPROVAL
+        if (name in exactApprovalTools) return Disposition.NEEDS_EXACT_APPROVAL
         return Disposition.AGENT_ACTION
     }
 
@@ -50,8 +49,8 @@ object ActionControlPolicy {
         val name = request.name.lowercase()
         return when {
             name in paymentActions || name.contains("payment") || hasPaymentMarker(request) -> ActionClass.PAYMENT
-            name in passwordActions || request.arguments.keys.any { isPasswordField(it) } -> ActionClass.CREDENTIAL
-            request.arguments["field_type"]?.equals("password", ignoreCase = true) == true -> ActionClass.CREDENTIAL
+            name in passwordActions || request.arguments.keys.any { isPasswordField(it) } ||
+                request.arguments["field_type"]?.equals("password", ignoreCase = true) == true -> ActionClass.CREDENTIAL
             name in codeRetrievalActions -> ActionClass.VERIFICATION_CODE
             name in setOf("send", "send_message", "send_email", "post_notification", "delete", "delete_item") ->
                 ActionClass.EXTERNAL_EFFECT

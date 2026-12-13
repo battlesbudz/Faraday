@@ -16,6 +16,17 @@ internal data class NativeAudioCaptureTiming(
     val endpointDecisionAtNs: Long? = null,
     val retainedPreRollSampleCount: Int? = null,
 ) {
+    /** App-side encoder span plus the seal call; unavailable unless both clocks validate. */
+    fun encodeCostMs(): NativeAudioEncodeCost? = metrics()?.let { measured ->
+        val lower = measured.firstToLastStepLowerMs ?: return@let null
+        val upper = measured.firstToLastStepUpperMs ?: return@let null
+        val sealMs = runCatching {
+            Math.subtractExact(sealReturnedAtNs, sealCalledAtNs) / 1_000_000.0
+        }.getOrNull()?.takeIf { it >= 0.0 } ?: return@let null
+        val stepsMs = (lower + upper) / 2.0
+        NativeAudioEncodeCost(stepsMs, sealMs, stepsMs + sealMs)
+    }
+
     fun metrics(playbackAtNs: Long? = null): NativeAudioTimingMetrics? = runCatching {
         require(receipt.phase == NativeAudioTimingPhase.SEALED)
         require(!receipt.mappingAvailable || receipt.nativeTimingValid && receipt.verifiedClockContract)
@@ -66,3 +77,9 @@ internal data class NativeAudioCaptureTiming(
         )
     }.getOrNull()
 }
+
+internal data class NativeAudioEncodeCost(
+    val audioEncodeStepsMs: Double,
+    val audioSealMs: Double,
+    val nativeAudioEncodeMs: Double,
+)

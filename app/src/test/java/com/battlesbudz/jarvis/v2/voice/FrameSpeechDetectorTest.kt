@@ -14,7 +14,7 @@ class FrameSpeechDetectorTest {
         val evidence = CandidateSpeechEvidence()
         evidence.observe(32000, result)
         assertEquals(96L, evidence.snapshot().strongMs)
-        assertFalse(CandidateConfirmation().observe("Thank you", 1000, 32000, evidence.snapshot()))
+        assertEquals(96L, evidence.snapshot().admittedMs)
     }
     @Test fun onsetFramesAreCreditedOnlyOnceAcrossChunks() {
         val detector = FrameSpeechDetector({ .9f })

@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.vision
 
 import android.content.res.AssetManager
+import android.graphics.Bitmap
 import com.battlesbudz.phoneinference.Box
 import com.battlesbudz.phoneinference.ClassPrediction
 import com.battlesbudz.phoneinference.Detection
@@ -139,25 +140,17 @@ object NativeVision {
      * (any BitmapFactory-decodable format) on the vision dispatcher.
      */
     suspend fun analyze(imageBytes: ByteArray, assets: AssetManager): NativeVisionSnapshot =
-        withContext(visionDispatcher) {
-            val decoded = decodeOrThrow(imageBytes)
-            val bitmap = decoded.bitmap
-            try {
-                val eng = engine(assets)
-                val (detections, detMs) = eng.detector.detect(bitmap, maxDetections = 5)
-                val (segments, segMs) = eng.segmenter.segment(bitmap, maxDetections = 3)
-                val (poses, poseMs) = eng.poseDetector.pose(bitmap, maxDetections = 3)
-                val (classes, clsMs) = eng.classifier.classify(bitmap)
-                val (scaleX, scaleY) = axisScales(decoded)
-                NativeVisionSnapshot(
-                    detections.rescaleDetections(scaleX, scaleY), detMs,
-                    segments.rescaleSegments(scaleX, scaleY), segMs,
-                    poses.rescalePoses(scaleX, scaleY), poseMs,
-                    classes.take(3), clsMs,
-                )
-            } finally {
-                if (!bitmap.isRecycled) bitmap.recycle()
-            }
+        withDecoded(imageBytes, assets) { eng, bitmap, scaleX, scaleY ->
+            val (detections, detMs) = eng.detector.detect(bitmap, maxDetections = 5)
+            val (segments, segMs) = eng.segmenter.segment(bitmap, maxDetections = 3)
+            val (poses, poseMs) = eng.poseDetector.pose(bitmap, maxDetections = 3)
+            val (classes, clsMs) = eng.classifier.classify(bitmap)
+            NativeVisionSnapshot(
+                detections.rescaleDetections(scaleX, scaleY), detMs,
+                segments.rescaleSegments(scaleX, scaleY), segMs,
+                poses.rescalePoses(scaleX, scaleY), poseMs,
+                classes.take(3), clsMs,
+            )
         }
 
     /**
@@ -171,17 +164,23 @@ object NativeVision {
         imageBytes: ByteArray,
         assets: AssetManager
     ): DetectionClassificationSnapshot =
+        withDecoded(imageBytes, assets) { eng, bitmap, scaleX, scaleY ->
+            val (detections, detMs) = eng.detector.detect(bitmap, maxDetections = 5)
+            val (classes, clsMs) = eng.classifier.classify(bitmap)
+            DetectionClassificationSnapshot(
+                detections.rescaleDetections(scaleX, scaleY), detMs, classes.take(3), clsMs
+            )
+        }
+
+    /** Decodes once on the vision dispatcher, runs [build], and recycles the bitmap. */
+    private suspend fun <T> withDecoded(imageBytes: ByteArray, assets: AssetManager,
+                                        build: (InferenceEngine, Bitmap, Float, Float) -> T): T =
         withContext(visionDispatcher) {
             val decoded = decodeOrThrow(imageBytes)
             val bitmap = decoded.bitmap
             try {
-                val eng = engine(assets)
-                val (detections, detMs) = eng.detector.detect(bitmap, maxDetections = 5)
-                val (classes, clsMs) = eng.classifier.classify(bitmap)
                 val (scaleX, scaleY) = axisScales(decoded)
-                DetectionClassificationSnapshot(
-                    detections.rescaleDetections(scaleX, scaleY), detMs, classes.take(3), clsMs
-                )
+                build(engine(assets), bitmap, scaleX, scaleY)
             } finally {
                 if (!bitmap.isRecycled) bitmap.recycle()
             }

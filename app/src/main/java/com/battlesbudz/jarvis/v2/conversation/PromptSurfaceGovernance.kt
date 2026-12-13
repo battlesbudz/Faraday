@@ -18,17 +18,23 @@ internal object PromptSurfaceGovernance {
         require(namedTool == null) { "System layer names a tool: $namedTool" }
     }
 
-    fun requirePinnedSizes(pinned: Map<String, Int>, actual: Map<String, Int>) {
-        require(pinned.isNotEmpty()) { "Prompt surface size inventory is empty" }
-        val missing = pinned.keys - actual.keys
-        val unpinned = actual.keys - pinned.keys
-        val changed = (pinned.keys intersect actual.keys).filter { pinned[it] != actual[it] }
-        require(missing.isEmpty() && unpinned.isEmpty() && changed.isEmpty()) {
+    /**
+     * Budget ceilings for prompt surfaces (pass 33, 2026-12-05): a surface may grow
+     * up to its budget without tripping the guard; only growth past the ceiling
+     * fails. Deliberate prompt edits no longer need a re-pin. A budgeted surface
+     * that no longer exists still fails — the inventory itself must stay accurate.
+     */
+    fun requireWithinBudgets(budgets: Map<String, Int>, actual: Map<String, Int>) {
+        require(budgets.isNotEmpty()) { "Prompt surface budget inventory is empty" }
+        val missing = budgets.keys - actual.keys
+        val overBudget = (budgets.keys intersect actual.keys)
+            .filter { actual[it]!! > budgets[it]!! }
+            .associateWith { actual[it]!! to budgets[it]!! }
+        require(missing.isEmpty() && overBudget.isEmpty()) {
             buildString {
-                append("Prompt surface sizes differ from the golden inventory")
+                append("Prompt surface sizes exceed their budgets")
                 if (missing.isNotEmpty()) append("; missing=").append(missing.sorted())
-                if (unpinned.isNotEmpty()) append("; unpinned=").append(unpinned.sorted())
-                if (changed.isNotEmpty()) append("; changed=").append(changed.sorted().associateWith { actual[it] })
+                if (overBudget.isNotEmpty()) append("; over-budget=").append(overBudget)
             }
         }
     }

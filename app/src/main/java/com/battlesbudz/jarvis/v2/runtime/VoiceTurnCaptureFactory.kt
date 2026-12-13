@@ -11,7 +11,6 @@ import com.battlesbudz.jarvis.v2.voice.QuietSpeechAudioInput
 import com.battlesbudz.jarvis.v2.voice.SileroSpeechDetector
 import com.battlesbudz.jarvis.v2.voice.TurnStopPolicy
 import com.battlesbudz.jarvis.v2.voice.VoiceModelSession
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 
@@ -30,7 +29,7 @@ internal class VoiceTurnCaptureFactory(
     private val diagnosticRecorder: DiagnosticRecorder
 ) {
     fun create(scope: CoroutineScope, input: AudioInput, models: VoiceModelSession,
-               plan: VoiceCapturePlan, comparison: LiveComparison.Trial?, reportStatus: (String) -> Unit,
+               plan: VoiceCapturePlan, reportStatus: (String) -> Unit,
                onMetrics: (AsrCaptureMetrics, String) -> Unit,
                onPartialTranscript: (String) -> Unit,
                retainedPcmObserver: com.battlesbudz.jarvis.v2.voice.RetainedPcmObserver? = null,
@@ -40,8 +39,7 @@ internal class VoiceTurnCaptureFactory(
                needsFollowupTranscript: (Long?) -> Boolean = { true },
                nativePauseObserver: com.battlesbudz.jarvis.v2.voice.NativePauseObserver? = null,
                nativePauseTurnId: String = "",
-               nativePauseGeneration: Long = 0): AudioTurnCapture {
-        return AudioTurnCapture(
+               nativePauseGeneration: Long = 0): AudioTurnCapture = AudioTurnCapture(
             QuietSpeechAudioInput(input, maxGain = 1.0, log = {
                 diagnosticRecorder.record("Voice input: $it")
             }), scope,
@@ -50,15 +48,12 @@ internal class VoiceTurnCaptureFactory(
             maxAudioDurationMs = if (plan.directAudioTurn) GemmaAudioInputPolicy.MAX_CAPTURE_MS else 25_000,
             rejectAtAudioLimit = plan.directAudioTurn,
             captionOnly = plan.directAudioTurn,
-            // This factory builds only the conversation captures (primary and
-            // follow-up). They follow the deadline-first turn-stop pattern:
-            // submission 300ms after the last speech by default, with Smart
-            // Turn holding a turn only on a high-confidence unfinished verdict.
+            // This factory builds only conversation captures (primary and
+            // follow-up), which use fused Smart Turn/transcript endpointing.
             turnStopPolicy = TurnStopPolicy.DEADLINE,
             trailingSilenceMs = if (plan.directAudioTurn && !plan.captionAsrEnabled) 650L else null,
             createDetector = { SileroSpeechDetector.create(context.assets) },
             log = {
-                comparison?.log("capture $it")
                 if (it.startsWith("followup_speech_evidence") || it.startsWith("followup_candidate_rejected")) {
                     diagnosticRecorder.recordTurnEvidence(plan.turnId, "followup_speech", it)
                 }
@@ -85,7 +80,7 @@ internal class VoiceTurnCaptureFactory(
             nativePauseTurnId = nativePauseTurnId,
             nativePauseGeneration = nativePauseGeneration,
             canUseSmartTurn = { onset ->
-                comparison == null && !needsFollowupTranscript(onset)
+                !needsFollowupTranscript(onset)
             },
             // The same eligibility that closes the route gate: with captions
             // off this capture can never produce the transcript that onset's
@@ -93,12 +88,7 @@ internal class VoiceTurnCaptureFactory(
             // at finalization instead of submitting it unverified.
             needsFinalTranscript = needsFollowupTranscript,
             canUseNativePause = { onset ->
-                plan.directAudioTurn && comparison == null && retainedPcmObserver != null && !needsFollowupTranscript(onset)
+                plan.directAudioTurn && retainedPcmObserver != null && !needsFollowupTranscript(onset)
             },
-            canRetireIdleCaption = { onset ->
-                plan.directAudioTurn && plan.captionAsrEnabled && plan.asrEngine == AsrEngine.WHISPER &&
-                    comparison == null && retainedPcmObserver != null && !needsFollowupTranscript(onset)
-            }
         )
-    }
 }

@@ -1,10 +1,10 @@
 {
-  "url": "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android/0.18.0/litertlm-android-0.18.0.aar",
-  "bytes": 20905807,
-  "sha1": "e5f46fb1d0aafce5d2f27e8b3c7b9dea45de6f77",
-  "checksum_source": "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android/0.18.0/litertlm-android-0.18.0.aar.sha1",
+  "url": "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android/0.20.1/litertlm-android-0.20.1.aar",
+  "bytes": 10069733,
+  "sha1": "07d905852c17f5269c8a65f16a340de71dd221ab",
+  "checksum_source": "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litertlm/litertlm-android/0.20.1/litertlm-android-0.20.1.aar.sha1",
   "manifest": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n    package=\"com.google.ai.edge.litertlm\">\n    <uses-sdk android:minSdkVersion=\"24\" />\n    <application>\n    </application>\n</manifest>",
-  "inventory_source": "complete AAR downloaded from the checksum_source URL; bytes and SHA-1 verified against the published checksum before inventory",
+  "inventory_source": "complete official 0.20.1 AAR supplied by coordinator; byte count and SHA-1 independently recomputed before inventory",
   "aar_contains": [
     "AndroidManifest.xml",
     "classes.jar",

@@ -1,83 +1,158 @@
 # Feature and acceptance map
 
-## Native speculation rejected-draft retry — 3 December 2026
 
-A blank rejected voice draft carrying a native-speculation candidate retains
-the tools-off retry after speculation drains and the authoritative pass runs.
-Strict decoding and the routed `toolsOffered` verdict gate only ordinary
-recognized-ASR drafts. The blank-answer requirement, no-ASR suppression,
-handback behavior and speaker-ineligible call discard remain in force.
+## Native pause speculation admission widening — 9 December 2026
 
-Acceptance checks:
-
-- JVM logic: `ConversationGenerationTest.blockedDriverDrainsBeforeAnyToolsPolicyTransition`
-  and `directAudioWithToolsEnabledDoesNotPromoteSpeculation` cover speculation
-  drain, the authoritative tools-enabled pass and the tools-off retry. Ordinary
-  recognized-ASR coverage includes
-  `ConversationGenerationTest.speakerDowngradeConjoinsFrontDoorOfferForDirectAudioAndFailOpen`,
-  `ToolIntentHardBlockTest.idahoCapitalQuestionRejectsMediaPlayBeforeExecution`,
-  `ToolIntentHardBlockTest.directAudioVerdictCannotRouteMismatchedApprovalCallThroughFrontDoorPlan`,
-  and `ConversationGenerationTest.eligibleDirectAudioWithoutTranscriptFormsNoPlanAndKeepsAnswer`.
-- Failure case: speculative drafts cannot skip the authoritative pass or lose
-  the blank rejected-draft retry because their calls or verdict miss the
-  ordinary gates. Ordinary drafts still require both gates.
-- Verification status: these checks were not run for this revision.
-
-## Speaker gate action downgrade, enrollment phrase display and thresholds — 2 December 2026
-
-A speaker decision below the action threshold can still admit chat, but the
-turn no longer offers tools. Generated voice calls without an armed routed
-plan are discarded and the generated answer remains the final reply. The
-speaker enrollment screen follows the current recording phrase, and chat
-admission starts at cosine score 0.45 while action eligibility remains 0.60.
+Fresh direct-audio Gemma E2B pause speculation now admits ASR input backlog
+through 200 ms, matching `VoiceWorkScheduler.admitPrefill`; the backlog is a
+contention signal, while frozen-candidate completeness remains certified by
+the unchanged capture PCM identity check. Per-turn diagnostics record the
+observed backlog, limit, thermal state and kept eligibility restrictions.
+Persistent call turns remain excluded because draft rollback resets their
+resident conversation. Tools-enabled promotion remains excluded because the
+tool-free draft cannot replace the authoritative pass selected by the final
+action plan/FrontDoor route. The streaming artifact remains E2B-only, and
+correction/typed turns have no fresh spoken candidate to seal.
 
 Acceptance checks:
 
-- JVM logic: `ConversationGenerationTest` covers tool offering on downgraded,
-  eligible, and fail-open voice turns; discarded calls on speaker-chat-only and
-  no-plan voice turns; and the existing handback for an armed eligible plan
-  without calls. `ToolIntentHardBlockTest` keeps eligible voice execution tied
-  to a routed plan. `SpeakerGatePolicyTest` pins 0.45/0.449 chat admission and
-  0.60/0.599 action eligibility. `FinalVoiceInputResolverTest` covers transcript
-  precedence, empty fallback, and discarded transcription tool calls.
-- Android/UI: `SpeakerGateSectionTest` checks phrase 2 and phrase 3 while
-  recording, and phrase 2 after the first recording is ready.
-- Failure case: speaker-downgraded or no-plan voice tool calls cannot replace
-  the generated response with an action handback. Existing action receipts and
-  handbacks remain for an armed, eligible plan.
-- Device/model (not verified): acoustic quality, physical audio and device
-  performance require hosted release verification and device evidence.
+- JVM logic: `VoiceTurnPreparationTest.speculationBacklogAdmissionMatchesPrefillBoundary`
+  covers backlog at 0, 200 and 201 ms, thermal 4/5, and the direct-audio,
+  correction and early-prefill gates.
+- Verification: no Gradle tasks or builds were run per the implementation
+  brief; this test was added but not executed. Release JVM/native checks and
+  Android sandbox evidence are pending. Real-model, physical audio and device
+  performance coverage are not established.
 
-## Guided wireless pairing and post-pairing accessibility — 2 December 2026
+## Provisional audio prefill on fresh direct-audio turns — 9 December 2026
 
-`PairingWizardFlow` owns the six-step checklist, with Accessibility first and
-satisfied only by the live service state. The pairing reader remains armed-only
-and reads Settings windows. It can now use the dialog's complete IP-and-port
-endpoint, then pairing-service mDNS, then the existing endpoint fallback.
-Connect-service mDNS is checked before that fallback when starting the helper.
-The reader still tries each code once and does not log or save codes.
+`GemmaStreamingAudioCapture` forwards only current-candidate provisional rows to
+`ProvisionalAudioPrefill`. The feeder starts a dedicated guest voice-prefill
+session with the exact preview user text, checks row order and embedding width,
+and appends rows without an end marker. After capture joins, the sealed
+`Content.SealedAudioEmbeddings.projectedRows()` copy supplies the exact full
+row matrix; the feeder appends its un-fed tail and the end marker. The immutable
+sealed content remains authoritative and the ordinary sealed route remains the
+fallback. The guest session is used for decode only when its final row count
+and embedding width match the sealed content metadata and the final direct-audio
+user text equals the preview exactly. The encoder contract certifies that
+completed provisional steps are the same rows the seal publishes for that
+candidate.
+Prompt mismatch, shape/native failures, unavailable final rows, an unplaceable
+end marker, image turns, speculation, or cancellation discard it with a named
+reason.
+
+Eligibility is limited to a fresh non-persistent Gemma E2B direct-audio turn
+with no correction and a current native prompt preview, admitted below thermal
+status 5. Persistent calls have no preview; typed/correction turns do not
+construct the native capture path. A live feeder owns the capture lane, so the
+speculation observer is not constructed for that turn; whenever speculation is
+constructed, any feeder is disabled before a proposal can be accepted. Turns
+without a live feeder keep the sealed path.
 
 Acceptance checks:
 
-- JVM logic: `PairingWizardFlowTest` covers accessibility gating, automatic
-  reading after the service starts, switch confirmation, failure causes and
-  Wi-Fi guidance. `PairingScreenTest` covers host and port extraction and
-  ambiguous hosts. `AndroidAdbMdnsDiscoveryTest` covers loopback, own-interface,
-  foreign and null hosts. `PairingSetupControllerTest` covers dialog endpoint
-  recovery with discovery unavailable and pairing mDNS before legacy discovery.
-- Android/UI: `AppControlPairingSectionTest` checks Accessibility renders first
-  with its settings button, and retains the real settings entry point and
-  consent/revoke coverage.
-- Failure cases: a foreign mDNS host is rejected; a code without an endpoint
-  cannot pair; the accessibility step cannot be confirmed past while the
-  service is off.
-- Existing behavior that must remain intact: pairing transport and AIDL,
-  consent persistence, revoke behavior, armed reader window, Settings-only
-  windows, one-use codes, and notification fallback.
-- Verification: local Android build and tests are unavailable in this snapshot
-  (no Gradle wrapper/runtime and `.git` is a placeholder). Hosted JVM, release
-  and emulator checks remain required. Physical audio, real device behavior,
-  model behavior and device performance remain unverified.
+- JVM logic: `ProvisionalAudioPrefillTest` covers preview text start, ordered
+  chunks and marker placement, final-tail completion, sealed-matrix-only
+  completion, malformed order/width, session failures, and end-marker/dead
+  feeder fallbacks. Existing `RetainedPcmEncoderWorkerTest` covers candidate
+  fencing and provisional row identity. A new capture-level native test was
+  not added; capture wiring uses the existing worker contract.
+- Verification: Gradle and all builds were not run per the implementation
+  brief. The new JVM tests were added but not executed. Release JVM/native
+  checks and Android sandbox evidence are pending. Real-model, physical audio
+  and device-performance coverage are not established.
+
+## Fused Smart Turn endpointing — 5 December 2026
+
+Conversation and reply captures now fuse sane Smart Turn probability with
+adaptive transcript completeness. Positive uncontested evidence ends at the
+300 ms floor; unresolved or conflicting evidence waits through 600 ms, where
+strong-negative evidence continues with classified-quiet protection and no
+strong evidence ends under the explicit fused-ceiling cue. Transcript-led
+completion participates in the existing Smart Turn binding/finalization path.
+The endpoint enable preference was removed; installed-model availability
+remains the observer gate.
+
+Acceptance checks:
+
+- JVM logic: `SmartTurnFusedEndpointPolicyTest` covers adaptive cue mapping,
+  positive/negative/weak/absent signals, ceiling behavior, conflicts and
+  sanity-failed probabilities. `SmartTurnAudioEndpointTest` covers capture
+  waiting, transcript-led completion, later correction after CONTINUE and the
+  route gate. `EndpointingSummaryTest` covers fused cues and deferral wording.
+- UI/instrumentation source: the Settings tests retain no-toggle/no-download
+  assertions and Smart Turn model-store checks without the removed preference.
+- Verification: Gradle was not run as required by the implementation brief;
+  release JVM/native checks and Android sandbox evidence are pending the CI
+  gate. Real Smart Turn inference, physical audio and device performance are
+  not established here.
+
+## GPU-or-fail engine creation and backend diagnostics — 5 December 2026
+
+LiteRT-LM engine creation uses exactly the requested text backend and never
+retries or remembers a CPU fallback. Vision remains GPU when enabled; audio
+remains CPU when enabled because the shipped Gemma E2B bundle requires it.
+The EmbeddingGemma 2 memory embedding engine requests GPU under the same
+GPU-or-fail contract; its bundle declares no backend constraint. Creation
+outcomes for both engines are retained in the same process-wide, 32-record log
+and persisted with diagnostics for text and JSON export after process restart.
+
+Acceptance checks:
+
+- JVM logic: `EngineCreationContractTest` drives the production
+  `runSingleBackendAttempt` seam for GPU/CPU attempts, initialization failure,
+  cancellation cleanup and absence of a cross-creation latch;
+  `EngineBackendLogTest` covers success/failure records, bounded retention,
+  persistence and both diagnostic exports.
+- Requested-backend mapping is pinned: text follows the caller's GPU flag,
+  enabled vision requests GPU, enabled audio requests CPU, and disabled
+  encoders request NONE.
+- `LiteRtLmMemoryEmbeddingEngineTest` pins one GPU creation record on success,
+  one FAILED record with the original error details and no retry on creation
+  failure, plus no records for missing-model or integrity-check exits.
+- Verification not run by request: no Gradle or build commands were run.
+  Android integration and device GPU/model behavior remain unverified.
+
+## Native direct-audio callpath integrity — 3 December 2026
+
+Direct-audio turns use one native conversation mode that combines the voice
+system instruction and declared tools for the life of a call. The tool verdict
+still authorizes calls per turn in app code. Empty generations are typed and
+retry once from the complete audio input; rejected reply admission now ends in
+a typed visible failure. Session teardown is recorded as cancelled delivery,
+and finalized sound-event captions carry explicit blanking evidence.
+
+Acceptance checks:
+
+- JVM logic: `NativeConversationModeTest`, `ModelConversationConfigTest`,
+  `DirectAudioCaptionGateTest`, `OrdinaryVoiceReplyAdmissionTest`,
+  `AudioTurnCaptureTest`, `SpeechDeliveryLedgerTest`, `PlaybackHistoryTest`,
+  and `ConversationModelSessionTest`
+  pin the mode, routing, admission, transcript evidence and terminal delivery.
+  The current continuation also adds route-level non-word caption coverage,
+  the final-decode representation boundary, empty-audio resubmission coverage,
+  and closed failure-message publication coverage. The current continuation
+  adds `ConversationGenerationTest.referenceEligibleEmptyGenerationsResubmitUntilThirdProducesNonblankDraft`;
+  local-first turns that receive two empty generations get one additional
+  full-seed attempt before the existing nonblank fallback. Session resets now record
+  their owner-supplied reason, and audio submission adapters accept the
+  session owner's certified mode explicitly.
+- Local verification (not run): the workspace has no Gradle wrapper and no
+  installed Gradle executable. Release JVM/native checks and Android sandbox
+  remain for the coordinator's CI gate.
+- Real model/device (not verified): no model weights, physical audio, or device
+  performance coverage is established by these JVM tests.
+- Continuation gaps: semantic `META_ONLY` draft classification and its
+  resubmission/fallback path are not implemented; the three-generation
+  regression currently asserts generation output but not the persisted terminal
+  reply slot. Pause/resume synthesis-frame and caption continuity,
+  `ReplyVoiceCapture` confirmation end-to-end cases, coordinator-level mapped
+  generation failure, and capture-level pre-audio confirmation still need
+  dedicated tests. The current fake audio-track test covers frozen playback
+  head and monotonic written-frame state at three pause positions only.
+
+
 ## Whisper empty-result fallback and committed transcript caption gating — 2 December 2026
 
 When Whisper finishes a turn with empty text, capture no longer launches a
@@ -5642,6 +5717,15 @@ present; length budget), and `ConversationPromptBuilderTest`
 (resident assembly returns only the current message; non-resident
 assembly unchanged).
 
+Direct-audio mode is certified once at the turn boundary; app-side
+authorization still comes from that turn's verdict. A retry clears
+conversation history and re-seeds the prompt while retaining the
+already-certified native mode, so it does not repeat a tools-mode
+transition or add a reset beyond the retry's history reset. Fresh direct-audio
+seeds contain the voice instructions and an empty user-message
+boundary; their size is no longer measured against the removed
+user-role request boilerplate.
+
 Not established by this entry: everything on a phone. Cross-turn
 reuse is bridge-supported for cleanly completed turns (the vendored
 LiteRT-LM patch's reuse guard forbids sends only after a cancelled
@@ -7568,6 +7652,144 @@ then go to the model browser and switch E2B to E4B — the exact
 case that failed on build 1823 — and confirm it switches; then
 run a short voice call and one code-mode round on the new model.
 
+
+## Launch outcomes and spoken-tool rejection records
+
+Assistant-routed app launches now use the existing launch verifier after an
+unknown handoff result; verified openings become SUCCEEDED, unconfirmed
+openings retain the assistant receipt, and failed handoffs skip verification.
+Direct-audio tool drops retain a factual rejection record for retries, claim
+correction and voice action history. A spoken app name can discard model-only
+package metadata before execution. Memory packets state that records describe
+the user only and do not answer questions about Jarvis. Unit coverage lives in
+`AssistantLaunchVerificationTest`, `ToolIntentHardBlockTest`,
+`FinalVoiceToolGuardTest`, `ConversationGenerationTest`, and memory packet tests.
+Physical device, real-model and acoustic coverage is not established here.
+## Whisper transcript-of-record finalization — 2 December 2026
+
+Every caption-only endpoint now calls `finish()` when its transcriber exists,
+including Smart Turn COMPLETE and the formerly idle-caption path. Smart Turn
+still binds the endpoint under DEADLINE; the final decode runs at the same
+finalization point as ordinary ASR, before the existing drain check. The drain,
+endpointing and capture frontier are unchanged, so this preserves their existing
+audio coverage and latency behavior. An empty last partial no longer counts as
+a final transcript when audio is held: `AsyncWhisperSession.finish()` performs
+a fresh decode; non-empty exact-window partial reuse remains intact. Blank-turn
+decode evidence now carries finalization status/reason, and every non-correction
+turn gets `caption_finalization` evidence.
+
+Pinned by JVM tests: `NativeCaptionCaptureTest` (idle and pending caption
+endpoints finalize decoded text; Smart Turn COMPLETE always finishes; no
+capture-level idle retirement), `SmartTurnAudioEndpointTest` (COMPLETE keeps
+the stop verdict and decodes the final text), `AsyncWhisperSessionTest` (blank
+partial triggers a fresh final decode while a non-blank exact-window partial is
+reused), and `FinalWhisperFarewellSnapshotTest` (idle-finalized evidence is
+eligible only with final decoded text). `IdleWhisperCaptionTest` continues to
+pin the transcriber-level retire/resume mechanism.
+
+Not established here: Android integration, real Whisper inference, or physical
+device audio. The previously observed 8,381 ms capture completion remains
+unexplained at the predicate level; this change deliberately adds no drain
+timeout and does not alter the finalization drain.
+
+## Reversible barge pause and transcript-of-record confirmation — 3 December 2026
+
+The separate barge probe recognizer and its text/acoustic confirmation gate are
+removed. Sustained CaptureSpeechGate-admitted strong speech pauses audible Piper
+playback after 240 ms; keyword hits can request the same pause. The ordinary
+reply capture receives the retained/live PCM and confirms only from a
+non-echo word-bearing partial or a word-bearing completed transcript. A
+wordless candidate resumes within a 2,000 ms window and is discarded from the
+capture while the microphone stays open. Piper's barge pause is independent of
+microphone handoff, and audibility requires confirmed playback-head progress
+beyond the first audible frame. First-turn endpoint drain now skips further
+partial decoding while classified audio catches up; Smart Turn's 250 ms
+inference allowance begins after one-time backend initialization.
+The cold Gemma preface setup now starts asynchronously before capture start and
+is awaited only after the capture is live. Trace marks distinguish cold setup,
+wake wait, capture start and microphone readiness.
+
+JVM coverage added for the pause gate's transcript-free API and acoustic
+retention, and for Smart Turn inference after slow initialization. Tests pinned
+to the removed probe, lexical gate, keyword-confirm path and legacy streaming
+path were deleted. Capture partial/completion integration, exact AudioTrack
+frame preservation, capture endpoint backlog priority and first-turn preparation
+overlap still require focused JVM tests. No release JVM/native checks or Android
+sandbox evidence has been produced in this workspace. Real Whisper, physical
+audio and device performance are unverified.
+
+
+
+## Test-suite round 2 migration checkpoint — 2 December 2026
+
+Fifty-seven release journey methods have moved to JVM/Robolectric coverage
+across batches 1–3 (sixty-one moved; four returned during the repair
+rounds). The migrated suite is in `ReleaseJourneyActionShadowTest`,
+`ReleaseJourneyApprovalUiTest`, `ReleaseJourneyConversationUiTest`,
+`ReleaseJourneyMemoryUiTest`,
+`ReleaseJourneyModelUiTest`, `ReleaseJourneyReminderShadowTest`,
+`ReleaseJourneyMemoryLogicTest`, `ReleaseJourneyTaskLogicTest` and
+`ReleaseJourneyProviderLogicTest` (`ReleaseJourneyMediaStoreShadowTest` is
+an empty shell — both of its journeys returned). Twenty-six journeys remain
+instrumented (including test13, test24, test27 and test32, returned during
+the repair rounds — test13 because Robolectric's ImageDecoder shadow accepts
+the corrupt-image fixture the journey requires the platform decoder to
+reject; test24 and test32 per the FIXRUN5 note below; test27 because its
+multi-phase screen replacements with a live call overlay interfere in the
+Robolectric harness — back-handler disposal and composition-idle timing
+shifted across six repair rounds while every other assertion passed) for
+real audio, LiteRT, GPU, telephony, accessibility, virtual-display,
+process-death, upgrade and layout contracts, plus the test01 setup anchor and
+test45 benchmark host. Lint runs on every build (evidence run triaged in
+docs/lint-burndown.md; abortOnError on with a shrink-only baseline); the
+memory-store journey-scope area was removed once its journeys moved, and
+the memory area now names only test24. The timing report is
+non-gating, and nightly monkey fuzz remains scheduled.
+
+### FIXRUN5 migration repair classification — 3 December 2026
+
+Harness fixes preserve tests 27, 31 and 39: test27 initializes WorkManager
+before its first production mount, test31 queries the playback affordance by
+its content description, and test39 searches up to ten ancestors from
+`user.dir` while retaining the nullable code-source anchor. Test24 and test32
+are class C and remain instrumented: test24's MemoryScreen lifecycle observer
+sets its refresh-loop flag on `ON_CREATE` even when the injected owner is only
+`CREATED`, leaving Robolectric Compose idling with a recurring refresh; test32
+seeds `MediaStore.Downloads` through insert/write, but Robolectric does not
+provide the inserted bytes to `ModelStore.importModel`'s subsequent
+`openInputStream` copy. No alternate import route is substituted.
+
+## Direct-audio shape and rejected-draft continuation — 5 December 2026
+
+Native speculation now certifies `DIRECT_AUDIO` before submitting its sealed
+candidate, keeping the fixed voice system instruction and tool declarations
+aligned with the authoritative answer pass. Explicit no-tools front-door
+verdicts place the existing no-tool correction on the first user submission.
+Generation guard retries continue on the live native conversation with only
+their correction when the backend reports a healthy, non-quarantined session;
+otherwise diagnostics name the reset-and-reseed path and its reason, and the
+retry restores the certified mode before submitting the full input. Recovery
+resets likewise restore the direct-audio certificate. Added/changed JVM
+coverage is listed in the Workstream 2 handoff; this snapshot was not built or
+tested per the task constraint. Real-model, physical-audio and device-session
+continuity evidence remains unverified.
+
+Guard retries preserve the turn's certified tool folder through reset-and-reseed.
+A salvaged malformed call on a multi-step plan is discarded, receives a no-call
+correction and is never executed or submitted as a tool result; legacy markup is
+regenerated and cannot reach the final reply. Direct-audio speculation may be
+promoted only for a matching preview on a no-tools folder, while a tools-enabled
+authoritative pass still rejects speculative prose. Voice prefill includes the
+stored conversation summary in its bounded older context while keeping the
+newest two exchanges raw. The corresponding JVM checks are
+`ConversationGenerationTest`, `AudioAccessRefusalTest`,
+`ConversationPromptBuilderTest`, `VoicePromptTest` and
+`PlaybackBufferPolicyTest`; memory packet wording and the shipped harness asset
+are pinned by `MemoryRecallIntegrationTest`, `ReleaseJourneyMemoryLogicTest`
+and `BundledHarnessFilesTest`.
+
+
+
 ## Front-door message requests use the operated task runner — 24 November 2026
 
 `OperatedTaskFormation` recognizes only the bounded send-message sentence
@@ -7641,3 +7863,4 @@ empty placeholder. The added JVM/Robolectric tests therefore remain unrun
 here. Hosted release checks, emulator integration, real acoustic/model
 accuracy, physical-device behavior and performance are still unverified; no
 such claims follow from the source changes or tests alone.
+

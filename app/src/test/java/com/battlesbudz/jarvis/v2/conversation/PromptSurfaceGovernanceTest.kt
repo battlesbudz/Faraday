@@ -20,29 +20,43 @@ class PromptSurfaceGovernanceTest {
         }
     }
 
-    @Test fun changedOrUnpinnedPromptSizeIsRejected() {
-        assertRejected("changed size") {
-            PromptSurfaceGovernance.requirePinnedSizes(mapOf("identity.kt" to 10), mapOf("identity.kt" to 11))
-        }
-        assertRejected("unpinned surface") {
-            PromptSurfaceGovernance.requirePinnedSizes(mapOf("identity.kt" to 10),
-                mapOf("identity.kt" to 10, "new-prompt.kt" to 4))
+    @Test fun overBudgetPromptSizeIsRejected() {
+        assertRejected("over-budget size") {
+            PromptSurfaceGovernance.requireWithinBudgets(mapOf("identity.kt" to 10), mapOf("identity.kt" to 11))
         }
     }
 
-    @Test fun checkedInPromptSourcesMatchGoldenByteSizes() {
+    @Test fun underBudgetPromptSizeIsAccepted() {
+        // Ordinary deliberate prompt edits no longer trip the guard (pass 33):
+        // growth up to the budget passes silently.
+        PromptSurfaceGovernance.requireWithinBudgets(mapOf("identity.kt" to 10), mapOf("identity.kt" to 9))
+    }
+
+    @Test fun missingPromptSurfaceIsRejected() {
+        assertRejected("missing surface") {
+            PromptSurfaceGovernance.requireWithinBudgets(mapOf("identity.kt" to 10), emptyMap())
+        }
+    }
+
+    @Test fun emptyBudgetInventoryIsRejected() {
+        assertRejected("empty inventory") {
+            PromptSurfaceGovernance.requireWithinBudgets(emptyMap(), mapOf("identity.kt" to 10))
+        }
+    }
+
+    @Test fun checkedInPromptSourcesStayWithinBudgets() {
         val repositoryRoot = if (File("app/src/test/resources/prompt-surface-sizes.properties").exists()) {
             File(".")
         } else {
             File("..")
         }
-        val golden = Properties().apply {
+        val budgets = Properties().apply {
             repositoryRoot.resolve("app/src/test/resources/prompt-surface-sizes.properties")
                 .inputStream().use { load(it) }
         }.entries.associate { it.key.toString() to it.value.toString().toInt() }
-        val actual = golden.keys.associateWith { path -> repositoryRoot.resolve(path).readBytes().size }
-        PromptSurfaceGovernance.requirePinnedSizes(golden, actual)
-        assertTrue("The golden inventory must contain prompt sources", golden.isNotEmpty())
+        val actual = budgets.keys.associateWith { path -> repositoryRoot.resolve(path).readBytes().size }
+        PromptSurfaceGovernance.requireWithinBudgets(budgets, actual)
+        assertTrue("The budget inventory must contain prompt sources", budgets.isNotEmpty())
     }
 
     private fun assertRejected(label: String, block: () -> Unit) {

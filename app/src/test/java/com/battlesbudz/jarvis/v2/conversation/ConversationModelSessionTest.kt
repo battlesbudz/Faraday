@@ -95,4 +95,13 @@ class ConversationModelSessionTest {
         f.session.prepareHistory(listOf(ChatEntry("You", "A stable call turn")), false, 100, 10_000)
     }
 
+    @Test fun confirmedHistoryResetRecordsItsOwnerReason() = runBlocking {
+        val f = Fixture()
+        val recorded = mutableListOf<String>()
+        f.session.recordResetDiagnostic = { recorded += it }
+        f.session.resetForConfirmedHistory("caption_generation_cleanup")
+        assertEquals("caption_generation_cleanup", f.session.lastResetReason)
+        assertEquals(listOf("Native conversation reset reason=caption_generation_cleanup"), recorded)
+    }
+
 }

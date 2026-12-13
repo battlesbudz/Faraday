@@ -3,7 +3,16 @@ package com.battlesbudz.jarvis.v2.voice
 import com.battlesbudz.jarvis.v2.voice.whisper.WhisperDecoder
 import com.k2fsa.sherpa.onnx.OfflineTts
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
+
+/** Queue call startup warming on the call-owned TTS worker without delaying capture admission. */
+internal fun launchCallTtsWarmup(scope: CoroutineScope, dispatcher: CoroutineDispatcher,
+                                 warmup: suspend () -> Unit): Job =
+    scope.launch(dispatcher) { warmup() }
 
 /** Call-owned weights; utterance streams and decoder session IDs still belong to individual turns. */
 class VoiceModelSession(log: (String) -> Unit = {}) {

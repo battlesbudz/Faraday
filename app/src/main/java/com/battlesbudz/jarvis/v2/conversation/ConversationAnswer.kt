@@ -39,6 +39,14 @@ internal data class ConversationAnswer(
      */
     val turnOwnership: TurnOwnership? = null
 ) {
+    /** Certified by the session owner before the turn prompt is assembled. */
+    var certifiedNativeMode: com.battlesbudz.jarvis.v2.ai.NativeConversationMode =
+        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
+    /** Folder is turn-scoped and must survive every recovery reset/retry. */
+    var certifiedToolFolder: com.battlesbudz.jarvis.v2.actions.ToolFolder =
+        com.battlesbudz.jarvis.v2.actions.ToolFolder.FAILOPEN_ALL
+    /** The certified per-turn verdict. */
+    var toolCallsAllowed: Boolean = false
     /** Audio refusal quarantine is created with the stream before this answer is assembled. */
     var audioRefusalStreamGate: AudioRefusalStreamGate? = null
 }
@@ -52,6 +60,9 @@ internal class ConversationDraft(
     var actionResultMessage: String? = null,
     var runawayLoopStopped: Boolean = false
 ) {
+    var toolRejections: List<ToolCallRejection> = emptyList()
     var rawControlOutput = false
     var cleanedResponse = ""
 }
+
+internal data class ToolCallRejection(val name: String, val argumentsSummary: String, val basis: String)

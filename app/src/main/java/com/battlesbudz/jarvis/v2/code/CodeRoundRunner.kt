@@ -230,14 +230,9 @@ class CodeRoundRunner(
             target.parentFile?.mkdirs()
             store.writeAtomically(target, work.contents.getValue(path))
         }
-        if (work.pendingBrief != null) {
-            store.writeBrief(project, work.pendingBrief!!)
-            store.regenerateBriefFilesSection(project)
-        } else if (work.dirty.isNotEmpty()) {
-            // The brief's Files section is machine-owned: refresh it
-            // from the folder the writes just changed.
-            store.regenerateBriefFilesSection(project)
-        }
+        if (work.pendingBrief != null) store.writeBrief(project, work.pendingBrief!!)
+        // The brief's Files section is machine-owned: refresh it from the folder the writes just changed.
+        if (work.pendingBrief != null || work.dirty.isNotEmpty()) store.regenerateBriefFilesSection(project)
         val fresh = store.loadProject(project.id) ?: project
         store.saveProject(
             fresh.copy(rounds = fresh.rounds + 1, updatedAtMillis = nowMillis())

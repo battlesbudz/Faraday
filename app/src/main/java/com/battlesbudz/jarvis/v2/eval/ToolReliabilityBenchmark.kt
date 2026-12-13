@@ -286,11 +286,8 @@ internal fun admitConversationTurn(
     acquireGate: () -> Boolean,
     releaseGate: () -> Unit,
     markActive: () -> Boolean
-): ConversationAdmission {
-    if (!acquireGate()) return ConversationAdmission.GATE_BUSY
-    return try {
-        if (markActive()) ConversationAdmission.ADMITTED else ConversationAdmission.SESSION_BUSY
-    } finally {
-        releaseGate()
-    }
+): ConversationAdmission = if (!acquireGate()) ConversationAdmission.GATE_BUSY else try {
+    if (markActive()) ConversationAdmission.ADMITTED else ConversationAdmission.SESSION_BUSY
+} finally {
+    releaseGate()
 }

@@ -27,11 +27,11 @@ internal data class ConversationTurnRequest(
     val audioAttached: Boolean,
     val voiceAttached: Boolean,
     val directVoiceAudio: Boolean,
-    val comparisonActive: Boolean,
     val incrementalVoice: IncrementalVoiceInput?,
     val frozenActionPlan: ActionTurnPlan.Ready?,
     val frozenVoiceFinal: Boolean,
-    val recognizedText: String?,
+    val earlyPrep: EarlyTurnPrepResult? = null,
+    val recognizedText: String? = null,
     val speakerActionEligible: Boolean = true
 )
 
@@ -63,6 +63,19 @@ internal suspend fun startOperatedTaskIfEligible(
     return task to starter(task, conversationId)
 }
 
+/** Keeps absent recognition distinct from a present decode with no words. */
+internal suspend fun directAudioCaptionVerdict(asrTranscript: String?,
+    classify: suspend (String) -> FrontDoorVerdict?): FrontDoorVerdict? {
+    val text = asrTranscript?.takeIf { com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.hasTranscript(it) }
+    if (text != null) return classify(text)
+    if (asrTranscript == null) return null
+    return FrontDoorVerdict(FrontDoorDecision("nonverbal_caption", 0.0, 0.0, 0.0,
+        toolsOffered = false, actIntended = false, discussionConfident = false,
+        vetoConfident = false, windowUpgraded = false), cold = false, source = "caption_gate")
+}
+
+internal fun directAudioAllowsTools(frontDoor: FrontDoorVerdict?): Boolean =
+    frontDoor == null || frontDoor.toolsOffered && !frontDoor.cold
 /** Authoritative literal-action routing before approved memory, reference lookup or inference. */
 internal class ConversationRouting(
     private val historyAfterCutoff: () -> List<ChatEntry>,
@@ -80,27 +93,38 @@ internal class ConversationRouting(
                       onPhonePlanFinished: (ActionTurnRunner.Outcome) -> Unit): RoutedConversation? {
         val prompt = request.prompt
         val planningText = if (request.directVoiceAudio) request.recognizedText.orEmpty() else prompt
+        val recordPrompt = if (request.directVoiceAudio) "[Audio-only request]" else prompt
         val history = request.history
         val benchmark = reply.benchmark
         val postFinish = reply::postFinish
+        // Shared rejection tail: mark the benchmark, close any incremental
+        // voice input, and reset the model session before publishing.
+        // Suspend: close() and modelSession.reset() are suspend functions,
+        // and route() itself is suspend — the local fun must be too.
+        suspend fun rejectPlan(failure: String) {
+            reply.outcome = PipelineBenchmarkOutcome.REJECTED
+            reply.failure = failure
+            request.incrementalVoice?.close()
+            modelSession.reset()
+        }
         // All routing, recall, and summaries must observe the persistent post-memory
         // boundary. Visible transcript stays intact; only prompt context is filtered.
-        val safeHistory = historyAfterCutoff()
-        val turnPlan = if (request.comparisonActive || request.imageAttached || request.audioAttached) TurnPlan(TurnKind.NORMAL_CHAT)
+        var safeHistory = historyAfterCutoff().filterNot {
+            request.directVoiceAudio && GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text)
+        }
+        val turnPlan = if (request.directVoiceAudio || request.imageAttached || request.audioAttached)
+            TurnPlan(TurnKind.NORMAL_CHAT)
             else turnOrchestrator.plan(planningText, safeHistory.map { it.role to it.text })
         // Parse the completed request before any direct shortcut, lookup, or model side effect.
         val requestedActionPlan = request.frozenActionPlan ?: turnPlan.actionPlan
         diagnostics.record("Action route plan=${requestedActionPlan.javaClass.simpleName} " +
             "steps=${(requestedActionPlan as? ActionTurnPlan.Ready)?.steps?.map { it.request.name } ?: emptyList<String>()} " +
             "lookup=${turnPlan.lookupQuery != null} " +
-            "build=${BuildConfig.VERSION_CODE} user=${planningText.take(1000)} " +
+            "build=${BuildConfig.VERSION_CODE} userText=${recordPrompt.take(1000)} " +
             "condition=${(requestedActionPlan as? ActionTurnPlan.Ready)?.batteryCondition} " +
             "reason=${(requestedActionPlan as? ActionTurnPlan.Rejected)?.reason}")
         if (requestedActionPlan is ActionTurnPlan.Rejected) {
-            reply.outcome = PipelineBenchmarkOutcome.REJECTED
-            reply.failure = "action_plan_rejected"
-            request.incrementalVoice?.close()
-            modelSession.reset()
+            rejectPlan("action_plan_rejected")
             val rejection = requestedActionPlan.reason
             turnOrchestrator.recordResponse(planningText, rejection, turnPlan)
             postFinish(rejection)
@@ -111,22 +135,13 @@ internal class ConversationRouting(
             ActionControlPolicy.admissionBlockReason(it.request) != null
         }
         if (policyBlockedStep != null) {
-            reply.outcome = PipelineBenchmarkOutcome.REJECTED
-            reply.failure = "action_policy_rejected"
-            request.incrementalVoice?.close()
-            modelSession.reset()
+            rejectPlan("action_policy_rejected")
             postFinish(ActionControlPolicy.admissionBlockReason(policyBlockedStep.request).orEmpty())
             return null
         }
         if (request.frozenVoiceFinal && guardedFrozenVoicePlan != null &&
-            !guardedFrozenVoicePlan.steps.all { step ->
-                FinalVoiceToolGuard.allows(
-                    step.sourceClause, step.request.name, step.request.arguments)
-            }) {
-            reply.outcome = PipelineBenchmarkOutcome.REJECTED
-            reply.failure = "final_voice_guard_rejected"
-            request.incrementalVoice?.close()
-            modelSession.reset()
+            !stepsAllowed(guardedFrozenVoicePlan)) {
+            rejectPlan("final_voice_guard_rejected")
             val rejection = "I couldn't verify that final spoken phone request. Please say it again."
             diagnostics.important("Voice action rejected: final source-clause guard failed")
             postFinish(rejection)
@@ -138,10 +153,7 @@ internal class ConversationRouting(
         // use the same native path, including models which do not emit function calls.
         if (guardedFrozenVoicePlan != null && !request.directVoiceAudio) {
             val plan = guardedFrozenVoicePlan
-            if ((request.voiceAttached || request.frozenVoiceFinal) && !plan.steps.all { step ->
-                    FinalVoiceToolGuard.allows(
-                        step.sourceClause, step.request.name, step.request.arguments)
-                }) {
+            if ((request.voiceAttached || request.frozenVoiceFinal) && !stepsAllowed(plan)) {
                 postFinish("I couldn't verify that final spoken phone request. Please say it again.")
                 return null
             }
@@ -154,7 +166,7 @@ internal class ConversationRouting(
             savePhoneStatus(PhoneActionStatus(
                 request.conversationId, planningText, outcome.message))
             onPhonePlanFinished(outcome)
-            diagnostics.important("Action turn\nbuild=${BuildConfig.VERSION_CODE} user=${planningText.take(1000)}\n" +
+            diagnostics.important("Action turn\nbuild=${BuildConfig.VERSION_CODE} userText=${recordPrompt.take(1000)}\n" +
                 "steps=${plan.steps.map { it.request }} condition=${plan.batteryCondition} matched=${outcome.conditionMatched}\n" +
                 "conditionResult=${outcome.conditionResult?.message}\n" +
                 "receipts=${outcome.receipts.map { it.request to (it.result.outcome to it.result.message) }}\n" +
@@ -163,8 +175,8 @@ internal class ConversationRouting(
             postFinish(outcome.message)
             return null
         }
-        val phoneStatusReply = if (!request.imageAttached && !request.audioAttached && !request.comparisonActive)
-            PhoneActionStatusReply.resolve(planningText, request.conversationId,
+        val phoneStatusReply = if (!request.directVoiceAudio && !request.imageAttached && !request.audioAttached)
+            PhoneActionStatusReply.resolve(prompt, request.conversationId,
                 history.map { it.role to it.text }, readPhoneStatus()) else null
         if (phoneStatusReply != null) {
             request.incrementalVoice?.close()
@@ -192,7 +204,7 @@ internal class ConversationRouting(
         // substitutes the user's verbatim span for the model's recomposition
         // before parking (ActionRequestText.sandboxLiteralCommand).
         val actionPlan = if (requestedActionPlan is ActionTurnPlan.NotAction &&
-            !request.comparisonActive &&
+            !request.directVoiceAudio &&
             !request.imageAttached && !request.audioAttached &&
             com.battlesbudz.jarvis.v2.actions.ActionRequestText.sandboxRunRequest(planningText)) {
             diagnostics.record("Sandbox tool channel armed by explicit sandbox request: " +
@@ -209,19 +221,34 @@ internal class ConversationRouting(
         val classifierText = if (request.directVoiceAudio) {
             request.asrTranscript?.takeIf { it.isNotBlank() }
         } else request.prompt
-        // Direct-audio classification always uses final ASR, even when the
-        // restored shared router has already formed a deterministic plan.
-        // Keep the classifier's verdict object intact for generation; it is
-        // an offer/veto signal, not a replacement for the routed plan.
         val frontDoorVerdict = if ((request.directVoiceAudio || actionPlan is ActionTurnPlan.NotAction) &&
-            classifierText != null && !request.comparisonActive &&
+            classifierText != null &&
             !request.imageAttached && !request.audioAttached) {
             val previousUser = safeHistory.lastOrNull { it.role == "You" }?.text
-            frontDoor(classifierText, previousUser)?.also { verdict ->
+            val earlyPrep = request.earlyPrep
+            val earlyMatches = !request.directVoiceAudio && earlyPrep != null && classifierText != null &&
+                EarlyPrepMatch.matches(earlyPrep.partialText, classifierText)
+            if (!request.directVoiceAudio && earlyPrep != null) {
+                when {
+                    earlyMatches && earlyPrep.frontDoor != null -> diagnostics.summary(
+                        "early_prep frontdoor=used partialChars=${earlyPrep.partialText.length} savedClassifierMs=${earlyPrep.classifierMs}")
+                    earlyMatches -> diagnostics.summary("early_prep frontdoor=discarded reason=no_verdict")
+                    else -> diagnostics.summary("early_prep frontdoor=discarded reason=diverged")
+                }
+            }
+            val verdict = if (earlyMatches && earlyPrep?.frontDoor != null) earlyPrep.frontDoor
+                else if (request.directVoiceAudio) directAudioCaptionVerdict(request.asrTranscript) { text ->
+                    frontDoor(text, previousUser)
+                } else frontDoor(requireNotNull(classifierText), previousUser)
+            verdict?.also { value ->
+                val effectiveToolsOffered = if (request.directVoiceAudio)
+                    directAudioAllowsTools(value) else value.toolsOffered
                 diagnostics.summary(String.format(java.util.Locale.US,
                     "Front door verdict label=%s toolsOffered=%s actIntended=%s discussion=%s source=%s pAct=%.2f pRead=%.2f pChat=%.2f",
-                    verdict.label, verdict.toolsOffered, verdict.actIntended, verdict.discussionConfident,
-                    verdict.source, verdict.pAct, verdict.pRead, verdict.pChat))
+                    value.label, effectiveToolsOffered, value.actIntended, value.discussionConfident,
+                    value.source, value.pAct, value.pRead, value.pChat))
+                if (value.source == "caption_gate") diagnostics.summary(
+                    "Front door verdict label=nonverbal_caption toolsOffered=false source=caption_gate")
             }
         } else null
         // A direct-audio verdict is only an offer for the authoritative
@@ -251,4 +278,8 @@ internal class ConversationRouting(
         }
         return RoutedConversation(safeHistory, turnPlan, actionPlan, preparedTextInput, frontDoorVerdict)
     }
+
+    /** Every step of a final spoken plan must pass the source-clause guard. */
+    private fun stepsAllowed(plan: ActionTurnPlan.Ready): Boolean =
+        plan.steps.all { FinalVoiceToolGuard.allows(it.sourceClause, it.request.name, it.request.arguments) }
 }

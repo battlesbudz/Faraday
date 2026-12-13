@@ -22,12 +22,21 @@ import kotlinx.coroutines.launch
  * not be completed — never as a model-load failure, and never with the
  * SDK's internal status text attached.
  */
-internal fun conversationFailureMessage(isNativeQuarantined: Boolean, error: Throwable): String = when {
-    isNativeQuarantined ->
+internal enum class UserFacingFailure { NATIVE_QUARANTINED, TOOL_PARSE, MODEL_UNAVAILABLE, TURN_FAILED }
+
+internal fun conversationFailureMessage(failure: UserFacingFailure): String = when (failure) {
+    UserFacingFailure.NATIVE_QUARANTINED ->
         "The local model did not stop safely. Restart Jarvis before starting another request."
-    com.battlesbudz.jarvis.v2.ai.ToolCallParseFailure.isFailure(error) ->
-        "I couldn't complete that action. Please try again."
-    else -> "I could not load the local model: ${error.message ?: "unknown error"}"
+    UserFacingFailure.TOOL_PARSE -> "I couldn't complete that action. Please try again."
+    UserFacingFailure.MODEL_UNAVAILABLE -> "I couldn't use the local model for that request. Please try again."
+    UserFacingFailure.TURN_FAILED -> "I couldn't complete that request. Please try again."
+}
+
+internal fun classifyConversationFailure(isNativeQuarantined: Boolean, error: Throwable): UserFacingFailure = when {
+    isNativeQuarantined -> UserFacingFailure.NATIVE_QUARANTINED
+    com.battlesbudz.jarvis.v2.ai.ToolCallParseFailure.isFailure(error) -> UserFacingFailure.TOOL_PARSE
+    error is java.io.IOException -> UserFacingFailure.MODEL_UNAVAILABLE
+    else -> UserFacingFailure.TURN_FAILED
 }
 
 /**
@@ -55,6 +64,8 @@ internal class ConversationCoordinator(
     private val onTurnFailure: (conversationId: String) -> Unit = {},
     private val beginActivity: (conversationId: String) -> ConversationActivity? = { null }
 ) {
+    suspend fun resetForConfirmedHistory(reason: String) = modelSession.resetForConfirmedHistory(reason)
+
     fun previewNativeAudioPrompt() = contexts.previewDirectAudio(promptBuilder)
 
     fun start(input: ConversationInvocation, callbacks: ConversationCallbacks): Job? {
@@ -71,8 +82,7 @@ internal class ConversationCoordinator(
             capture.configuration("conversation_id", conversationId)
         }
         val reply = ConversationReply(replyId, capture, ownsBenchmark, contexts.memory.deliveryFence,
-            post, callbacks.onToken, callbacks.onComplete, callbacks.onLatency,
-            onAnswer = { input.comparison?.put("answer", it) },
+            post, callbacks.onToken, callbacks.onComplete, callbacks.onLatency, onAnswer = {},
             finishOwnedBenchmark = { benchmark, outcome, failure ->
                 finishOwnedBenchmark(benchmark, outcome, input.callIdentity, failure)
             }, startedNanos = started)
@@ -91,6 +101,9 @@ internal class ConversationCoordinator(
         // busy check cannot fix this; the gate is the one serialization point.
         // Voice and accepted-action turns skip the gate: their caller holds
         // the model lease for the whole turn.
+        fun busyRejection(failure: String, message: String) {
+            reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, failure); reply.finish(message); reply.finishBenchmark()
+        }
         if (input.voiceAudio == null && input.frozenActionPlan == null && !input.callOwned) {
             when (admitConversationTurn(
                 acquireGate = modelSession.tryBeginModelOperation,
@@ -99,22 +112,19 @@ internal class ConversationCoordinator(
             )) {
                 ConversationAdmission.ADMITTED -> Unit
                 ConversationAdmission.GATE_BUSY -> {
-                    reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, "model_operation_busy")
-                    reply.finish("A voice or model operation is still active. Please finish it first.")
-                    reply.finishBenchmark()
+                    busyRejection("model_operation_busy",
+                        "A voice or model operation is still active. Please finish it first.")
                     return null
                 }
                 ConversationAdmission.SESSION_BUSY -> {
-                    reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, "conversation_busy")
-                    reply.finish("The previous response is still finishing. Please try again in a moment.")
-                    reply.finishBenchmark()
+                    busyRejection("conversation_busy",
+                        "The previous response is still finishing. Please try again in a moment.")
                     return null
                 }
             }
         } else if (!ConversationWork.activeJobs.compareAndSet(0, 1)) {
-            reply.recordOutcome(PipelineBenchmarkOutcome.REJECTED, "conversation_busy")
-            reply.finish("The previous response is still finishing. Please try again in a moment.")
-            reply.finishBenchmark()
+            busyRejection("conversation_busy",
+                "The previous response is still finishing. Please try again in a moment.")
             return null
         }
         runCatching { onTurnStarted() }
@@ -151,9 +161,9 @@ internal class ConversationCoordinator(
                 }
                 val request = ConversationTurnRequest(input.prompt, input.asrTranscript, input.history, conversationId,
                     input.imageUri != null, input.audioUri != null, input.voiceAudio != null,
-                    input.directVoiceAudio, input.comparison != null, input.incrementalVoice,
-                    input.frozenActionPlan, input.frozenVoiceFinal, input.asrTranscript,
-                    input.speakerActionEligible)
+                    input.directVoiceAudio, input.incrementalVoice,
+                    input.frozenActionPlan, input.frozenVoiceFinal, input.earlyPrep,
+                    input.asrTranscript, input.speakerActionEligible)
                 val routed = routing.route(request, reply, actions, callbacks.onPhonePlanFinished) ?: return@launch
                 progress("Preparing context for your reply", 1)
                 val prepared = contexts.prepare(request, routed, reply, prompt, contextLimit, callbacks.onMemoryBound) ?: return@launch
@@ -162,7 +172,8 @@ internal class ConversationCoordinator(
                 progress("Preparing the local model", 2)
                 val backend = modelSession.prepare(input.imageUri != null, input.audioUri != null, input.voiceAudio != null, reply)
                 ownedBackend = backend
-                val timings = ConversationInferenceTelemetry(input, callbacks, reply, diagnostics)
+                val timings = ConversationInferenceTelemetry(input, callbacks, reply, diagnostics,
+                    modelSession::callTextTtft, modelSession::rememberCallTextTtft)
                 telemetry = timings
                 progress(when {
                     input.imageUri != null -> "Working with your attached image"
@@ -201,19 +212,16 @@ internal class ConversationCoordinator(
                 reply.recordOutcome(PipelineBenchmarkOutcome.ERROR, error.javaClass.simpleName)
                 actions.cancel()
                 telemetry?.finishProgress()
-                input.comparison?.put("generation_error", error.message ?: error.javaClass.simpleName)
                 runCatching { input.incrementalVoice?.close() }.exceptionOrNull()?.let {
-                    if (it !== error) error.addSuppressed(it)
-                }
-                runCatching { input.primedVoiceAudio?.close() }.exceptionOrNull()?.let {
                     if (it !== error) error.addSuppressed(it)
                 }
                 runCatching { modelSession.close() }.exceptionOrNull()?.let {
                     if (it !== error) error.addSuppressed(it)
                 }
-                diagnostics.record("Turn failed\nuser=${input.prompt.take(1_000)}\nimageAttached=${input.imageUri != null}\n" +
+                diagnostics.record("Turn failed\nuserText=${input.userText.recordKey().take(1_000)}\nimageAttached=${input.imageUri != null}\n" +
                     "error=${error.stackTraceToString().take(4_000)}")
-                reply.postFinish(conversationFailureMessage(modelSession.isNativeQuarantined, error))
+                reply.postFinish(conversationFailureMessage(
+                    classifyConversationFailure(modelSession.isNativeQuarantined, error)))
             } finally {
                 try {
                     if (input.nativeSpeculation?.closeAndDrain() == false)
@@ -228,7 +236,6 @@ internal class ConversationCoordinator(
                         if (input.voiceAudio == null && !input.callOwned) modelSession.residentBackend?.onPromptSubmitted = { _, _ -> }
                     }
                     input.incrementalVoice?.close()
-                    input.primedVoiceAudio?.close()
                 } finally {
                     // Clear the native-mutation fence only if it is still
                     // this turn's; a replacement turn's fence stays.
@@ -269,9 +276,9 @@ internal class ConversationCoordinator(
             answer.reply.postFinish("Memory changed while I was responding. Please ask again.")
             return
         }
-        recordResponse(input.prompt, final.text, answer.routed.plan)
+        recordResponse(input.userText.recordKey(), final.text, answer.routed.plan)
         modelSession.hasContext = draft.containsCurrentTurn
-        diagnostics.important("Turn\nuser=${input.prompt.take(1_000)}\nhistoryEntries=${input.history.size}\n" +
+        diagnostics.important("Turn\nuserText=${input.userText.recordKey().take(1_000)}\nhistoryEntries=${input.history.size}\n" +
             "action=${draft.actionName ?: "none"}\nactionResult=${draft.actionResultMessage ?: "none"}\n" +
             "generatedLength=${draft.generated.text.length}\ncleaned=${draft.cleanedResponse.take(4_000)}\n" +
             "raw=${draft.generated.text.take(4_000)}\nrepeatedFragment=${final.repeatedFragment}\n" +

@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.conversation
 
 import android.net.Uri
 import com.battlesbudz.jarvis.v2.ai.GenerationResult
+import com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface
 import com.battlesbudz.jarvis.v2.chat.AttachmentPolicy
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkCapture
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose
@@ -20,20 +21,29 @@ internal class SnapshotImageUndeliverableException(cause: Throwable) :
 /** Typed inference input selection, including the one permitted incremental-to-text fallback. */
 internal class ConversationInput(
     private val voiceAudio: ByteArray?,
-    private val directAudio: Boolean,
+    val directAudio: Boolean,
     private val textInput: IncrementalVoiceInput?,
     val imageBytes: ByteArray?,
     val attachedAudio: ByteArray?,
     private val sealedVoiceAudio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings? = null,
     private val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
-    private val primedAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null
+    private val provisionalAudioSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null,
+    private val provisionalAudioPrompt: String? = null,
+    private val provisionalAudioRowsFed: Int = 0,
+    private val provisionalAudioChunks: Int = 0,
+    private val provisionalAudioReason: String? = null,
+    private val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
+    private val onProvisionalAudioOutcome: (String) -> Unit = {},
 ) {
+    /** Certified by ConversationGeneration after the session owner has ensured the native mode. */
+    var certificate = com.battlesbudz.jarvis.v2.ai.NativeConversationCertificate(
+        com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT)
+    val certifiedMode get() = certificate.mode
+    /** Folder is part of the turn certificate and remains fixed through every retry. */
+    val certifiedToolFolder get() = certificate.toolFolder
     init {
         require(sealedVoiceAudio == null || directAudio && voiceAudio != null && textInput == null) {
             "Sealed native audio requires one complete direct-audio request"
-        }
-        require(primedAudio == null || sealedVoiceAudio != null) {
-            "Primed audio requires the turn's sealed native audio"
         }
     }
     /** True when this turn carries audio the model is expected to hear:
@@ -55,13 +65,8 @@ internal class ConversationInput(
     var snapshotImageSubmitError: String? = null
         private set
     private var speculativeResultUsed = false
-    /** Route B: true when the primed Session produced this turn's answer. */
-    var primedUsed: Boolean = false
-        private set
-    /** Route B outcome for diagnostics: "used", or "fallback:<reason>" when the sealed route answered. */
-    var routeBPrimingOutcome: String? = null
-        private set
-    val nativeConversationContainsTurn: Boolean get() = !speculativeResultUsed && !primedUsed && (textInput == null || incrementalFallbackUsed)
+    private var provisionalAudioOutcomeRecorded = false
+    val nativeConversationContainsTurn: Boolean get() = !speculativeResultUsed && (textInput == null || incrementalFallbackUsed)
 
     /**
      * Attempts the speculative promotion on its own, without any ordinary
@@ -78,13 +83,21 @@ internal class ConversationInput(
      * must be true only when this turn will NOT run a tools-enabled
      * authoritative pass afterwards. A direct-audio action turn must never
      * promote: promotion would publish prose and skip the one pass that can
-     * emit the tool calls the action needs. When false, promote drains the
-     * speculative owner and returns null so the caller runs that pass.
+     * emit the tool calls the action needs. Image turns are also ineligible
+     * because the authoritative pass is the only one carrying everything
+     * the turn needs. When false, promote drains the speculative owner and
+     * returns null so the caller runs that pass.
      */
     suspend fun tryPromote(prompt: String, onToken: (String) -> Unit,
                            ordinaryReplyAccepted: Boolean = true): GenerationResult? {
         if (!directAudio) return null
-        val prepared = nativeSpeculation?.promote(prompt, ordinaryReplyAccepted = ordinaryReplyAccepted, onToken = onToken)
+        val directAudioText = GemmaVoicePreface.directAudioUserText(prompt)
+        if (imageBytes != null) {
+            nativeSpeculation?.promote(directAudioText, ordinaryReplyAccepted = false, onToken = onToken)
+            return null
+        }
+        val prepared = nativeSpeculation?.promote(directAudioText,
+            ordinaryReplyAccepted = ordinaryReplyAccepted, onToken = onToken)
         if (prepared != null) speculativeResultUsed = true
         return prepared
     }
@@ -100,35 +113,17 @@ internal class ConversationInput(
      * exists. The direct-audio branch uses the full ordinary audio input,
      * never a spent prefill.
      */
-    /** Releases a primed session this generation will not use (e.g. a promoted speculative answer). */
-    suspend fun closePrimedAudio() { primedAudio?.close() }
-
     suspend fun generateFallback(engine: ConversationBackend, prompt: String, onToken: (String) -> Unit,
                          onIncrementalFallback: (Throwable) -> Unit): GenerationResult = when {
-        directAudio && primedAudio != null && sealedVoiceAudio != null -> {
-            // Route B: the primed Session answers when it provably holds
-            // this exact turn; its own fallback is the ordinary sealed
-            // submission below, so a priming failure degrades silently to
-            // the sealed route instead of failing the turn. Retry never
-            // re-enters here — a spent prefill is not authoritative input.
-            val result = primedAudio.answerWithSealedFallback(prompt, sealedVoiceAudio, onToken) {
-                engine.generateSealedAudio(prompt, sealedVoiceAudio, onToken)
-            }
-            primedUsed = primedAudio.usedPriming
-            routeBPrimingOutcome = if (primedUsed) "used"
-                else "fallback:${primedAudio.fallbackReason ?: "unknown"}"
-            // Option A evidence rides the same diagnostics line: rows fed
-            // provisionally during capture and the seal-verification result.
-            if (primedAudio.provisionalRowsOffered > 0 || primedAudio.provisionalRowsFed > 0) {
-                routeBPrimingOutcome += " provisionalOffered=${primedAudio.provisionalRowsOffered}" +
-                    " provisionalFed=${primedAudio.provisionalRowsFed}" +
-                    " sealMaxAbsDiff=${primedAudio.provisionalSealMaxAbsDiff ?: "not_verified"}"
-            }
-            result
-        }
         directAudio -> {
-            if (sealedVoiceAudio != null) engine.generateSealedAudio(prompt, sealedVoiceAudio, onToken)
-            else engine.generateAudio(prompt, requireNotNull(voiceAudio), onToken)
+            val directAudioText = GemmaVoicePreface.directAudioUserText(prompt)
+            if (imageBytes != null) {
+                provisionalAudioSession?.close()
+                if (provisionalAudioSession != null) recordProvisionalAudio("discarded", "snapshot_image_turn")
+                generateDirectAudioWithImage(engine, directAudioText, imageBytes, onToken)
+            }
+            else if (sealedVoiceAudio != null) generateDirectAudio(engine, directAudioText, onToken)
+            else engine.generateAudio(certifiedMode, directAudioText, requireNotNull(voiceAudio), onToken)
         }
         textInput != null -> {
             engine.onPromptSubmitted(prompt, 0)
@@ -144,15 +139,58 @@ internal class ConversationInput(
                 // undeliverable and the generation owner substitutes the
                 // honest disclosure instead of a labels-only answer.
                 if (imageBytes != null) generateWithImage(engine, prompt, imageBytes, onToken)
-                else engine.generate(prompt, onToken)
+                else engine.generate(certifiedMode, prompt, onToken)
             }
             if (imageBytes != null && textInput.imageSubmissionAccepted) snapshotImageSubmitted = true
             result
         }
         // Retained voice audio accompanies ASR text but must not override that mode.
         voiceAudio != null -> if (imageBytes != null) generateWithImage(engine, prompt, imageBytes, onToken)
-            else engine.generate(prompt, onToken)
+            else engine.generate(certifiedMode, prompt, onToken)
         else -> retry(engine, prompt, onToken)
+    }
+
+    private suspend fun generateDirectAudio(engine: ConversationBackend, prompt: String,
+                                            onToken: (String) -> Unit): GenerationResult {
+        val native = provisionalAudioSession
+        val previewCurrent = runCatching { provisionalAudioPreviewIsCurrent() }.getOrDefault(false)
+        val eligible = native != null && previewCurrent && provisionalAudioPrompt == prompt &&
+            nativeSpeculation?.consumedEncoder != true
+        if (!eligible) {
+            native?.close()
+            if (native != null) recordProvisionalAudio("discarded", when {
+                !previewCurrent -> "preview_context_stale"
+                provisionalAudioPrompt != prompt -> "preview_prompt_mismatch"
+                else -> provisionalAudioReason ?: "disabled_speculation"
+            })
+            return engine.generateSealedAudio(certifiedMode, prompt, requireNotNull(sealedVoiceAudio), onToken)
+        }
+        var tokenEmitted = false
+        return try {
+            native!!.decode { token ->
+                if (token.isNotEmpty()) tokenEmitted = true
+                onToken(token)
+            }.also { recordProvisionalAudio("decoded_on_prefill", "none") }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            recordProvisionalAudio("discarded", "decode_cancelled")
+            throw cancelled
+        } catch (error: Throwable) {
+            if (tokenEmitted) {
+                recordProvisionalAudio("discarded", "decode_failed_after_tokens")
+                throw error
+            }
+            recordProvisionalAudio("discarded", "decode_failed_before_tokens")
+            engine.generateSealedAudio(certifiedMode, prompt, requireNotNull(sealedVoiceAudio), onToken)
+        } finally {
+            runCatching { native?.close() }
+        }
+    }
+
+    private fun recordProvisionalAudio(outcome: String, reason: String) {
+        if (provisionalAudioOutcomeRecorded) return
+        provisionalAudioOutcomeRecorded = true
+        runCatching { onProvisionalAudioOutcome("provisional_audio outcome=$outcome reason=$reason " +
+            "rowsFed=$provisionalAudioRowsFed chunks=$provisionalAudioChunks") }
     }
 
     /**
@@ -172,10 +210,40 @@ internal class ConversationInput(
                                           image: ByteArray, onToken: (String) -> Unit): GenerationResult {
         var outputStarted = false
         try {
-            return engine.generate(prompt, image) { token ->
+            return engine.generate(certifiedMode, prompt, image) { token ->
                 if (token.isNotBlank()) outputStarted = true
                 onToken(token)
             }.also { snapshotImageSubmitted = true }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Throwable) {
+            if (outputStarted) throw error
+            snapshotImageSubmitError = shortSubmitError(error)
+            throw SnapshotImageUndeliverableException(error)
+        }
+    }
+
+    /**
+     * Submits the direct-audio payload and frame together, preserving raw or sealed audio ownership.
+     * A nonblank token proves output began: failures before it mean the image was not delivered and
+     * become the disclosure-triggering delivery error; failures after it remain inference failures.
+     */
+    private suspend fun generateDirectAudioWithImage(engine: ConversationBackend, prompt: String,
+                                                      image: ByteArray, onToken: (String) -> Unit): GenerationResult {
+        var outputStarted = false
+        try {
+            val result = if (sealedVoiceAudio != null) {
+                engine.generateSealedAudioWithImage(certifiedMode, prompt, sealedVoiceAudio, image) { token ->
+                    if (token.isNotBlank()) outputStarted = true
+                    onToken(token)
+                }
+            } else {
+                engine.generateAudioWithImage(certifiedMode, prompt, requireNotNull(voiceAudio), image) { token ->
+                    if (token.isNotBlank()) outputStarted = true
+                    onToken(token)
+                }
+            }
+            snapshotImageSubmitted = true
+            return result
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Throwable) {
             if (outputStarted) throw error
@@ -191,11 +259,17 @@ internal class ConversationInput(
     suspend fun retry(engine: ConversationBackend, prompt: String, onToken: (String) -> Unit): GenerationResult {
         speculativeResultUsed = false
         return when {
-        directAudio -> if (sealedVoiceAudio != null) engine.generateSealedAudio(prompt, sealedVoiceAudio, onToken)
-            else engine.generateAudio(prompt, requireNotNull(voiceAudio), onToken)
-        attachedAudio != null -> engine.generateAudio(prompt, attachedAudio, onToken)
-        imageBytes != null -> engine.generate(prompt, imageBytes, onToken)
-        else -> engine.generate(prompt, onToken)
+        directAudio -> {
+            val directAudioText = GemmaVoicePreface.directAudioUserText(prompt)
+            if (imageBytes != null) {
+                if (sealedVoiceAudio != null) engine.generateSealedAudioWithImage(certifiedMode, directAudioText, sealedVoiceAudio, imageBytes, onToken)
+                else engine.generateAudioWithImage(certifiedMode, directAudioText, requireNotNull(voiceAudio), imageBytes, onToken)
+            } else if (sealedVoiceAudio != null) engine.generateSealedAudio(certifiedMode, directAudioText, sealedVoiceAudio, onToken)
+            else engine.generateAudio(certifiedMode, directAudioText, requireNotNull(voiceAudio), onToken)
+        }
+        attachedAudio != null -> engine.generateAudio(certifiedMode, prompt, attachedAudio, onToken)
+        imageBytes != null -> engine.generate(certifiedMode, prompt, imageBytes, onToken)
+        else -> engine.generate(certifiedMode, prompt, onToken)
         }
     }
 }
@@ -207,15 +281,8 @@ internal fun readConversationAttachments(imageUri: Uri?, audioUri: Uri?,
                                         open: (Uri) -> InputStream?): ConversationAttachments {
     val started = System.nanoTime()
     if (imageUri != null || audioUri != null) benchmark.mark("attachment_preparation_started")
-    val image = imageUri?.let { uri ->
-        open(uri)?.use(AttachmentPolicy::readBounded)
-            ?: error("The selected image could not be read.")
-    }
-    val audio = audioUri?.let { uri ->
-        open(uri)?.use(AttachmentPolicy::readBounded)
-            ?.also(AttachmentPolicy::validateAudio)
-            ?: error("The selected audio could not be read.")
-    }
+    val image = readAttachment(imageUri, "image", validateAudio = false, open)
+    val audio = readAttachment(audioUri, "audio", validateAudio = true, open)
     if (imageUri != null || audioUri != null) {
         benchmark.mark("attachment_preparation_finished")
         benchmark.metric("attachment_preparation_ms", (System.nanoTime() - started) / 1_000_000)
@@ -224,6 +291,13 @@ internal fun readConversationAttachments(imageUri: Uri?, audioUri: Uri?,
         benchmark.configuration("native_multimodal_encoder_timing", "unavailable_in_sdk")
     }
     return ConversationAttachments(image, audio)
+}
+
+/** Reads and bounds one attachment, validating audio bytes; null when no URI was given. */
+private fun readAttachment(uri: Uri?, label: String, validateAudio: Boolean, open: (Uri) -> InputStream?): ByteArray? = uri?.let {
+    open(it)?.use(AttachmentPolicy::readBounded)
+        ?.also { bytes -> if (validateAudio) AttachmentPolicy.validateAudio(bytes) }
+        ?: error("The selected $label could not be read.")
 }
 
 /** Content providers may offer only an asset descriptor; preserve both original resolver paths. */

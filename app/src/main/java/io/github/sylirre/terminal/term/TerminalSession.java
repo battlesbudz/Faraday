@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /**
  * One shell running on a PTY, wired to a {@link TerminalEmulator}.
@@ -91,30 +92,30 @@ public final class TerminalSession {
     private final OscSideScanner oscScanner = new OscSideScanner(new OscSideScanner.OscSink() {
         @Override
         public void onClipboardWrite(String sel, byte[] data) {
-            mainHandler.post(() -> {
-                Listener l = listener;
-                if (l != null) l.onClipboardWrite(TerminalSession.this, sel, data);
-            });
+            mainHandler.post(() -> notifyListener(
+                    l -> l.onClipboardWrite(TerminalSession.this, sel, data)));
         }
 
         @Override
         public void onClipboardQuery(String sel) {
-            mainHandler.post(() -> {
-                Listener l = listener;
-                if (l != null) l.onClipboardQuery(TerminalSession.this, sel);
-            });
+            mainHandler.post(() -> notifyListener(
+                    l -> l.onClipboardQuery(TerminalSession.this, sel)));
         }
 
         @Override
         public void onProgress(int state, int value) {
             progressState = state;
             progressValue = value;
-            mainHandler.post(() -> {
-                Listener l = listener;
-                if (l != null) l.onProgress(TerminalSession.this, state, value);
-            });
+            mainHandler.post(() -> notifyListener(
+                    l -> l.onProgress(TerminalSession.this, state, value)));
         }
     });
+
+    /** Calls {@code action} on the current listener, if one is set. */
+    private void notifyListener(Consumer<Listener> action) {
+        Listener l = listener;
+        if (l != null) action.accept(l);
+    }
 
     private final String label;
     private final boolean userland;
@@ -234,32 +235,22 @@ public final class TerminalSession {
     private void waitLoop() {
         int code = TerminalNative.processWaitFor(pid);
         exitCode = code;
-        mainHandler.post(() -> {
-            Listener l = listener;
-            if (l != null) l.onExited(this, code);
-        });
+        mainHandler.post(() -> notifyListener(l -> l.onExited(this, code)));
     }
 
     private void dispatchEvents() {
         int events = emulator.events();
         if ((events & TerminalNative.EVENT_TITLE) != 0) {
             title = emulator.title();
-            mainHandler.post(() -> {
-                Listener l = listener;
-                if (l != null) l.onTitleChanged(this);
-            });
+            mainHandler.post(() -> notifyListener(l -> l.onTitleChanged(this)));
         }
         if ((events & TerminalNative.EVENT_BELL) != 0) {
-            mainHandler.post(() -> {
-                Listener l = listener;
-                if (l != null) l.onBell(this);
-            });
+            mainHandler.post(() -> notifyListener(l -> l.onBell(this)));
         }
         if (updatePending.compareAndSet(false, true)) {
             mainHandler.post(() -> {
                 updatePending.set(false);
-                Listener l = listener;
-                if (l != null) l.onUpdate(this);
+                notifyListener(l -> l.onUpdate(this));
             });
         }
     }

@@ -35,7 +35,7 @@ class MicroInterruptionKeywords(assets: AssetManager) : InterruptionKeywordDetec
                 lastHitEvidence = "keyword=$keyword probability=${detector.probability} ${detector.diagnostics}"
             }
             // Verification may reject this hit. Do not return the latched event on every
-            // subsequent frame and spend all bounded ASR probes on the same acoustic event.
+            // subsequent frame and keep the detector aligned with the current acoustic event.
             detector.reset()
         }
         return match

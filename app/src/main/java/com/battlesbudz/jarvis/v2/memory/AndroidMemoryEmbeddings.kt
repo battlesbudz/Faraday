@@ -60,7 +60,10 @@ object AndroidMemoryEmbeddings {
     /** Memory settings install surface: acquisition plus an immediate post-install sync. */
     fun setupController(context: Context): MemoryEmbeddingSetupController {
         val bound = services(context)
-        return MemoryEmbeddingSetupController(bound.modelStore) { bound.syncScheduler.syncNow() }
+        return MemoryEmbeddingSetupController(bound.modelStore) {
+            requestSync(bound.app)
+            bound.syncScheduler.syncNow()
+        }
     }
 
     /** Install the conversation-idleness rule background projection syncs yield to. */
@@ -73,7 +76,8 @@ object AndroidMemoryEmbeddings {
      * Coalesced and idle-gated by the scheduler; never runs on the caller's path.
      */
     fun requestSync(context: Context) {
-        services(context).syncScheduler.request()
+        val bound = services(context)
+        bound.syncScheduler.request()
     }
 
     /** Immediate sync for user-initiated flows (the Settings install action). */

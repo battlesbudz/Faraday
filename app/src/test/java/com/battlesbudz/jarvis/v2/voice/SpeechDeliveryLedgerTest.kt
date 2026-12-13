@@ -30,6 +30,13 @@ class SpeechDeliveryLedgerTest {
         assertEquals(stopped, ledger.advance(100, SpeechDeliveryState.COMPLETED))
         assertTrue(stopped.spans.isEmpty())
     }
+    @Test fun sessionCancellationIsTerminalAndDistinctFromAnAudibleInterruption() {
+        val ledger = SpeechDeliveryLedger("turn")
+        val cancelled = ledger.advance(0, SpeechDeliveryState.CANCELLED)
+        assertEquals(SpeechDeliveryState.CANCELLED, cancelled.state)
+        assertTrue(cancelled.terminal)
+        assertEquals(cancelled, ledger.advance(10, SpeechDeliveryState.INTERRUPTED))
+    }
     @Test fun routeFailureKeepsOnlyCompletedSegments() {
         val ledger = SpeechDeliveryLedger("turn")
         ledger.append(0, "Delivered.", 100, 24000); ledger.seal(0)

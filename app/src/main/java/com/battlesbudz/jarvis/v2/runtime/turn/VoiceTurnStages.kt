@@ -13,20 +13,16 @@ import com.battlesbudz.jarvis.v2.voice.IncrementalVoiceInput
 import com.battlesbudz.jarvis.v2.voice.PiperVoiceOutput
 import com.battlesbudz.jarvis.v2.voice.TtsEngine
 import com.battlesbudz.jarvis.v2.voice.VoiceModelSession
-import com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison
 import java.io.File
 
 /** Frozen selection and final typed input at turn admission; live drafts have no authority. */
 internal data class VoiceTurnRequest(
     val queuedTypedInput: CallFinalInput?,
-    val comparison: LiveComparison.Trial?,
     val directAudioTurn: Boolean,
     val captionAsrEnabled: Boolean,
     val asrEngine: AsrEngine,
     val ttsEngine: TtsEngine,
     val asrTurnId: String,
-    /** Reply interruption-confirmation probe; independent of [captionAsrEnabled]. */
-    val replyProbeEnabled: Boolean
 )
 
 /** Fully prepared resources. Their release owner is [VoiceTurnLifetime], not this value. */
@@ -47,9 +43,6 @@ internal data class PreparedVoiceTurn(
     val speakerActionEligible: java.util.concurrent.atomic.AtomicBoolean,
     val directAudioTurn: Boolean,
     val replyAsrEnabled: Boolean,
-    val replyProbeEnabled: Boolean,
-    /** Route B: primed-audio owner for this direct-audio turn, when armed. */
-    val primedAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null,
     /** True when this turn answers on the live persistent call conversation,
      * so recognition stages may run on it without resetting it. */
     val callSessionReusable: Boolean = false
@@ -68,8 +61,13 @@ internal data class FinalizedVoiceTurn(
     val sealedVoiceAudio: com.google.ai.edge.litertlm.Content.SealedAudioEmbeddings? = null,
     val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null,
     val nativeSpeculation: com.battlesbudz.jarvis.v2.voice.NativeVoiceSpeculation? = null,
-    /** Route B: primed-audio owner carried to the reply stage when the seal produced sealed audio. */
-    val primedAudio: com.battlesbudz.jarvis.v2.voice.PrimedAudioInput? = null
+    val earlyPrep: com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepResult? = null,
+    val provisionalAudioSession: com.battlesbudz.jarvis.v2.voice.VoicePrefillSession? = null,
+    val provisionalAudioPrompt: String? = null,
+    val provisionalAudioRowsFed: Int = 0,
+    val provisionalAudioChunks: Int = 0,
+    val provisionalAudioReason: String? = null,
+    val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
 )
 
 /** Sole admission decision between finalized recognition and either reply stage. */

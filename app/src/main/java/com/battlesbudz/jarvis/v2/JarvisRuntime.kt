@@ -5,10 +5,6 @@ import android.os.Handler
 import android.os.Looper
 import com.battlesbudz.jarvis.v2.actions.ActionTurnPlan
 import com.battlesbudz.jarvis.v2.actions.AndroidMobileActionExecutor
-import com.battlesbudz.jarvis.v2.actions.ExternalActionExecutor
-import com.battlesbudz.jarvis.v2.actions.ExternalAgentAccess
-import com.battlesbudz.jarvis.v2.actions.ExternalAgentGrant
-import com.battlesbudz.jarvis.v2.actions.ExternalAgentProvider
 import com.battlesbudz.jarvis.v2.actions.ToolTaskLedger
 import com.battlesbudz.jarvis.v2.ai.CodeModeEngine
 import com.battlesbudz.jarvis.v2.ai.LiteRtLmEngine
@@ -26,6 +22,7 @@ import com.battlesbudz.jarvis.v2.code.CodeStatsStore
 import com.battlesbudz.jarvis.v2.conversation.ConversationActions
 import com.battlesbudz.jarvis.v2.conversation.ConversationCallbacks
 import com.battlesbudz.jarvis.v2.conversation.ConversationContextPreparation
+import com.battlesbudz.jarvis.v2.conversation.ConversationPrompt
 import com.battlesbudz.jarvis.v2.conversation.ConversationCoordinator
 import com.battlesbudz.jarvis.v2.conversation.ConversationDiagnostics
 import com.battlesbudz.jarvis.v2.conversation.ConversationGeneration
@@ -339,48 +336,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     }
     internal val phoneTasks get() = phoneTaskCoordinator.tasks
 
-    /**
-     * M7: external-agent access boundary. Shares the task journal with phone
-     * tasks (same store) so grants and receipts live in one durable place.
-     * Initialized once; the exported [ExternalAgentService] reads it via
-     * [ExternalAgentProvider].
-     */
-    private val externalAgentAccess: ExternalAgentAccess by lazy {
-        val ledger = ToolTaskLedger(phoneActionStore)
-        val nativeExecutor = AndroidMobileActionExecutor(this, canLaunchDirectly = { activityVisible },
-            onDiagnostic = diagnosticRecorder::recordImportant)
-        val executor = ExternalActionExecutor { action -> nativeExecutor.execute(action) }
-        ExternalAgentAccess(ledger, executor).also {
-            ExternalAgentProvider.init(ledger, executor)
-        }
-    }
-
-    /** M7: current external-agent grants, for the Settings UI. */
-    internal fun externalAgentGrants(): List<ExternalAgentGrant> =
-        try { externalAgentAccess.grants() } catch (_: Exception) { emptyList() }
-
-    private val externalAgentGrantsFlow =
-        kotlinx.coroutines.flow.MutableStateFlow<List<ExternalAgentGrant>>(emptyList())
-
-    /** M7: observable grants for the Settings UI; refresh on open. */
-    internal val externalAgentGrantsState: kotlinx.coroutines.flow.StateFlow<List<ExternalAgentGrant>>
-        get() = externalAgentGrantsFlow
-
-    internal fun refreshExternalAgentGrants() {
-        externalAgentGrantsFlow.value = externalAgentGrants()
-    }
-
-    /** M7: authorize a caller; returns the grant or throws with a user-safe message. */
-    internal fun authorizeExternalAgent(callerId: String, displayName: String, functions: Set<String>): ExternalAgentGrant =
-        externalAgentAccess.authorizeCaller(callerId, displayName, functions).also { refreshExternalAgentGrants() }
-
-    /** M7: revoke a caller; true if a grant was actually revoked. */
-    internal fun revokeExternalAgent(callerId: String): Boolean =
-        externalAgentAccess.revokeCaller(callerId).also { if (it) refreshExternalAgentGrants() }
-
-    /** M7: enable/disable a caller without revoking. */
-    internal fun setExternalAgentEnabled(callerId: String, enabled: Boolean): Boolean =
-        externalAgentAccess.setCallerEnabled(callerId, enabled).also { if (it) refreshExternalAgentGrants() }
     internal val phoneTaskError get() = phoneTaskCoordinator.error
     internal fun admitPhoneTask(plan: ActionTurnPlan.Ready, conversationId: String): String? {
         val privilege = privilegeSupervisor.refreshForOperation()
@@ -596,9 +551,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     internal val conversationHistory = com.battlesbudz.jarvis.v2.chat.ConversationHistory(
         getSharedPreferences("conversations", MODE_PRIVATE))
     internal val chatBusy = kotlinx.coroutines.flow.MutableStateFlow(false)
-    /** Route B spike: latest parity report for the call screen's diagnostics section. */
-    internal val routeBSpikeReport = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-    private val routeBSpikeRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     internal lateinit var voiceCallStore: com.battlesbudz.jarvis.v2.voice.VoiceCallStore
     internal lateinit var voiceSessionController: VoiceSessionController
     internal lateinit var ttsComparisonStore: com.battlesbudz.jarvis.v2.voice.TtsComparisonStore
@@ -623,118 +575,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         get() = voiceCallState.output
         set(value) { voiceCallState.output = value }
 
-    /**
-     * Route B spike entry point (development diagnostics on the call screen):
-     * encodes the bundled fixture through the production capture/encoder once,
-     * then runs the sealed one-shot and chunked-incremental prefill arms on
-     * throwaway greedy sessions and publishes the parity report to
-     * [routeBSpikeReport] and the diagnostics recorder. The same encode also
-     * exercises the Option A bridge: the provisional snapshots delivered
-     * during capture are verified per snapshot against the sealed rows and
-     * reported as the PROVISIONAL section. Running it resets the
-     * current conversation, like starting a voice call does. It never runs
-     * during a call or turn: the guards below refuse while the model is busy.
-     */
-    internal fun runRouteBPrefillParitySpike() {
-        if (!routeBSpikeRunning.compareAndSet(false, true)) return
-        routeBSpikeReport.value = "Route B spike: running (encoding fixture, then both prefill arms)…"
-        runtimeScope.launch {
-            try {
-                val report = runRouteBSpikeNow()
-                routeBSpikeReport.value = report
-                // The recorder caps entries at 1,200 chars; the full report is
-                // on screen and in the summary line, so record it in slices.
-                report.chunked(1_100).forEach { diagnosticRecorder.record(it) }
-                diagnosticRecorder.recordImportant(report.lineSequence().last())
-            } catch (error: Throwable) {
-                val text = "Route B spike: FAILED to run: ${error.message ?: error.javaClass.simpleName}"
-                routeBSpikeReport.value = text
-                diagnosticRecorder.recordImportant(text)
-            } finally {
-                routeBSpikeRunning.set(false)
-            }
-        }
-    }
-
-    private suspend fun runRouteBSpikeNow(): String {
-        val spec = modelStore.selectedModel()
-        if (spec != com.battlesbudz.jarvis.v2.ai.ModelCatalog.gemma4E2b) {
-            return "Route B spike: NOT RUN — the sealed native-audio encoder is pinned to " +
-                "Gemma 4 E2B, but the selected model is ${spec.id}. Select Gemma 4 E2B and retry."
-        }
-        val engine = conversationEngine
-            ?: return "Route B spike: NOT RUN — the model engine is not loaded yet. " +
-                "Send any chat message first so the model loads, then retry."
-        if (ConversationWork.activeJobs.get() != 0 || modelStore.isModelOperationActive()) {
-            return "Route B spike: NOT RUN — the model is busy. End any call or turn and retry."
-        }
-        if (!modelStore.tryBeginModelOperation()) {
-            return "Route B spike: NOT RUN — could not take the model lease. Retry when idle."
-        }
-        try {
-            val wav = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                assets.open(com.battlesbudz.jarvis.v2.ai.RouteBPrefillSpike.FIXTURE_ASSET).use { it.readBytes() }
-            }
-            val artifact = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.battlesbudz.jarvis.v2.ai.audio.GemmaStreamingArtifactStore.acquire(
-                    modelStore.fileFor(spec), modelStore.compiledCacheDirectory(spec),
-                    readAsset = assets::open,
-                    exactSourceVerified = { modelStore.matchesVerifiedArtifact(spec,
-                        com.battlesbudz.jarvis.v2.ai.audio.WeightlessEncoderRecipe.SOURCE_SHA256) },
-                    modelLeaseHeld = { modelStore.isModelOperationActive() },
-                    cancelled = { false })
-            }
-            var capture: com.battlesbudz.jarvis.v2.voice.GemmaStreamingAudioCapture? = null
-            try {
-                val cap = com.battlesbudz.jarvis.v2.voice.GemmaStreamingAudioCapture(
-                    artifact, "routeb-spike", turnIsCurrent = { true })
-                capture = cap
-                // Option A: collect the provisional snapshots this encode's
-                // steps produce DURING capture; the report verifies them
-                // against the sealed rows of the same pass, per snapshot.
-                val provisionalSnapshots = java.util.Collections.synchronizedList(
-                    mutableListOf<com.battlesbudz.jarvis.v2.ai.RouteBPrefillSpike.ProvisionalSnapshot>())
-                cap.provisionalRowSink = { snapshot ->
-                    provisionalSnapshots += com.battlesbudz.jarvis.v2.ai.RouteBPrefillSpike.ProvisionalSnapshot(
-                        snapshot.firstRow, snapshot.totalRows, snapshot.values)
-                }
-                val encodeStartedNs = System.nanoTime()
-                val pcm = wav.copyOfRange(44, wav.size)
-                var offset = 0
-                while (offset < pcm.size) {
-                    val count = minOf(32_000, pcm.size - offset)
-                    cap.onPcm(pcm.copyOfRange(offset, offset + count))
-                    offset += count
-                }
-                val sealed = cap.sealAfterCaptureJoined(wav)
-                val encodeMs = (System.nanoTime() - encodeStartedNs) / 1_000_000
-                val rows = sealed.projectedRows()
-                val spike = com.battlesbudz.jarvis.v2.ai.RouteBPrefillSpike
-                val sealedArm = engine.withRouteBSpikeSession { session ->
-                    spike.runArmCatching(com.battlesbudz.jarvis.v2.ai.SdkRouteBSpikeSession(session),
-                        rows, sealed.audioTokenCount, sealed.embeddingWidth, chunked = false)
-                }
-                val chunkedArm = engine.withRouteBSpikeSession { session ->
-                    spike.runArmCatching(com.battlesbudz.jarvis.v2.ai.SdkRouteBSpikeSession(session),
-                        rows, sealed.audioTokenCount, sealed.embeddingWidth, chunked = true)
-                }
-                val report = spike.buildReport(encodeMs, sealed.audioTokenCount, sealed.embeddingWidth,
-                    sealedArm, chunkedArm)
-                val snapshots = synchronized(provisionalSnapshots) { provisionalSnapshots.toList() }
-                return report + "\n" + spike.verifyProvisionalSnapshots(
-                    snapshots, rows, sealed.audioTokenCount, sealed.embeddingWidth)
-            } finally {
-                // Mirror production cleanup: the artifact lease closes only
-                // after a checked encoder drain; a failed drain quarantines it.
-                try {
-                    val cap = capture
-                    if (cap != null && cap.drainFrozenWorker()) artifact.close()
-                } catch (_: Throwable) { }
-            }
-        } finally {
-            modelStore.endModelOperation()
-        }
-    }
     init {
         privilegeSupervisor.start()
         // M4: the browser runtime gate opens exactly when the production
@@ -780,6 +620,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             "${installedPackage.versionName} (${installedPackage.longVersionCode})")
         pipelineBenchmarkStore = com.battlesbudz.jarvis.v2.diagnostics.AndroidPipelineBenchmarkStore(applicationContext)
         diagnosticRecorder.restore()
+        com.battlesbudz.jarvis.v2.diagnostics.EngineBackendLog.bindAndRestore(sessionPreferences)
         diagnosticRecorder.recordPreviousProcessExit(applicationContext)
         // Every standard Copy Diagnostics export carries the memory-embeddings and
         // dream-journal lines, probed read-only from the live services at copy time
@@ -1047,7 +888,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     private val pendingVoiceCorrection get() = voiceCallState.pendingVoiceCorrection
     private val callInputQueue get() = voiceCallState.inputQueue
     private val pendingTypedHandoff get() = voiceCallState.pendingTypedHandoff
-    private val preparingTypedInput get() = voiceCallState.preparingTypedInput
     private val resumeCommandCue get() = voiceCallState.resumeCommandCue
     internal fun freshMemoryTurnContext(query: String, maxChars: Int,
                                         maxEntryChars: Int = Int.MAX_VALUE): MemoryTurnContext? =
@@ -1096,7 +936,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         if (interrupted) {
             if (voiceSessionController.currentCallId() == null) returnToWakeCuePending.set(true)
             else resumeCommandCue.set(true)
-            com.battlesbudz.jarvis.v2.voice.VoiceCallService.updateStatus("Paused — another app has microphone priority; session retained.")
+            com.battlesbudz.jarvis.v2.voice.VoiceCallService.updateStatus("Paused — microphone held by ${com.battlesbudz.jarvis.v2.voice.MicrophoneHandoff.holderText()}; session retained.")
         } else if (!com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.paused.value) {
             com.battlesbudz.jarvis.v2.voice.VoiceCallService.updateStatus(latestStatus)
         }
@@ -1131,14 +971,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         pipelineBenchmarks.create(turnId, channel, asr, tts)
     internal fun finishPipelineResources(capture: PipelineBenchmarkCapture) = pipelineBenchmarks.finishResources(capture)
 
-    private val conversationCoordinator by lazy {
-        val diagnostics = ConversationDiagnostics(diagnosticRecorder::record, diagnosticRecorder::recordImportant,
-            diagnosticRecorder::recordSummary, diagnosticRecorder::recordInferencePrompt)
-        val models = ConversationModelSession(nativeSessionState, modelStore::selectedModel,
-            modelStore::tryBeginModelOperation, modelStore::endModelOperation, modelStore::verifyIntegrity,
-            { modelStore.fileFor(it).path }, modelStore.engineCacheRoot().path, shortTermContext,
-            { sessionPreferences.edit().putString(ConversationPolicy.SHORT_TERM_SUMMARY_KEY, it).apply() })
-        val memory = object : ConversationMemoryAccess {
+    private val conversationMemoryAccess: ConversationMemoryAccess by lazy {
+        object : ConversationMemoryAccess {
             override val deliveryFence get() = memoryDeliveryFence
             override fun approvedSnapshot(query: String, maxChars: Int) = freshMemoryTurnContext(query, maxChars)
             override fun adopt(context: MemoryTurnContext) = adoptMemoryState(context)
@@ -1147,6 +981,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             override fun consumeHistoryCutoff() = consumeMemoryHistoryCutoff()
             override fun takeCaptureReceipt(prompt: String) = takeMemoryCaptureReceipt(prompt)
         }
+    }
+    private val conversationCoordinator by lazy {
+        val diagnostics = ConversationDiagnostics(diagnosticRecorder::record, diagnosticRecorder::recordImportant,
+            diagnosticRecorder::recordSummary, diagnosticRecorder::recordInferencePrompt)
+        val models = ConversationModelSession(nativeSessionState, modelStore::selectedModel,
+            modelStore::tryBeginModelOperation, modelStore::endModelOperation, modelStore::verifyIntegrity,
+            { modelStore.fileFor(it).path }, modelStore.engineCacheRoot().path, shortTermContext,
+            { sessionPreferences.edit().putString(ConversationPolicy.SHORT_TERM_SUMMARY_KEY, it).apply() })
+        models.recordResetDiagnostic = diagnostics.summary
+        val memory = conversationMemoryAccess
         val references = object : ConversationReferences {
             override suspend fun fetch(query: String) = referenceGrounding.fetchIfRequested(query)?.context
             override fun isInsufficientAnswer(answer: String) = referenceGrounding.isInsufficientAnswer(answer)
@@ -1184,7 +1028,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         }
                     }
                 }),
-            ConversationRecovery(models::reset, references, factualityVerifier, turnOrchestrator::automaticFallbackQuery, diagnostics),
+            ConversationRecovery({ reason -> models.resetForConfirmedHistory(reason) }, references,
+                factualityVerifier, turnOrchestrator::automaticFallbackQuery, diagnostics),
             promptBuilder, { prompt, entries -> actionIntentRouter.classifyActionIntent(prompt, entries) != null },
             turnOrchestrator::recordResponse,
             createActions = { id, onResult -> ConversationActions(
@@ -1218,7 +1063,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             endCall = { endVoiceCall() }, returnToWake = ::returnToWakeListening,
             stopService = ::stopVoiceService, restartTurn = ::runVoiceTurn))
         val conversation = VoiceConversationAccess(VoiceConversationDispatch(::startConversation),
-            currentJob = { conversationJob }, resetConversation = ::resetNativeConversation,
+            currentJob = { conversationJob }, resetConversation = { reason -> conversationCoordinator.resetForConfirmedHistory(reason) },
             previewNativeAudioPrompt = conversationCoordinator::previewNativeAudioPrompt)
         val memory = VoiceMemoryAccess(memoryDeliveryFence, voiceMemoryDelivery, ::captureAutoMemory, ::captureFinalMemory)
         val typedInputs = VoiceTypedInputOwnership(call)
@@ -1226,21 +1071,17 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         VoiceTurnRunner(runtimeScope, call, acceptedActionCoordinator, turnOrchestrator,
             historyAfterCutoff = { conversationHistory.contextAfterMemoryCutoff() },
             selectRequest = { typed ->
-                val comparison = com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison.take(java.util.UUID.randomUUID().toString())
                 val inputMode = com.battlesbudz.jarvis.v2.voice.VoiceInputMode.selected(applicationContext)
                 val captionEngine = com.battlesbudz.jarvis.v2.voice.VoiceInputMode.captionEngine(applicationContext)
-                val direct = comparison?.request?.path == com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison.Path.GEMMA_DIRECT ||
-                    (comparison == null && typed == null && inputMode == com.battlesbudz.jarvis.v2.voice.VoiceInputMode.GEMMA_AUDIO)
+                val direct = typed == null && inputMode == com.battlesbudz.jarvis.v2.voice.VoiceInputMode.GEMMA_AUDIO
                 val recognizer = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.usesRecognizer(
-                    direct, captionEngine != null, comparison?.request?.path?.usesAudio == true)
-                val replyProbe = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.replyProbeEnabled(
-                    comparison?.request?.path?.usesAudio == true)
-                val asr = comparison?.request?.path?.captureEngine ?: if (direct) captionEngine ?: com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER
+                    direct, captionEngine != null, false)
+                val asr = if (direct) captionEngine ?: com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER
                     else com.battlesbudz.jarvis.v2.voice.AsrEngine.selected(applicationContext)
-                VoiceTurnRequest(typed, comparison, direct, recognizer, asr, ttsComparisonStore.selectedEngine(),
-                    comparison?.id ?: java.util.UUID.randomUUID().toString(), replyProbe)
+                VoiceTurnRequest(typed, direct, recognizer, asr, ttsComparisonStore.selectedEngine(),
+                    java.util.UUID.randomUUID().toString())
             }, createObservation = { request ->
-                VoiceTurnObservation(applicationContext, request, conversationHistory.current.value.id,
+                VoiceTurnObservation(request, conversationHistory.current.value.id,
                     pipelineBenchmarkStore, pipelineBenchmarks, diagnosticRecorder, asrComparisonStore, ttsComparisonStore, voiceCallStore)
             }, createModelLease = createLease,
             typedStage = TypedVoiceInputStage(runtimeScope, call, conversation, conversationHistory, memory, createLease,
@@ -1248,7 +1089,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             preparation = VoiceTurnPreparation(applicationContext, call, nativeSessionState, conversation, modelStore,
                 ttsModels, runtimeVoiceResources, conversationHistory,
                 VoiceDialogueContext(shortTermContext, turnOrchestrator, sessionPreferences, diagnosticRecorder::recordImportant),
-                promptBuilder, memory, diagnosticRecorder)::prepare,
+                promptBuilder, memory, diagnosticRecorder,
+                earlyPrepFactory = { scope, admit ->
+                    com.battlesbudz.jarvis.v2.conversation.EarlyTurnPrepper(
+                        scope, conversationMemoryAccess,
+                        frontDoor = { current, previous -> frontDoorClassifier.classify(current, previous) },
+                        contextLimit = { ConversationPrompt.contextLimit(modelStore.selectedModel().contextTokens, false) },
+                        admit = admit,
+                        log = diagnosticRecorder::recordSummary
+                    )
+                })::prepare,
             recognition = VoiceTurnRecognition(call, conversation, runtimeVoiceResources, conversationHistory, memory,
                 turnOrchestrator, diagnosticRecorder, asrComparisonStore),
             acceptedReplies = AcceptedVoiceFollowupStage(call, runtimeScope, acceptedActionCoordinator,
@@ -1277,7 +1127,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         replyIdentity: String? = null,
         conversationIdentity: String? = null,
         callIdentity: String? = null,
-        comparison: com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison.Trial? = null,
         onLatency: (com.battlesbudz.jarvis.v2.diagnostics.TurnLatency) -> Unit = {},
         onLiveInference: (submittedAtMs: Long?, firstTokenAtMs: Long?, estimatedTokensPerSecond: Double?, durable: Boolean) -> Unit = { _, _, _, _ -> },
         onActionResult: (String, String, Boolean) -> Unit = { _, _, _ -> },
@@ -1295,13 +1144,12 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         /** Discarded-turn signal (M7): the turn ended with nothing persisted. */
         onTurnDiscarded: () -> Unit = {}
     ): Job? {
-        // M6: automatic memory capture, fire-and-forget. Comparison trials are
-        // not real user turns and are never captured.
+        // M6: automatic memory capture, fire-and-forget.
         val autoMemoryOnComplete: (String) -> Unit = { answer ->
             try {
                 onComplete(answer)
             } finally {
-                if (comparison == null && !conversationHistory.isCurrentPrivate()) {
+                if (!conversationHistory.isCurrentPrivate()) {
                     val source = if (voiceAudio != null || incrementalVoice != null) AutoMemorySource.VOICE else AutoMemorySource.CHAT
                     val captureText = if (answer.isNotBlank()) "$prompt\n$answer" else prompt
                     captureAutoMemory("turn-${System.currentTimeMillis()}-${prompt.hashCode()}", source,
@@ -1311,7 +1159,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         }
         return startConversation(
             ConversationInvocation(prompt, history, imageUri, incrementalVoice, voiceAudio, voiceAudioIsComplete,
-                directVoiceAudio, replyIdentity, conversationIdentity, callIdentity, comparison, audioUri,
+                directVoiceAudio, replyIdentity, conversationIdentity, callIdentity, audioUri,
                 frozenActionPlan, frozenVoiceFinal, callOwned, benchmarkCapture),
             ConversationCallbacks(onToken, autoMemoryOnComplete, onLatency, onLiveInference, onActionResult, onPhonePlanFinished, onMemoryBound,
                 onTurnDiscarded = onTurnDiscarded))
@@ -1381,7 +1229,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     }
 
     private fun finishVoiceCall(stopSession: Boolean, report: (String) -> Unit) {
-        com.battlesbudz.jarvis.v2.voice.comparison.LiveComparison.cancelPending()
         // A failure-path disarm must still close a lingering call record; return only when there is genuinely nothing to end.
         if (!voiceSessionArmed && voiceTurnJob?.isActive != true &&
             voiceSessionController.currentCallId() == null) return
@@ -1482,13 +1329,10 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
 
     /** Reset the native conversation without tearing down the initialized Engine. */
     internal suspend fun resetNativeConversation() {
-        conversationEngine?.resetConversation()
+        conversationCoordinator.resetForConfirmedHistory("runtime_voice_reset")
         nativeConversationHasContext = false
         conversationCharacters = 0
     }
-
-    internal fun cleanSpeechText(text: String) = com.battlesbudz.jarvis.v2.chat.AssistantText.forSpeech(text)
-    internal fun cleanAssistantText(text: String) = com.battlesbudz.jarvis.v2.chat.AssistantText.forDisplay(text)
 
     companion object {
         @Volatile private var instance: JarvisRuntime? = null

@@ -74,7 +74,6 @@ internal class ReplyCaptureBenchmark(
         val exactCaptureJob = coroutineContext[kotlinx.coroutines.Job]
         val shadowObserver = try { shadowOwner.beginCapture(
             expectedCallId, plan.turnId, captureGeneration = 0,
-            enabled = plan.directAudioTurn && com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(applicationContext),
             endpointEnabled = plan.directAudioTurn,
             endpointPauseAdmissionMs = 0L,
             model = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(applicationContext).availableFile(),
@@ -106,7 +105,7 @@ internal class ReplyCaptureBenchmark(
             }
         }
         capture = com.battlesbudz.jarvis.v2.runtime.VoiceTurnCaptureFactory(applicationContext, recorder).create(
-            this, observedInput, models, plan, null, {},
+            this, observedInput, models, plan, {},
             onMetrics = { _, _ -> }, onPartialTranscript = onPartialTranscript,
             needsFollowupTranscript = needsFollowupTranscript,
             rejectFinalCandidate = { finalText, onset ->
@@ -166,7 +165,6 @@ internal class ReplyCaptureBenchmark(
         modelSession: VoiceModelSession? = null,
         asrOnly: Boolean = false,
         recognitionEnabled: Boolean = true,
-        probeEnabled: Boolean = recognitionEnabled,
         /** The reply capture's speech is a user turn, so its stop is judged by
          * Smart Turn under the reference policy, from the same call owner the
          * conversation captures use. Null owner/telemetry/call id leaves the
@@ -206,26 +204,22 @@ internal class ReplyCaptureBenchmark(
             benchmark?.configuration("noise_suppression_requested", if (inputFactory != null) "caller_managed" else profile.noiseSuppression.toString())
             benchmark?.configuration("capture_source_provenance", if (inputFactory != null) "actual_retained_source_not_observed_by_wrapper" else "selected_profile_requested")
             benchmark?.configuration("asr_work_scope", when {
-                recognitionEnabled -> "verified_interruption_and_final_capture"
-                probeEnabled -> "verified_interruption_probe_only"
-                else -> "disabled_keyword_vad_only"
+                recognitionEnabled -> "ordinary_transcript_of_record"
+                else -> "recognition_disabled"
             })
             benchmark?.configuration("asr_snapshot_scope", "last_finalized_capture_attempt")
-            benchmark?.configuration("preconfirmation_probe_work", "outside_capture_asr_metrics_not_measured_here")
         }
         // Begin this listen's endpoint observer before the capture exists, the
         // same lifecycle captureFirstFollowup uses: the call owner closes any
         // previous capture's observer (that capture has already sealed), the
         // observer is closed again when this listen returns, and a failed or
-        // unavailable setup degrades to the analyzer-free deadline stop, never
+        // unavailable setup degrades to fused transcript/timing decisions, never
         // to a failed listen.
         val shadowCallId = expectedCallId ?: callId
         val endpointObserver = if (shadowOwner != null && shadowTelemetry != null && shadowCallId != null) {
             val exactListenJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             try { shadowOwner.beginCapture(
                 shadowCallId, id, captureGeneration = 0,
-                enabled = smartTurnEndpointEnabled &&
-                    com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.enabled(applicationContext),
                 endpointEnabled = smartTurnEndpointEnabled,
                 endpointPauseAdmissionMs = 0L,
                 model = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(applicationContext).availableFile(),
@@ -257,7 +251,7 @@ internal class ReplyCaptureBenchmark(
             }, asrEngine = asrEngine, onPartialTranscript = { text ->
                 if (text.isNotBlank()) benchmark?.mark("listener_first_asr_partial")
                 onPartialTranscript(text)
-            }, trace = trace, inputFactory = inputFactory, modelSession = modelSession, asrOnly = asrOnly, recognitionEnabled = recognitionEnabled, probeEnabled = probeEnabled,
+            }, trace = trace, inputFactory = inputFactory, modelSession = modelSession, asrOnly = asrOnly, recognitionEnabled = recognitionEnabled,
                 endpointObserver = endpointObserver,
                 outputProvider = outputProvider,
                 onCandidateRetained = onCandidateRetained,

@@ -44,15 +44,13 @@ class FinalWhisperFarewellSnapshotTest {
     }
 
     @Test fun missingProvisionalRetiredOrFailedStatusNeverCountsAsFinal() {
-        for (status in listOf("", "pending", "partial", "provisional", "failed", "unavailable", "skipped_idle_caption")) {
+        for (status in listOf("", "pending", "partial", "provisional", "failed", "unavailable")) {
             assertNull(status, snapshot(Evidence(status = status)).farewellIfCurrent(owner))
         }
     }
 
-    @Test fun retiredIdleCaptionCannotUseRetainedDisplayWordsEvenWithFinalizedStatus() {
-        for (reason in listOf("clean_native_idle", "clean_native_idle_pending_drain")) {
-            assertNull(reason, snapshot(Evidence(reason = reason)).farewellIfCurrent(owner))
-        }
+    @Test fun idleCaptionFinalizationCanUseOnlyTheFinalDecodedTranscript() {
+        assertEquals("Goodbye, Jarvis.", snapshot(Evidence(reason = "clean_native_idle_finalized")).farewellIfCurrent(owner))
     }
 
     @Test fun missingFinalizationEvidenceCannotAuthorizeFarewell() {
