@@ -378,6 +378,8 @@ internal class ConversationGeneration(
                 if (!com.battlesbudz.jarvis.v2.ai.ToolCallParseFailure.isFailure(error)) throw error
                 recoverFromToolCallParseFailure(engine, input, fullPromptText ?: submission.text,
                     { token -> telemetry.token(token); stream.accept(token) }, error,
+                    recognizedText = if (invocation.voiceAudio != null) invocation.asrTranscript.orEmpty()
+                        else invocation.prompt,
                     routedPlanSteps = (routed.actionPlan as? ActionTurnPlan.Ready)?.steps?.size ?: 0,
                     turnOwnership = turnOwnership)
             }

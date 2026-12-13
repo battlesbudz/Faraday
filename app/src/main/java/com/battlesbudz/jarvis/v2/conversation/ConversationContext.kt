@@ -102,6 +102,13 @@ internal class ConversationContextPreparation(
     private val references: ConversationReferences,
     private val diagnostics: ConversationDiagnostics
 ) {
+    companion object {
+        /** Direct-audio memory is supporting evidence and stays smaller than the general packet. */
+        const val VOICE_MEMORY_BUDGET_MAX_CHARS = 800
+        /** Per-record quoted-content cap for direct-audio voice turns. */
+        const val VOICE_MEMORY_ENTRY_MAX_CHARS = 240
+    }
+
     private fun approvedSnapshot(query: String, contextLimit: Int): MemoryTurnContext? =
         memory.approvedSnapshot(query, (contextLimit / 5).coerceIn(240, 1_200))
 
@@ -149,6 +156,9 @@ internal class ConversationContextPreparation(
         // and before lookup or any prompt-size/retry calculation. Pending proposals never
         // invalidate it; an approved mutation fences later tokens and forces a fresh context.
         if (requestedActionPlan !is ActionTurnPlan.Ready) {
+            val memoryBudget = if (request.directVoiceAudio)
+                (contextLimit / 5).coerceIn(240, VOICE_MEMORY_BUDGET_MAX_CHARS)
+            else (contextLimit / 5).coerceIn(240, 1_200)
             val memoryStarted = System.nanoTime()
             benchmark.mark("memory_retrieval_started")
             val earlyPrep = request.earlyPrep

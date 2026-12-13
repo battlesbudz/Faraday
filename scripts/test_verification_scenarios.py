@@ -30,9 +30,9 @@ class VerificationScenariosTest(unittest.TestCase):
         numbers = [int(re.fullmatch(r"test(\d+)_\w+", name)[1]) for name in contract["tests"]]
         self.assertEqual(len(numbers), len(set(numbers)), "Journey numbers must remain distinct")
         self.assertEqual({1, 7, 12, 13, 14, 18, 20, 24, 27, 32, 43, 44, 45, 48, 49, 52, 53, 54, 55,
-                          58, 61, 64, 71, 80, 81, 82}, set(numbers),
+                          58, 61, 64, 71, 80, 81, 82, 83}, set(numbers),
                          "Exactly the MUST-STAY journeys remain instrumented: test-suite "
-                         "round 2 moved the other 57 journeys to JVM/Robolectric coverage "
+                         "round 2 moved the other 56 journeys to JVM/Robolectric coverage "
                          "(enforced by the nightly full JVM suite), and the journeys that "
                          "need a real device (audio/LiteRT/GPU/telephony/accessibility/"
                          "virtual displays/process death/upgrade/layout, the test01 setup "

@@ -598,6 +598,8 @@ internal class VoiceTurnPreparation(
                 log = { diagnosticRecorder.recordImportant(it) })
             diagnosticRecorder.recordImportant("Wake acknowledged; command microphone ready.")
         }
-        return PreparedVoiceTurn(engine, selectedSpec, asrDirectory, ttsDirectory, input, expectedCallId, models, voiceHistory, output, incremental, activeCapture, correction, directAudioTurn, replyAsrEnabled, callSessionReusable = callSessionReusable)
+        return PreparedVoiceTurn(engine, selectedSpec, asrDirectory, ttsDirectory, input, expectedCallId, models, voiceHistory, output, incremental, activeCapture, correction,
+            com.battlesbudz.jarvis.v2.voice.speaker.SpeakerGate.get(context), java.util.concurrent.atomic.AtomicBoolean(true),
+            directAudioTurn, replyAsrEnabled, callSessionReusable = callSessionReusable)
     }
 }
