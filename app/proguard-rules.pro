@@ -578,3 +578,6 @@
 
 # Native on-device vision (phoneinference module): keep the ONNX Runtime Java API.
 -keep class ai.onnxruntime.** { *; }
+
+# Llama Bro native/typed bridge uses reflected SDK model and tool metadata.
+-keep class com.suhel.llamabro.** { *; }

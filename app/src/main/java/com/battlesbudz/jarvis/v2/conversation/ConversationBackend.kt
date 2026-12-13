@@ -29,6 +29,10 @@ internal interface ConversationBackend : LocalModelEngine {
     /** True only when the current native conversation can accept a correction message. */
     val canContinueCurrentConversation: Boolean get() = false
     val continuationBlockReason: String get() = "backend_does_not_support_continuation"
+    /** Releases any backend-owned native conversation and model resources. */
+    suspend fun closeBackend() {}
+    /** Drops native conversation state while keeping the loaded model resident. */
+    suspend fun resetBackend() {}
 
     /**
      * Snapshot synthesis: whether [generate] with image bytes can succeed
@@ -100,6 +104,8 @@ internal class LiteRtConversationBackend(private val engine: LiteRtLmEngine) : C
     override val imageInputCapable: Boolean
         get() = engine.visionEnabled &&
             com.battlesbudz.jarvis.v2.ai.ModelCatalog.resolve(engine.modelId).supportsVision
+    override suspend fun closeBackend() = engine.close()
+    override suspend fun resetBackend() = engine.resetConversation()
     override suspend fun setToolsEnabled(enabled: Boolean) = engine.setToolsEnabled(enabled)
     override suspend fun ensureMode(mode: NativeConversationMode, toolFolder: ToolFolder) = engine.ensureConversationMode(mode, toolFolder)
     override suspend fun certifyAfterOwnerReset(mode: NativeConversationMode, toolFolder: ToolFolder) =

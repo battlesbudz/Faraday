@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +19,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import com.battlesbudz.jarvis.v2.ai.LocalModelSpec
 import com.battlesbudz.jarvis.v2.ai.ModelCatalog
+import com.battlesbudz.jarvis.v2.conversation.ConversationEngine
 import com.battlesbudz.jarvis.v2.ai.PhoneCheck
 import com.battlesbudz.jarvis.v2.ai.storage.downloadProgressLabel
 import com.battlesbudz.jarvis.v2.ai.storage.formatBytes
@@ -42,9 +44,9 @@ internal fun ModelSelectionSection(
 ) {
     val phoneContext = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    var selectedEngine by remember(phoneContext) { mutableStateOf(ConversationEngine.selected(phoneContext)) }
     var phone by remember { mutableStateOf(PhoneCheck.read(phoneContext)) }
     Column {
-        Text("AI model", style = MaterialTheme.typography.titleMedium)
         var expanded by remember { mutableStateOf(false) }
         var confirmingDelete by remember { mutableStateOf(false) }
         var discardTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
@@ -65,6 +67,20 @@ internal fun ModelSelectionSection(
             if (!canBrowse) expanded = false
             if (!canManage) { confirmingDelete = false; discardTarget = null }
         }
+        Text("Conversation engine", style = MaterialTheme.typography.titleMedium)
+        ConversationEngine.entries.forEach { engine ->
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                RadioButton(selected = selectedEngine == engine, enabled = enabled, onClick = {
+                    ConversationEngine.select(phoneContext, engine)
+                    selectedEngine = engine
+                    state.refreshSelection()
+                })
+                Text(engine.label, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Text("Choose a model below for the active engine. Llama Bro runs GGUF models on the NPU.",
+            style = MaterialTheme.typography.bodySmall)
+        Text("AI model", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(
             enabled = canBrowse,
             onClick = { phone = PhoneCheck.read(phoneContext); expanded = true },
@@ -74,6 +90,8 @@ internal fun ModelSelectionSection(
         ModelCompatibilityLabel(state.selectedModel)
         if (expanded && canBrowse) ModelBrowser(
             phone = phone, selectedId = state.selectedModel.id,
+            availableModels = if (selectedEngine == ConversationEngine.LLAMA_BRO)
+                listOf(ModelCatalog.qwen25_3bGguf) else ModelCatalog.all.filterNot { it.id == ModelCatalog.qwen25_3bGguf.id },
             isInstalled = { state.store.hasModel(it) },
             benchmarkStore = benchmarkStore,
             selectionEnabled = canManage,
@@ -202,7 +220,7 @@ internal fun ModelSelectionSection(
         // exclusive admission, the idle chat engine closed before the
         // benchmark allocates its own native engine, model-file integrity
         // verified, gate released afterwards.
-        if (!simplified) {
+        if (!simplified && selectedEngine == ConversationEngine.LITERT) {
         OutlinedButton(
             enabled = canManage && !state.modelDownloadRunning && !reliabilityRunning && toolCapableInstalled.isNotEmpty(),
             onClick = {

@@ -132,6 +132,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         set(value) { voiceCallState.acceptedSession = value }
     internal lateinit var modelStore: ModelStore
     internal var conversationEngine: LiteRtLmEngine? = null
+    internal var llamaBroBackend: com.battlesbudz.jarvis.v2.conversation.LlamaBroConversationBackend? = null
 
     /** The code projects' store (code-and-export Unit 1), rooted in the sandbox workspace. */
     internal val codeProjectStore: CodeProjectStore by lazy {
@@ -174,6 +175,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     internal suspend fun <T> withCodeModeEngine(
         block: suspend (engine: CodeModeEngine, contextTokens: Int?) -> T
     ): T? {
+        if (com.battlesbudz.jarvis.v2.conversation.ConversationEngine.selected(applicationContext) ==
+            com.battlesbudz.jarvis.v2.conversation.ConversationEngine.LLAMA_BRO) return null
         if (!modelStore.tryBeginModelOperation()) return null
         try {
             // The conversation layer's quarantine guard, mirrored: a
@@ -847,6 +850,14 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         override var engine: LiteRtLmEngine?
             get() = conversationEngine
             set(value) { conversationEngine = value }
+        override var llamaBackend: com.battlesbudz.jarvis.v2.conversation.LlamaBroConversationBackend?
+            get() = llamaBroBackend
+            set(value) { llamaBroBackend = value }
+        override fun selectedConversationEngine() =
+            com.battlesbudz.jarvis.v2.conversation.ConversationEngine.selected(applicationContext)
+        override suspend fun createLlamaBackend(modelId: String, modelFilePath: String) =
+            com.battlesbudz.jarvis.v2.conversation.LlamaBroConversationBackend(
+                applicationContext, java.io.File(modelFilePath), modelId)
         override var hasContext: Boolean
             get() = nativeConversationHasContext
             set(value) { nativeConversationHasContext = value }
@@ -975,7 +986,11 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             selectRequest = { typed ->
                 val inputMode = com.battlesbudz.jarvis.v2.voice.VoiceInputMode.selected(applicationContext)
                 val captionEngine = com.battlesbudz.jarvis.v2.voice.VoiceInputMode.captionEngine(applicationContext)
-                val direct = typed == null && inputMode == com.battlesbudz.jarvis.v2.voice.VoiceInputMode.GEMMA_AUDIO
+                val llamaBroActive = com.battlesbudz.jarvis.v2.conversation.ConversationEngine.selected(applicationContext) ==
+                    com.battlesbudz.jarvis.v2.conversation.ConversationEngine.LLAMA_BRO
+                // A GGUF brain consumes the final Whisper transcript. Never arm the Gemma
+                // direct-audio path while Llama Bro is the selected conversation engine.
+                val direct = !llamaBroActive && typed == null && inputMode == com.battlesbudz.jarvis.v2.voice.VoiceInputMode.GEMMA_AUDIO
                 val recognizer = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.usesRecognizer(
                     direct, captionEngine != null, false)
                 val asr = if (direct) captionEngine ?: com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER
@@ -1116,6 +1131,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 try {
                     conversationEngine?.close()
                     conversationEngine = null
+                    llamaBroBackend?.closeBackend()
+                    llamaBroBackend = null
                     nativeConversationHasContext = false
                 } finally { modelStore.endModelOperation() }
             }

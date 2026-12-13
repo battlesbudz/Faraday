@@ -51,14 +51,15 @@ internal fun ModelBrowser(
     onDownload: ((LocalModelSpec) -> Unit)? = null,
     reliabilityStore: ReliabilityReportStore = InMemoryReliabilityReportStore(),
     /** Identity of each spec's installed model file; scores only show for a matching fingerprint. */
-    reliabilityFingerprint: (LocalModelSpec) -> String? = { null }
+    reliabilityFingerprint: (LocalModelSpec) -> String? = { null },
+    availableModels: List<LocalModelSpec> = ModelCatalog.all
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var family by rememberSaveable { mutableStateOf<String?>(null) }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     var warningId by rememberSaveable { mutableStateOf<String?>(null) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    val families = remember(query) { ModelGuide.families(query = query) }
+    val families = remember(query, availableModels) { ModelGuide.families(models = availableModels, query = query) }
     val familyListState = rememberLazyListState()
     fun goBack() { if (family != null) { family = null; detailId = null } else onDismiss() }
     Dialog(onDismissRequest = { goBack() }, properties = DialogProperties(usePlatformDefaultWidth = true, decorFitsSystemWindows = false)) {
@@ -129,7 +130,7 @@ internal fun ModelBrowser(
                     }
                 } else key(family, query) {
                     val specs = families[family].orEmpty()
-                    val startingPoint = ModelGuide.startingPoint(ModelGuide.families()[family].orEmpty(), phone)
+                    val startingPoint = ModelGuide.startingPoint(ModelGuide.families(models = availableModels)[family].orEmpty(), phone)
                     LazyColumn(modifier = Modifier.weight(1f).testTag("model_list"),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {

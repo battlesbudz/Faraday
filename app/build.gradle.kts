@@ -212,6 +212,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation(platform("io.github.whyisitworking:llamabro-bom:2.4.0-alpha"))
+    implementation("io.github.whyisitworking:llamabro")
+    implementation("io.github.whyisitworking:llamabro-hexagon")
+    implementation("io.github.whyisitworking:llamabro-typed")
     implementation(files(litertLmBridgeAar).builtBy(validateStreamingSdk))
     // A local AAR carries no Maven POM/transitive metadata.
     implementation("com.google.code.gson:gson:2.13.2")

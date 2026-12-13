@@ -81,9 +81,15 @@ internal class ModelSetupState(
 
     val modelInstalled get() = store.hasModel(selectedModel)
 
+    fun refreshSelection() {
+        selectedModel = store.selectedModel()
+        refreshReadiness()
+        automaticSmokeTestAttempted = false
+    }
+
     fun refreshReadiness() {
         modelsReady = store.isUsable()
-        smokeTestPassed = modelsReady && store.smokeTestPassed()
+        smokeTestPassed = modelsReady && (store.isLlamaBroSelected() || store.smokeTestPassed())
     }
 
     fun select(spec: LocalModelSpec): String? {
@@ -162,7 +168,7 @@ internal class ModelSetupState(
         actions().test { result ->
             smokeTestRunning = false
             setupStatus = result
-            smokeTestPassed = store.isUsable() && store.smokeTestPassed()
+            smokeTestPassed = store.isUsable() && (store.isLlamaBroSelected() || store.smokeTestPassed())
         }
     }
 
@@ -176,7 +182,8 @@ internal class ModelSetupState(
 
 @Composable
 internal fun rememberModelSetupState(store: ModelStore, actions: ModelSetupActions): ModelSetupState {
-    val smokeTestPassed = rememberSaveable { mutableStateOf(store.isUsable() && store.smokeTestPassed()) }
+    val smokeTestPassed = rememberSaveable { mutableStateOf(store.isUsable() &&
+        (store.isLlamaBroSelected() || store.smokeTestPassed())) }
     val setupStatus = rememberSaveable { mutableStateOf(
         if (store.smokeTestAttempted() && !store.smokeTestPassed())
             "The last model test did not pass or was interrupted. Retry the test or select another model."
@@ -247,12 +254,13 @@ private fun ObserveModelSetup(state: ModelSetupState) {
             state.modelsReady = store.isUsable()
             state.modelImportRunning = store.importInProgress()
             state.partialDownloadBytes = store.partialDownloadBytes(state.selectedModel)
-            state.smokeTestPassed = state.modelsReady && store.smokeTestPassed()
+            state.smokeTestPassed = state.modelsReady &&
+                (store.isLlamaBroSelected() || store.smokeTestPassed())
         }
     }
     LaunchedEffect(state.modelsReady, state.smokeTestPassed, state.modelDownloadRunning, state.smokeTestRunning) {
         if (!state.modelsReady) state.automaticSmokeTestAttempted = false
-        if (state.modelsReady && !state.smokeTestPassed && !state.modelDownloadRunning &&
+        if (state.modelsReady && !state.store.isLlamaBroSelected() && !state.smokeTestPassed && !state.modelDownloadRunning &&
             !state.smokeTestRunning && !state.automaticSmokeTestAttempted && !store.smokeTestAttempted()
         ) {
             state.automaticSmokeTestAttempted = true

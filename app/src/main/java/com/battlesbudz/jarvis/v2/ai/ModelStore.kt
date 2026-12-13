@@ -31,6 +31,7 @@ class ModelStore @JvmOverloads constructor(
     }
 
     private val preferences = context.getSharedPreferences("model_setup", Context.MODE_PRIVATE)
+    private val engineSettingsContext = context.applicationContext
     private val modelDirectory = File(context.filesDir, "models").apply { mkdirs() }
 
     init {
@@ -42,14 +43,22 @@ class ModelStore @JvmOverloads constructor(
         }
     }
 
-    fun selectedModel(): LocalModelSpec = ModelCatalog.resolve(preferences.getString("selected_model", null))
+    private fun selectedModelKey(): String = if (
+        com.battlesbudz.jarvis.v2.conversation.ConversationEngine.selected(engineSettingsContext) ==
+        com.battlesbudz.jarvis.v2.conversation.ConversationEngine.LLAMA_BRO) "selected_model_llama_bro" else "selected_model"
+
+    fun isLlamaBroSelected(): Boolean = selectedModelKey() == "selected_model_llama_bro"
+
+    fun selectedModel(): LocalModelSpec = ModelCatalog.resolve(
+        preferences.getString(selectedModelKey(), null) ?: if (selectedModelKey() == "selected_model_llama_bro")
+            ModelCatalog.qwen25_3bGguf.id else null)
 
     /** Caller owns the model-operation lock and has released the idle native engine. */
     fun selectModel(spec: LocalModelSpec) {
         require(ModelCatalog.find(spec.id) == spec) { "Unsupported model." }
         check(isModelOperationActive()) { "Model selection requires exclusive ownership." }
         check(!operations.downloading(spec.id)) { "This model is still downloading. Choose an installed model or cancel its download." }
-        check(preferences.edit().putString("selected_model", spec.id).commit()) {
+        check(preferences.edit().putString(selectedModelKey(), spec.id).commit()) {
             "Could not save the selected model."
         }
     }

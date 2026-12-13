@@ -30,6 +30,20 @@ internal fun LocalModelSpec.importFileNames(): Set<String> = buildSet {
 }
 
 object ModelCatalog {
+    val qwen25_3bGguf = LocalModelSpec(
+        id = "Qwen2.5-3B-Instruct-GGUF-Q4_K_M",
+        fileName = "Qwen2.5-3B-Instruct-Q4_K_M.gguf",
+        recommendedGpu = false,
+        supportsVision = false,
+        supportsAudio = false,
+        supportsTools = true,
+        contextTokens = 4096,
+        downloadBytes = 1_929_903_264L,
+        description = "Llama Bro · Q4_K_M GGUF · Snapdragon NPU",
+        provider = "Alibaba · Qwen",
+        experimental = false,
+        downloadUrl = "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf"
+    )
     val gemma4E2b = LocalModelSpec(
         id = "Gemma-4-E2B-it",
         fileName = "gemma-4-E2B-it.litertlm",
@@ -173,7 +187,7 @@ object ModelCatalog {
         )
     )
 
-    val all = listOf(gemma4E2b, gemma4E4b) + qwen + CommunityModels.all
+    val all = listOf(gemma4E2b, gemma4E4b, qwen25_3bGguf) + qwen + CommunityModels.all
 
     fun find(id: String?): LocalModelSpec? = all.firstOrNull { it.id == id }
 

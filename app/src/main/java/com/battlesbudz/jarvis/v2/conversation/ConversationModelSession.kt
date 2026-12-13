@@ -11,6 +11,12 @@ import com.battlesbudz.jarvis.v2.chat.ShortTermConversationContext
 /** The voice owner and answer owner share this state under their existing single model lease. */
 internal interface ConversationSessionState {
     var engine: LiteRtLmEngine?
+    fun selectedConversationEngine(): ConversationEngine = ConversationEngine.LITERT
+    var llamaBackend: LlamaBroConversationBackend?
+        get() = null
+        set(_) {}
+    suspend fun createLlamaBackend(modelId: String, modelFilePath: String): LlamaBroConversationBackend =
+        error("Llama Bro backend is not available in this runtime.")
     var hasContext: Boolean
     var characters: Int
 }
@@ -47,18 +53,26 @@ internal class ConversationModelSession(
     val characters get() = state.characters
     /** Native quarantine guard: a quarantined engine must never be reused until restart. */
     val isNativeQuarantined: Boolean get() = state.engine?.isNativeQuarantined == true
-    val residentBackend: ConversationBackend? get() = state.engine?.let(::LiteRtConversationBackend)
+    val residentBackend: ConversationBackend? get() = state.llamaBackend ?: state.engine?.let(::LiteRtConversationBackend)
 
     fun verifyIntegrity(): Boolean = verifyModel(selectedModel())
     fun clearContextAccounting() { state.hasContext = false; state.characters = 0 }
     fun addCharacters(count: Int) { state.characters += count }
     fun clearSummary() { shortTermContext.clear() }
-    suspend fun close() { beforeNativeMutation(); state.engine?.close(); state.engine = null; clearContextAccounting(); clearCallTextBaseline() }
+    suspend fun close() {
+        beforeNativeMutation()
+        state.llamaBackend?.closeBackend()
+        state.llamaBackend = null
+        state.engine?.close()
+        state.engine = null
+        clearContextAccounting()
+        clearCallTextBaseline()
+    }
     suspend fun reset() = resetForConfirmedHistory("conversation_session_reset")
 
     suspend fun resetForConfirmedHistory(reason: String) {
         beforeNativeMutation()
-        state.engine?.resetConversation()
+        state.llamaBackend?.resetBackend() ?: state.engine?.resetConversation()
         clearContextAccounting()
         clearCallTextBaseline()
         lastResetReason = reason
@@ -127,7 +141,15 @@ internal class ConversationModelSession(
 
     suspend fun prepare(imageAttached: Boolean, audioAttached: Boolean, voiceAttached: Boolean,
                         reply: ConversationReply): ConversationBackend {
+        if (state.selectedConversationEngine() == ConversationEngine.LLAMA_BRO)
+            return prepareLlama(imageAttached, audioAttached, voiceAttached, reply)
         check(state.engine?.isNativeQuarantined != true) { "Native model is still quarantined; ownership cannot be reused" }
+        if (state.llamaBackend != null) {
+            state.llamaBackend?.closeBackend()
+            clearContextAccounting()
+            clearCallTextBaseline()
+        }
+        state.llamaBackend = null
         val selected = selectedModel()
         var rebuildReason: String? = null
         if (shouldReplaceResidentEngine(state.engine?.modelId, selected.id)) {
@@ -198,6 +220,44 @@ internal class ConversationModelSession(
         reply.benchmark.mark("model_load_finished")
         reply.benchmark.metric("reply_model_load_ms", reply.loadMs)
         return LiteRtConversationBackend(engine)
+    }
+
+    private suspend fun prepareLlama(imageAttached: Boolean, audioAttached: Boolean, voiceAttached: Boolean,
+                                     reply: ConversationReply): ConversationBackend {
+        check(!imageAttached) { "The selected Llama Bro model does not support image input." }
+        check(!audioAttached) { "Llama Bro accepts transcript text only; native audio input is unsupported." }
+        val replacingLiteRt = state.engine != null
+        state.engine?.close()
+        state.engine = null
+        if (replacingLiteRt) {
+            clearContextAccounting()
+            clearCallTextBaseline()
+        }
+        val selected = selectedModel()
+        check(selected.id == com.battlesbudz.jarvis.v2.ai.ModelCatalog.qwen25_3bGguf.id) {
+            "Choose a GGUF model from the Llama Bro model list."
+        }
+        val active = state.llamaBackend
+        val backend = if (active?.modelId == selected.id) active else {
+            active?.closeBackend()
+            if (active != null) {
+                clearContextAccounting()
+                clearCallTextBaseline()
+            }
+            state.createLlamaBackend(selected.id, modelPath(selected)).also { state.llamaBackend = it }
+        }
+        if (!verifyModel(selected)) throw IllegalStateException("${selected.id} is not installed or failed integrity verification.")
+        if (!backend.hasLoadedModel) {
+            val started = System.nanoTime()
+            reply.benchmark.mark("model_load_started")
+            backend.prepareModel()
+            reply.loadMs += (System.nanoTime() - started) / 1_000_000
+            reply.benchmark.mark("model_load_finished")
+            reply.benchmark.metric("reply_model_load_ms", reply.loadMs)
+            recordResetDiagnostic("Engine residency: site=conversation outcome=created model=${backend.modelId} " +
+                "backend=NPU initializeMs=${reply.loadMs}")
+        }
+        return backend
     }
 
     suspend fun prepareHistory(history: List<ChatEntry>, memoryHistoryInvalidated: Boolean,
