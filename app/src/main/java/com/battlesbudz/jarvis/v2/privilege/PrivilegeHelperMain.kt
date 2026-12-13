@@ -59,7 +59,7 @@ object PrivilegeHelperMain {
         Looper.loop()
     }
 
-    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "NewApi")
     private fun attach(packageName: String, appUid: Int, certPin: String, nonce: String, binder: IBinder) {
         try {
             val activityManager = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)!!
@@ -117,10 +117,10 @@ object PrivilegeHelperMain {
 private class ShellContext(base: Context) : ContextWrapper(base) {
     override fun getPackageName() = "com.android.shell"
     override fun getOpPackageName() = "com.android.shell"
-    override fun getAttributionSource() = AttributionSource.Builder(2000).setPackageName("com.android.shell").build()
+    @SuppressLint("NewApi") override fun getAttributionSource() = AttributionSource.Builder(2000).setPackageName("com.android.shell").build()
     override fun getApplicationContext(): Context = this
     companion object {
-        @SuppressLint("PrivateApi", "DiscouragedPrivateApi") fun create(): Context {
+        @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "SoonBlockedPrivateApi") fun create(): Context {
             val at = Class.forName("android.app.ActivityThread")
             val thread = at.getMethod("currentActivityThread").invoke(null) ?: run {
                 val obj = at.getDeclaredConstructor().apply { isAccessible = true }.newInstance()

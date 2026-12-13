@@ -1,6 +1,8 @@
 package com.battlesbudz.jarvis.v2.privilege
 
+import android.annotation.SuppressLint
 import android.net.ssl.SSLSockets
+import android.os.Build
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
@@ -135,9 +137,16 @@ private object PlatformAdbPairingChannelFactory : AdbPairingChannelFactory {
             return object : AdbPairingChannel {
                 override val input = DataInputStream(ssl.inputStream)
                 override val output = ssl.outputStream
-                override fun export(label: String, length: Int): ByteArray =
-                    SSLSockets.exportKeyingMaterial(ssl, label, ByteArray(0), length)
+                // TLS exporter API is 31+; wireless-debugging pairing is
+                // only offered where it exists, and older devices fail
+                // closed here instead of crashing.
+                @SuppressLint("NewApi")
+                override fun export(label: String, length: Int): ByteArray {
+                    if (Build.VERSION.SDK_INT < 31)
+                        throw javax.net.ssl.SSLException("TLS exporter requires Android 12 or newer")
+                    return SSLSockets.exportKeyingMaterial(ssl, label, ByteArray(0), length)
                         ?: throw javax.net.ssl.SSLException("TLS exporter returned no key material")
+                }
                 override fun close() = ssl.close()
             }
         } catch (e: javax.net.ssl.SSLException) { runCatching { plain.close() }; throw PairingTransportException("Wireless-debugging TLS handshake failed.", e) }
