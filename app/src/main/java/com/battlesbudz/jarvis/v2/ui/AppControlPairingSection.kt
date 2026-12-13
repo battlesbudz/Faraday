@@ -410,7 +410,11 @@ private fun PairingStepBody(
                 ) { Text("Pair with this code") }
             }
         }
-        PairingWizardFlow.Step.Connect -> Text("Connecting…", style = MaterialTheme.typography.bodySmall)
+        PairingWizardFlow.Step.Connect -> Text(
+            "Connecting… Faraday is starting the helper over wireless debugging. " +
+                "If this does not finish within a minute, the helper status line above names the last failure; " +
+                "save diagnostics from Settings and send that file.",
+            style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -437,7 +441,10 @@ private fun stepTitle(step: PairingWizardFlow.Step): String = when (step) {
 
 private fun helperStatusText(present: Boolean, reason: String?): String = when {
     present -> "Helper status: connected."
-    reason?.contains("did not establish") == true -> "Helper status: not connected — Faraday couldn't start the helper."
+    reason?.contains("did not establish") == true ->
+        "Helper status: not connected — Faraday couldn't start the helper." +
+            (reason.substringAfter("last failure:", "").trim().takeIf { it.isNotEmpty() }
+                ?.let { " Last failure: $it" } ?: "")
     reason?.contains("pairing was revoked") == true -> "Helper status: not connected — pairing was revoked. Pair again to turn app control back on."
     reason?.contains("has not been set up") == true -> "Helper status: not connected — app control has not been paired yet. Follow the steps below to pair."
     reason?.contains("requires user consent") == true -> "Helper status: not connected — Faraday needs your permission to reconnect."

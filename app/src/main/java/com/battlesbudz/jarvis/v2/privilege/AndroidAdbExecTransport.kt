@@ -29,15 +29,42 @@ internal class AndroidAdbExecTransport(private val connectTimeoutMs: Int = 10_00
             connection.exec(command).use { stream ->
                 stream.write(HelperHandoff.nonceStdin(nonce))
                 // The shell waits on its final `read _` until the provider confirms attachment.
-                // A short bounded wait keeps the exec channel open long enough for app_process.
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+                // Faraday's APK is large; first app_process class loading can take
+                // well past the old 12s bound, and a timed-out attempt used to
+                // invalidate the nonce a slow helper was still carrying.
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(ATTACH_WAIT_SECONDS)
                 while (System.nanoTime() < deadline) {
                     if (onAttached()) return true
                     Thread.sleep(100)
                 }
-                return false
+                return onAttached()
             }
         }
+    }
+
+    /** Runs a short shell command over a fresh exec stream and returns its output. */
+    fun execText(endpoint: AdbEndpoint, command: String): String {
+        AdbConnection.open(endpoint.host, endpoint.port, connectTimeoutMs).use { connection ->
+            connection.exec(command).use { stream ->
+                val out = StringBuilder()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+                while (System.nanoTime() < deadline) {
+                    val chunk = stream.incoming.poll(250, TimeUnit.MILLISECONDS)
+                    if (chunk == null) {
+                        if (stream.isRemoteClosed()) break
+                        continue
+                    }
+                    if (chunk.isEmpty()) break
+                    out.append(String(chunk, Charsets.UTF_8))
+                    if (out.length > 8192) break
+                }
+                return out.toString()
+            }
+        }
+    }
+
+    companion object {
+        const val ATTACH_WAIT_SECONDS = 30L
     }
 
     private class AdbConnection private constructor(
@@ -108,6 +135,7 @@ internal class AndroidAdbExecTransport(private val connectTimeoutMs: Int = 10_00
                 }
             }
             fun remoteClosed() { remoteGone = true; opened.complete(false); acks.release(); incoming.offer(EOF) }
+            fun isRemoteClosed(): Boolean = remoteGone
             override fun close() {
                 if (localClosed) return
                 localClosed = true

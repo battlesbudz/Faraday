@@ -10,6 +10,7 @@ internal class PrivilegeWatchdogController(
     private val recoveryConsentGranted: () -> Boolean,
     private val requestConsentedRecovery: () -> Boolean,
     private val pairingRevoked: () -> Boolean = { false },
+    private val lastRecoveryFailure: () -> String? = { null },
 ) {
     data class Status(val present: Boolean, val reason: String? = null) {
         fun report(): String = if (present) "present" else "blocked: ${reason ?: "helper unavailable"}"
@@ -30,7 +31,8 @@ internal class PrivilegeWatchdogController(
             RecoveryDecision.REQUEST_CONSENTED_PAIRING -> {
                 val recovered = runCatching(requestConsentedRecovery).getOrDefault(false)
                 if (recovered && runCatching(helperResponsive).getOrDefault(false)) Status(present = true)
-                else Status(false, "helper is unavailable; consented wireless-debugging recovery did not establish a session")
+                else Status(false, "helper is unavailable; consented wireless-debugging recovery did not establish a session" +
+                    failureSuffix())
             }
             RecoveryDecision.BLOCK_PRIVILEGED_OPERATION -> Status(
                 false,
@@ -48,10 +50,14 @@ internal class PrivilegeWatchdogController(
             .also { current = it }
         val recovered = runCatching(requestConsentedRecovery).getOrDefault(false)
         val status = if (recovered && runCatching(helperResponsive).getOrDefault(false)) Status(true)
-        else Status(false, "consented wireless-debugging recovery did not establish a helper session")
+        else Status(false, "consented wireless-debugging recovery did not establish a helper session" + failureSuffix())
         current = status
         return status
     }
+
+    private fun failureSuffix(): String =
+        runCatching(lastRecoveryFailure).getOrNull()?.takeIf { it.isNotBlank() }
+            ?.let { " — last failure: $it" } ?: ""
 
     private fun pairingStatusReason(): String = if (runCatching(pairingRevoked).getOrDefault(false)) {
         "wireless-debugging pairing was revoked"

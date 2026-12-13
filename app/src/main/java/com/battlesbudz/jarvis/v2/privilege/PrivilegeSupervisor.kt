@@ -20,6 +20,10 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
     @Volatile private var identityProblem: String? = PairingIdentity.initialize(app)
     private val recoveryExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "privilege-supervisor").apply { isDaemon = true } }
     @Volatile private var recoveryQueued = false
+    @Volatile private var lastLaunchFinishedAtMs = 0L
+    @Volatile private var lastFailureDetail: String? =
+        app.getSharedPreferences("app_control_privilege", Context.MODE_PRIVATE)
+            .getString("last_helper_failure", null)
     @Volatile private var accessibilityEnableAttempted = false
     private val watchdog = PrivilegeWatchdogController(
         helperResponsive = { helperBinder()?.pingBinder() == true },
@@ -27,10 +31,11 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         pairingRevoked = { prefs.getBoolean("adb_pairing_revoked", false) },
         recoveryConsentGranted = { prefs.getBoolean(CONSENT, false) },
         requestConsentedRecovery = { recover("watchdog") },
+        lastRecoveryFailure = { lastFailureDetail ?: PrivilegeHandoffState.lastReject.get() },
     )
 
     fun start() {
-        PrivilegeHandoffState.pending.compareAndSet(null, prefs.getString("helper_next_nonce", null))
+        PrivilegeHandoffState.restoreNonces(app)
         PrivilegeHandoffState.onHelperDeath = { record("helper death", false); check("helper death") }
         PrivilegeHandoffState.onHelperAttached = { check("helper attached") }
         WorkManager.getInstance(app).enqueueUniquePeriodicWork(
@@ -66,7 +71,10 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         // an apply() still queued for disk flush could let a stale
         // on-disk consent survive a process death and resurrect pairing.
         prefs.edit().putBoolean(CONSENT, false).putBoolean("adb_pairing_complete", false)
-            .putBoolean("adb_pairing_revoked", true).commit()
+            .putBoolean("adb_pairing_revoked", true)
+            .remove("helper_next_nonce").remove("helper_launch_nonce").commit()
+        PrivilegeHandoffState.launchNonce.set(null)
+        PrivilegeHandoffState.resumeNonce.set(null)
         check("pairing revoked")
     }
 
@@ -104,65 +112,126 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         if (helperBinder() != null) return true
         synchronized(this) {
             if (recoveryQueued) return false
+            // The wizard polls status every second; without a floor each poll
+            // after a failed attempt queued another launch and rotated the
+            // nonce a slow helper might still be carrying.
+            if (System.currentTimeMillis() - lastLaunchFinishedAtMs < RETRY_FLOOR_MS) return false
             recoveryQueued = true
         }
         recoveryExecutor.execute {
             try { launchHelper(source) }
-            finally { recoveryQueued = false }
+            finally {
+                lastLaunchFinishedAtMs = System.currentTimeMillis()
+                recoveryQueued = false
+                if (helperBinder() != null) check("helper attached")
+            }
         }
         return false
     }
 
+    /**
+     * Candidate connect endpoints in Mika's AdbConnectPort order: last port that
+     * worked, the Settings.Global wireless-debugging port, every mDNS-advertised
+     * port (stale records included — each is tried), then the Wi-Fi-address form.
+     */
+    private fun candidateEndpoints(): List<AdbEndpoint> {
+        val candidates = LinkedHashSet<AdbEndpoint>()
+        prefs.getInt("last_connect_port", 0).takeIf { it in 1..65535 }
+            ?.let { candidates += AdbEndpoint("127.0.0.1", it) }
+        runCatching {
+            Settings.Global.getInt(app.contentResolver, "adb_wifi_port", -1)
+        }.getOrNull()?.takeIf { it in 1..65535 }
+            ?.let { candidates += AdbEndpoint("127.0.0.1", it) }
+        candidates += AndroidAdbMdnsDiscovery(app).findConnectEndpoints()
+        AndroidAdbEndpointDiscovery(app).discover()?.let { candidates += it }
+        return candidates.toList()
+    }
+
     private fun launchHelper(source: String): Boolean {
-        val endpoint = AndroidAdbMdnsDiscovery(app).findConnectEndpoint() ?: AndroidAdbEndpointDiscovery(app).discover()
-        if (endpoint == null) {
-            record("$source recovery", false, "wireless-debugging connect endpoint is unavailable")
-            return false
-        }
         if (identityProblem != null || PairingIdentity.peerInfo() == null) {
-            record("$source recovery", false, identityProblem ?: "wireless-debugging pairing identity is missing")
-            return false
+            return failLaunch(source, identityProblem ?: "wireless-debugging pairing identity is missing")
         }
-        val nonce = HelperHandoff.nonce()
-        PrivilegeHandoffState.pending.set(nonce)
-        val preferences = prefs
-        preferences.edit().putString("helper_launch_nonce", nonce).apply()
+        val endpoints = candidateEndpoints()
+        if (endpoints.isEmpty()) {
+            return failLaunch(source, "wireless-debugging connect endpoint is unavailable " +
+                "(no cached, Settings, mDNS, or Wi-Fi endpoint found)")
+        }
         val packageInfo = runCatching {
             app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
         }.getOrElse {
-            PrivilegeHandoffState.pending.compareAndSet(nonce, null)
-            record("$source recovery", false, "cannot read app signing certificate: ${it.message ?: "unknown error"}")
-            return false
+            return failLaunch(source, "cannot read app signing certificate: ${it.message ?: "unknown error"}")
         }
         val certs = packageInfo.signingInfo?.apkContentsSigners?.map { it.toByteArray() }.orEmpty()
-        if (certs.isEmpty()) {
-            PrivilegeHandoffState.pending.compareAndSet(nonce, null)
-            record("$source recovery", false, "app signing certificate is unavailable")
-            return false
-        }
+        if (certs.isEmpty()) return failLaunch(source, "app signing certificate is unavailable")
         val pin = certs.map { MessageDigest.getInstance("SHA-256").digest(it).joinToString("") { b -> "%02x".format(b) } }.sorted().joinToString(",")
         val command = HelperHandoff.command(app.applicationInfo.sourceDir, app.packageName, android.os.Process.myUid(), pin)
-        return try {
-            val attached = AndroidAdbExecTransport().launch(endpoint, command, nonce) {
-                helperBinder() != null
+        val failures = mutableListOf<String>()
+        for (endpoint in endpoints) {
+            if (helperBinder() != null) return true
+            // A fresh launch nonce per attempt, persisted before use; the resume
+            // slot is left alone so a resident helper can still reattach, and a
+            // timed-out attempt does not clear the slot a slow helper carries.
+            val nonce = HelperHandoff.nonce()
+            PrivilegeHandoffState.launchNonce.set(nonce)
+            prefs.edit().putString("helper_launch_nonce", nonce).commit()
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                try {
+                    val attached = AndroidAdbExecTransport().launch(endpoint, command, nonce) {
+                        helperBinder() != null
+                    }
+                    if (attached) {
+                        prefs.edit().putInt("last_connect_port", endpoint.port).apply()
+                        lastFailureDetail = null
+                        record("$source recovery", true)
+                        return true
+                    }
+                    failures += "${endpoint.host}:${endpoint.port} exec ran but helper did not attach " +
+                        "within ${AndroidAdbExecTransport.ATTACH_WAIT_SECONDS}s" +
+                        (PrivilegeHandoffState.lastReject.get()?.let { "; $it" } ?: "") +
+                        probeHelper(endpoint)
+                    break
+                } catch (t: Throwable) {
+                    val detail = "${endpoint.host}:${endpoint.port} paired ADB exec failed at " +
+                        "${t.javaClass.simpleName}: ${t.message ?: "no message"}"
+                    failures += detail
+                    // Some systems let another service take the first TLS handshake
+                    // on the port and reject every certificate; one retry lands on
+                    // adbd (Mika's AdbConnectPort). Only retry handshake-shaped errors.
+                    val handshakeShaped = t is javax.net.ssl.SSLException ||
+                        (t.message?.contains("TLS", ignoreCase = true) == true) ||
+                        (t.message?.contains("rejected the paired", ignoreCase = true) == true) ||
+                        (t.message?.contains("closed before", ignoreCase = true) == true)
+                    if (!handshakeShaped || attempt >= 2) break
+                    Thread.sleep(300)
+                }
             }
-            if (attached) record("$source recovery", true)
-            else {
-                PrivilegeHandoffState.pending.compareAndSet(nonce, null)
-                record("$source recovery", false, "shell helper did not attach before the ADB exec deadline")
-            }
-            attached
-        } catch (t: Throwable) {
-            PrivilegeHandoffState.pending.compareAndSet(nonce, null)
-            record("$source recovery", false, "paired ADB exec failed: ${t.message ?: t.javaClass.simpleName}")
-            false
         }
+        return failLaunch(source, failures.joinToString(" | ").ifBlank { "helper launch failed" })
+    }
+
+    /** Best-effort readback of the helper's stderr log and process state after a failed attach. */
+    private fun probeHelper(endpoint: AdbEndpoint): String = runCatching {
+        val out = AndroidAdbExecTransport().execText(endpoint,
+            "echo pidof=\$(pidof '${app.packageName}:helper' 2>/dev/null); " +
+                "tail -c 1500 ${HelperHandoff.HELPER_LOG_PATH} 2>/dev/null")
+            .trim().replace(Regex("\\s+"), " ").take(900)
+        if (out.isBlank()) "" else "; helper probe: $out"
+    }.getOrDefault("")
+
+    private fun failLaunch(source: String, detail: String): Boolean {
+        lastFailureDetail = detail
+        prefs.edit().putString("last_helper_failure", detail).apply()
+        record("$source recovery", false, detail)
+        return false
     }
 
     private fun helperBinder(): IBinder? = PrivilegeHandoffState.helper.get()?.takeIf { it.isBinderAlive }
     private fun record(source: String, present: Boolean, reason: String? = null) {
         val state = if (present) "present" else "blocked: ${reason ?: "helper unavailable"}"
-        prefs.edit().putString(STATE, state).putString("last_attempt", "$source: $state").apply()
+        prefs.edit().putString(STATE, state).putString("last_attempt", "$source: $state")
+            .putLong("last_attempt_at_ms", System.currentTimeMillis()).apply()
         Log.i(TAG, "$source: $state")
     }
 
@@ -171,6 +240,7 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         private const val STATE = "state"
         private const val HEALTH_WORK = "privilege-helper-health"
         private const val TAG = "PrivilegeSupervisor"
+        private const val RETRY_FLOOR_MS = 15_000L
         @Volatile private var instance: PrivilegeSupervisor? = null
         fun get(context: Context): PrivilegeSupervisor = instance ?: synchronized(this) {
             instance ?: PrivilegeSupervisor(context.applicationContext).also { instance = it }
@@ -178,6 +248,31 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         fun runHealth(context: Context) = get(context).check("periodic health")
         fun savedState(context: Context): String? = context.applicationContext
             .getSharedPreferences("app_control_privilege", Context.MODE_PRIVATE).getString(STATE, null)
+
+        /**
+         * App-control block for the diagnostics export. Reads persisted state
+         * only (no recovery attempt, no nonce or peer-info values) so the next
+         * helper-start failure is visible in the file Battles sends back.
+         */
+        fun diagnosticsText(context: Context): String {
+            val app = context.applicationContext
+            val prefs = app.getSharedPreferences("app_control_privilege", Context.MODE_PRIVATE)
+            PrivilegeHandoffState.restoreNonces(app)
+            val helper = PrivilegeHandoffState.helper.get()
+            return buildString {
+                appendLine("App control (privilege helper):")
+                appendLine("helperBinderPresent=${helper != null} helperBinderAlive=${helper?.isBinderAlive == true}")
+                appendLine("pairingComplete=${prefs.getBoolean("adb_pairing_complete", false)} " +
+                    "consent=${prefs.getBoolean(CONSENT, false)} revoked=${prefs.getBoolean("adb_pairing_revoked", false)}")
+                appendLine("state=${prefs.getString(STATE, null)}")
+                appendLine("lastAttempt=${prefs.getString("last_attempt", null)} atMs=${prefs.getLong("last_attempt_at_ms", 0)}")
+                appendLine("lastHelperFailure=${prefs.getString("last_helper_failure", null)}")
+                appendLine("lastHandoffReject=${PrivilegeHandoffState.lastReject.get() ?: prefs.getString("last_handoff_reject", null)}")
+                appendLine("lastConnectPort=${prefs.getInt("last_connect_port", 0).takeIf { it > 0 }}")
+                appendLine("launchNonceOutstanding=${!PrivilegeHandoffState.launchNonce.get().isNullOrBlank()} " +
+                    "resumeNonceOutstanding=${!PrivilegeHandoffState.resumeNonce.get().isNullOrBlank()}")
+            }.trimEnd()
+        }
     }
 }
 

@@ -52,12 +52,18 @@ internal object DiagnosticsDownloadsSave {
      * The exact text the save writes: the Copy diagnostics content as a
      * structured JSON envelope around [DiagnosticRecorder.snapshotJson].
      */
-    fun payload(recorder: DiagnosticRecorder, microphoneHandoff: String, generatedAtMs: Long): String =
+    fun payload(
+        recorder: DiagnosticRecorder,
+        microphoneHandoff: String,
+        generatedAtMs: Long,
+        appControl: String = "app control state not recorded",
+    ): String =
         JSONObject().apply {
             put("title", "Jarvis OS V2 — latest Voice Call diagnostics")
             put("generatedAtMs", generatedAtMs)
             put("diagnostics", recorder.snapshotJson())
             put("microphoneHandoff", microphoneHandoff)
+            put("appControl", appControl)
         }.toString(2)
 
     fun save(destination: Destination, buildNumber: String, payload: String, nowMs: Long): Outcome =

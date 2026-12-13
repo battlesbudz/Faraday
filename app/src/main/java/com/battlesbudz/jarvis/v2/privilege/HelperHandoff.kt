@@ -48,12 +48,22 @@ internal object HelperHandoff {
     fun nonce(): String = ByteArray(32).also(SecureRandom()::nextBytes)
         .joinToString("") { "%02x".format(it) }
 
-    /** Shell command used on the ADB exec stream. The secret is sent separately on stdin. */
+    /** Where the shell helper's stderr lands so a failed start is readable afterwards. */
+    const val HELPER_LOG_PATH = "/data/local/tmp/faraday-helper.log"
+
+    /**
+     * Shell command used on the ADB exec stream. The secret is sent separately on stdin.
+     * Both CLASSPATH and -Djava.class.path name the APK (the Shizuku-proven shape):
+     * the helper reports java.class.path at handoff, and CLASSPATH alone does not
+     * guarantee that property equals the installed APK path. Helper stderr goes to
+     * [HELPER_LOG_PATH] instead of /dev/null so the next failure names its stage.
+     */
     fun command(apkPath: String, packageName: String, appUid: Int, certificatePin: String): String {
         fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
-        return "read n; (echo \"\$n\" | CLASSPATH=${quote(apkPath)} setsid app_process /system/bin " +
+        return "read n; (echo \"\$n\" | CLASSPATH=${quote(apkPath)} setsid app_process " +
+            "-Djava.class.path=${quote(apkPath)} /system/bin " +
             "--nice-name=${quote("$packageName:helper")} com.battlesbudz.jarvis.v2.privilege.PrivilegeHelperMain " +
-            "${quote(packageName)} $appUid ${quote(certificatePin)} >/dev/null 2>&1 &); read _"
+            "${quote(packageName)} $appUid ${quote(certificatePin)} >$HELPER_LOG_PATH 2>&1 &); read _"
     }
 
     fun nonceStdin(nonce: String) = "$nonce\n".toByteArray(Charsets.UTF_8)
@@ -62,9 +72,7 @@ internal object HelperHandoff {
 /** Internal provider, reached by shell via ActivityManager.getContentProviderExternal. */
 class PrivilegeHandoffProvider : ContentProvider() {
     override fun onCreate(): Boolean {
-        val saved = context?.getSharedPreferences("app_control_privilege", android.content.Context.MODE_PRIVATE)
-            ?.getString("helper_next_nonce", null)
-        if (!saved.isNullOrBlank()) PrivilegeHandoffState.pending.compareAndSet(null, saved)
+        PrivilegeHandoffState.restoreNonces(context)
         return true
     }
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
@@ -73,7 +81,8 @@ class PrivilegeHandoffProvider : ContentProvider() {
         val callerUid = Binder.getCallingUid()
         val callerPid = Binder.getCallingPid()
         val binder = extras.getBinder(HelperHandoff.HELPER)
-        val pin = PrivilegeHandoffState.pending.get()
+        PrivilegeHandoffState.restoreNonces(context)
+        val pin = PrivilegeHandoffState.matchingNonce(nonce)
         val installed = context?.applicationInfo?.sourceDir.orEmpty()
         val helperApk = extras.getString(HelperHandoff.APK)
         val reason = HelperHandoff.validate(
@@ -94,18 +103,20 @@ class PrivilegeHandoffProvider : ContentProvider() {
             return reject("binder-elsewhere")
         }
         val next = HelperHandoff.nonce()
-        if (!PrivilegeHandoffState.pending.compareAndSet(pin, null)) return reject("bad-nonce")
+        if (pin == null || !PrivilegeHandoffState.consumeNonce(pin)) return reject("bad-nonce")
         val token = PrivilegeHandoffState.appToken
         val death = object : IBinder.DeathRecipient { override fun binderDied() { PrivilegeHandoffState.helperDied() } }
         try { binder!!.linkToDeath(death, 0) } catch (_: Throwable) { return reject("binder-elsewhere") }
         val persisted = context?.getSharedPreferences("app_control_privilege", android.content.Context.MODE_PRIVATE)
-            ?.edit()?.putString("helper_next_nonce", next)?.commit() == true
+            ?.edit()?.putString("helper_next_nonce", next)?.remove("helper_launch_nonce")?.commit() == true
         if (!persisted) {
             runCatching { binder.unlinkToDeath(death, 0) }
             return reject("bad-nonce")
         }
         PrivilegeHandoffState.helper.set(binder)
-        PrivilegeHandoffState.pending.set(next)
+        PrivilegeHandoffState.resumeNonce.set(next)
+        PrivilegeHandoffState.launchNonce.set(null)
+        PrivilegeHandoffState.lastReject.set(null)
         PrivilegeHandoffState.onHelperAttached?.invoke()
         return Bundle().apply {
             putBoolean(HelperHandoff.ACCEPTED, true)
@@ -113,8 +124,19 @@ class PrivilegeHandoffProvider : ContentProvider() {
             putString(HelperHandoff.NEXT, next)
         }
     }
-    private fun reject(reason: String) = Bundle().apply {
-        putBoolean(HelperHandoff.ACCEPTED, false); putString(HelperHandoff.REASON, reason)
+    private fun reject(reason: String): Bundle {
+        // The reject reason used to travel only back to the dying helper; record
+        // it app-side so the wizard and diagnostics can name the failed stage.
+        val detail = "handoff rejected: $reason atMs=${System.currentTimeMillis()}"
+        PrivilegeHandoffState.lastReject.set(detail)
+        runCatching {
+            context?.getSharedPreferences("app_control_privilege", android.content.Context.MODE_PRIVATE)
+                ?.edit()?.putString("last_handoff_reject", detail)?.apply()
+        }
+        android.util.Log.w("PrivilegeHandoff", detail)
+        return Bundle().apply {
+            putBoolean(HelperHandoff.ACCEPTED, false); putString(HelperHandoff.REASON, reason)
+        }
     }
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
     override fun getType(uri: Uri): String? = null
@@ -124,10 +146,44 @@ class PrivilegeHandoffProvider : ContentProvider() {
 }
 
 internal object PrivilegeHandoffState {
-    val pending = AtomicReference<String?>(null)
+    /**
+     * Two nonce slots, as in Mika's HandoffNonces: [launchNonce] for a helper
+     * just started over ADB and [resumeNonce] for a resident helper reattaching
+     * after app-process death. The old single slot meant issuing a launch nonce
+     * invalidated the resident helper (it was rejected and exited), and clearing
+     * the slot on launch timeout rejected a slow-starting helper outright.
+     * Both slots are persisted so an app restart mid-launch keeps them valid.
+     */
+    val launchNonce = AtomicReference<String?>(null)
+    val resumeNonce = AtomicReference<String?>(null)
+    val lastReject = AtomicReference<String?>(null)
     val helper = AtomicReference<IBinder?>(null)
     val appToken: IBinder = Binder()
     @Volatile var onHelperAttached: (() -> Unit)? = null
     @Volatile var onHelperDeath: (() -> Unit)? = null
     fun helperDied() { helper.set(null); onHelperDeath?.invoke() }
+
+    fun restoreNonces(context: android.content.Context?) {
+        val prefs = context?.getSharedPreferences("app_control_privilege", android.content.Context.MODE_PRIVATE) ?: return
+        if (resumeNonce.get().isNullOrBlank()) {
+            prefs.getString("helper_next_nonce", null)?.takeIf { it.isNotBlank() }
+                ?.let { resumeNonce.compareAndSet(null, it) }
+        }
+        if (launchNonce.get().isNullOrBlank()) {
+            prefs.getString("helper_launch_nonce", null)?.takeIf { it.isNotBlank() }
+                ?.let { launchNonce.compareAndSet(null, it) }
+        }
+        if (lastReject.get() == null) lastReject.set(prefs.getString("last_handoff_reject", null))
+    }
+
+    /** The outstanding slot [nonce] matches, or null. Constant-time per slot. */
+    fun matchingNonce(nonce: String?): String? {
+        if (nonce.isNullOrBlank()) return null
+        return listOf(launchNonce.get(), resumeNonce.get()).firstOrNull { slot ->
+            slot != null && MessageDigest.isEqual(nonce.toByteArray(Charsets.UTF_8), slot.toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    fun consumeNonce(slot: String): Boolean =
+        launchNonce.compareAndSet(slot, null) || resumeNonce.compareAndSet(slot, null)
 }

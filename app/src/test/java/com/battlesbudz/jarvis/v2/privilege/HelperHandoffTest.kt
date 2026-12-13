@@ -35,7 +35,9 @@ class HelperHandoffTest {
         val command = HelperHandoff.command("/data/app/faraday.apk", "com.battlesbudz.jarvis.v2", 10123, "aa")
         assertEquals(false, command.contains(nonce))
         assertEquals("$nonce\n", String(HelperHandoff.nonceStdin(nonce)))
-        assertEquals(true, command.contains("setsid app_process /system/bin"))
+        assertEquals(true, command.contains("setsid app_process -Djava.class.path='/data/app/faraday.apk' /system/bin"))
+        assertEquals(true, command.contains("CLASSPATH='/data/app/faraday.apk'"))
+        assertEquals(true, command.contains(HelperHandoff.HELPER_LOG_PATH))
     }
 
     @Test fun shellPolicyKeepsPermissionDisplayAndClipboardBoundsClosed() {

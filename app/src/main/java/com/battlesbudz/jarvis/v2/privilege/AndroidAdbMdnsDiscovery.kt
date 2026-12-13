@@ -16,13 +16,22 @@ internal class AndroidAdbMdnsDiscovery(
 ) {
     private val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
 
-    fun findEndpoint(serviceType: String, timeoutMs: Long): AdbEndpoint? {
-        val nsd = manager ?: return null
+    fun findEndpoint(serviceType: String, timeoutMs: Long): AdbEndpoint? =
+        findEndpoints(serviceType, timeoutMs).firstOrNull()
+
+    /**
+     * Every local endpoint advertised for [serviceType]. mDNS can return a
+     * stale record (an old wireless-debugging port) alongside the live one;
+     * taking only the first resolved port can pin every retry to a dead port.
+     * Callers try each candidate in turn, as Mika's AdbConnectPort does.
+     */
+    fun findEndpoints(serviceType: String, timeoutMs: Long): List<AdbEndpoint> {
+        val nsd = manager ?: return emptyList()
         val monitor = Object()
         val pending = ArrayDeque<NsdServiceInfo>()
         var resolving = false
         var discoveryFailed = false
-        var result: AdbEndpoint? = null
+        val results = LinkedHashSet<AdbEndpoint>()
         var resolvedAt = 0L
         var discovery: NsdManager.DiscoveryListener? = null
         val listener = object : NsdManager.DiscoveryListener {
@@ -41,9 +50,10 @@ internal class AndroidAdbMdnsDiscovery(
             }
             override fun onServiceResolved(service: NsdServiceInfo) {
                 synchronized(monitor) {
-                    if (result == null && isLocalHost(service.host, ::localAddresses) && service.port in 1..65535) {
-                        result = AdbEndpoint("127.0.0.1", service.port)
-                        resolvedAt = android.os.SystemClock.elapsedRealtime()
+                    if (isLocalHost(service.host, ::localAddresses) && service.port in 1..65535) {
+                        if (results.add(AdbEndpoint("127.0.0.1", service.port)) && resolvedAt == 0L) {
+                            resolvedAt = android.os.SystemClock.elapsedRealtime()
+                        }
                     }
                     resolving = false
                     monitor.notifyAll()
@@ -57,21 +67,23 @@ internal class AndroidAdbMdnsDiscovery(
                 while (true) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (discoveryFailed) break
-                    if (result != null && now - resolvedAt >= settleWindowMs) break
+                    if (results.isNotEmpty() && pending.isEmpty() && !resolving &&
+                        now - resolvedAt >= settleWindowMs) break
                     if (now - startedAt >= timeoutMs) break
                     if (!resolving && pending.isNotEmpty()) {
                         resolving = true
                         nsd.resolveService(pending.removeFirst(), resolver)
                         continue
                     }
-                    val wait = if (result == null) timeoutMs - (now - startedAt)
-                        else minOf(timeoutMs - (now - startedAt), settleWindowMs - (now - resolvedAt))
+                    val wait = if (results.isEmpty()) timeoutMs - (now - startedAt)
+                        else minOf(timeoutMs - (now - startedAt),
+                            (settleWindowMs - (now - resolvedAt)).coerceAtLeast(1))
                     monitor.wait(wait.coerceAtLeast(1))
                 }
-                result
+                results.toList()
             }
         } catch (_: Exception) {
-            null
+            emptyList()
         } finally {
             discovery?.let { runCatching { nsd.stopServiceDiscovery(it) } }
         }
@@ -79,6 +91,7 @@ internal class AndroidAdbMdnsDiscovery(
 
     fun findPairingEndpoint(): AdbEndpoint? = findEndpoint(PAIRING_SERVICE_TYPE, pairingTimeoutMs)
     fun findConnectEndpoint(): AdbEndpoint? = findEndpoint(CONNECT_SERVICE_TYPE, connectTimeoutMs)
+    fun findConnectEndpoints(): List<AdbEndpoint> = findEndpoints(CONNECT_SERVICE_TYPE, connectTimeoutMs)
 
     private fun localAddresses(): Set<InetAddress> = runCatching {
         Collections.list(NetworkInterface.getNetworkInterfaces()).flatMap { Collections.list(it.inetAddresses) }.toSet()

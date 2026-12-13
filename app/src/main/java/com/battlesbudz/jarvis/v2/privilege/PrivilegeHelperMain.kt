@@ -33,8 +33,10 @@ object PrivilegeHelperMain {
         val packageName = args[0]
         val appUid = args[1].toInt()
         val certPin = args[2]
+        System.err.println("faraday-helper stage=main pid=${Process.myPid()} uid=${Process.myUid()}")
         val nonce = runCatching { System.`in`.bufferedReader().readLine()?.trim() }.getOrNull()
-        if (nonce.isNullOrBlank()) exitProcess(2)
+        runCatching { System.`in`.close() }
+        if (nonce.isNullOrBlank()) { System.err.println("faraday-helper stage=no-nonce"); exitProcess(2) }
         Looper.prepareMainLooper()
         val context = ShellContext.create()
         val backend = ShellPrivilegeBackend(context, packageName, appUid)
@@ -55,7 +57,10 @@ object PrivilegeHelperMain {
                 return super.onTransact(code, data, reply, flags)
             }
         }
-        attach(packageName, appUid, certPin, nonce, binder)
+        // Attach off the main thread (Mika's shape): the provider calls back
+        // into this binder during handoff, and the main Looper must be free.
+        Thread({ attach(packageName, appUid, certPin, nonce, binder) }, "faraday-helper-handoff")
+            .apply { isDaemon = true; start() }
         Looper.loop()
     }
 
@@ -76,12 +81,22 @@ object PrivilegeHelperMain {
                 val extras = Bundle().apply {
                     putString(HelperHandoff.NONCE, nonce); putBinder(HelperHandoff.HELPER, binder)
                     putInt(HelperHandoff.UID, Process.myUid()); putInt(HelperHandoff.PID, Process.myPid())
-                    putString(HelperHandoff.APK, System.getProperty("java.class.path"))
+                    // Report the classpath the launch actually set; java.class.path
+                    // alone was not guaranteed to equal the installed APK path.
+                    putString(HelperHandoff.APK,
+                        System.getenv("CLASSPATH")?.takeIf { it.isNotBlank() }
+                            ?: System.getProperty("java.class.path"))
                 }
                 val call = provider.javaClass.methods.first { it.name == "call" && it.parameterTypes.size == 5 }
                 val caller = AttributionSource.Builder(Process.myUid()).setPackageName("com.android.shell").build()
+                System.err.println("faraday-helper stage=handoff-call authority=$authority")
                 val result = call.invoke(provider, caller, authority, HelperHandoff.ATTACH, null, extras) as? Bundle
-                if (result?.getBoolean(HelperHandoff.ACCEPTED) != true) exitProcess(0)
+                if (result?.getBoolean(HelperHandoff.ACCEPTED) != true) {
+                    System.err.println("faraday-helper stage=handoff-rejected reason=${result?.getString(HelperHandoff.REASON)}")
+                    exitProcess(0)
+                }
+                System.err.println("faraday-helper stage=handoff-accepted")
+                killOtherInstances(packageName)
                 val appToken = result.getBinder(HelperHandoff.TOKEN) ?: exitProcess(1)
                 appToken.linkToDeath({ ShellPrivilegeBackend.releaseAll() }, 0)
                 val next = result.getString(HelperHandoff.NEXT) ?: exitProcess(1)
@@ -94,7 +109,27 @@ object PrivilegeHelperMain {
             } finally {
                 runCatching { activityManager.javaClass.getMethod("removeContentProviderExternalAsUser", String::class.java, IBinder::class.java, Int::class.javaPrimitiveType).invoke(activityManager, authority, token, userId) }
             }
-        } catch (t: Throwable) { Log.e("FaradayHelper", "handoff failed", t); exitProcess(1) }
+        } catch (t: Throwable) {
+            Log.e("FaradayHelper", "handoff failed", t)
+            System.err.println("faraday-helper stage=handoff-failed ${t.javaClass.name}: ${t.message}")
+            t.printStackTrace()
+            exitProcess(1)
+        }
+    }
+
+    /** A newly accepted helper replaces any stale same-name helper still resident. */
+    private fun killOtherInstances(packageName: String) {
+        val me = Process.myPid()
+        val name = "$packageName:helper"
+        runCatching {
+            File("/proc").listFiles()?.forEach { dir ->
+                val pid = dir.name.toIntOrNull() ?: return@forEach
+                if (pid == me) return@forEach
+                val cmdline = runCatching { File(dir, "cmdline").readBytes() }.getOrNull() ?: return@forEach
+                val argv0 = String(cmdline.takeWhile { it != 0.toByte() }.toByteArray())
+                if (argv0 == name) Process.killProcess(pid)
+            }
+        }
     }
 
     @SuppressLint("DiscouragedPrivateApi")
@@ -125,7 +160,17 @@ private class ShellContext(base: Context) : ContextWrapper(base) {
             val thread = at.getMethod("currentActivityThread").invoke(null) ?: run {
                 val obj = at.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
                 at.getDeclaredField("sCurrentActivityThread").apply { isAccessible = true }.set(null, obj)
-                at.getDeclaredField("mSystemThread").apply { isAccessible = true }.setBoolean(obj, true); obj
+                at.getDeclaredField("mSystemThread").apply { isAccessible = true }.setBoolean(obj, true)
+                // Mika's ShellContext: on API 31+ a hand-built ActivityThread also
+                // needs its ConfigurationController before getSystemContext() is
+                // safe; without it helper startup can die before handoff.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching {
+                    val cc = Class.forName("android.app.ConfigurationController")
+                    val internal = Class.forName("android.app.ActivityThreadInternal")
+                    val controller = cc.getDeclaredConstructor(internal).apply { isAccessible = true }.newInstance(obj)
+                    at.getDeclaredField("mConfigurationController").apply { isAccessible = true }.set(obj, controller)
+                }
+                obj
             }
             runCatching {
                 val bindData = Class.forName("android.app.ActivityThread\$AppBindData")
