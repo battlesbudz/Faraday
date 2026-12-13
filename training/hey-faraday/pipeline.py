@@ -114,7 +114,7 @@ HARD_NEGATIVE_PHRASES = [
     "hey alexa",
     "hey cortana",
     # faraday-adjacent, no actual word (3)
-    "hey far a day",
+    "hey far and away",  # was "hey far a day": Whisper heard actual "faraday" in ~all renders (117 rejections, run 49084426961) -- accepted-risk violation, replaced
     "hey far today",
     "hey far to go",
 ]
@@ -122,7 +122,11 @@ HARD_NEGATIVE_PER_PHRASE = 500
 # Whisper filter time budget inside generate: filtering is round-robin
 # across phrases, so a budget stop still covers every phrase evenly;
 # counts are recorded in the data report either way.
-HARD_NEGATIVE_WHISPER_BUDGET_S = 5400
+# 35 min: run 49084426961 hit the 350-min workflow cap in train;
+# whisper rate measured 2.38/s, so ~5,000 clips (100/phrase) filter
+# inside this budget. Rejection rate outside the removed phrase was
+# ~0.1% (117 total, nearly all "hey far a day").
+HARD_NEGATIVE_WHISPER_BUDGET_S = 2100
 
 
 def log(msg):
@@ -1181,7 +1185,7 @@ def _notebook_augmenter():
     )
 
 
-def _make_feature_set(clips_dir, out_dir, augmenter):
+def _make_feature_set(clips_dir, out_dir, augmenter, split_count=0.1):
     import os
 
     from mmap_ninja.ragged import RaggedMmap
@@ -1194,7 +1198,7 @@ def _make_feature_set(clips_dir, out_dir, augmenter):
         max_clip_duration_s=None,
         remove_silence=False,
         random_split_seed=10,
-        split_count=0.1,
+        split_count=split_count,
     )
     out_dir = Path(out_dir)
     for split, split_name, repetition, slide in (
@@ -1252,7 +1256,15 @@ def stage_features(args):
         log(f"round13 mined negatives folded in: {len(mined_wavs)} clips")
     log(f"generated_negative_features clips: "
         f"{len(list(flat_neg.glob('*.wav')))}")
-    _make_feature_set(flat_neg, WORK / "generated_negative_features", augmenter)
+    # split_count 0.01 for the scaled negative set only: at 0.1 the
+    # validation slice grew 9x vs Round 4 (2,488 clips) and doubled
+    # train wall time (run 49084426961 cancelled at step 21,200/30,000
+    # by the 350-min cap). 0.01 restores Round 4-scale validation
+    # (~250 clips) and puts 98% of negatives in training (vs 80%),
+    # closer to the intended 25k dose. Positives/real/mined sets keep
+    # split_count 0.1 exactly.
+    _make_feature_set(flat_neg, WORK / "generated_negative_features",
+                      augmenter, split_count=0.01)
 
     # Committed false-accept clips mined from eval-disjoint held-out speech.
     mined_negatives = Path(__file__).resolve().parent / "mined-negatives"
