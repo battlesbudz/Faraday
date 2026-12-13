@@ -9,7 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.battlesbudz.jarvis.v2.MainActivity
+import com.battlesbudz.jarvis.v2.mainActivityNotificationPendingIntent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,9 +83,7 @@ class AlwaysListeningService : Service() {
     }
 
     private fun notification(status: String = if (paused) "Paused · transcript memory retained for 30 days" else "Listening for speech · text only") : Notification {
-        val open = PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = mainActivityNotificationPendingIntent(this)
         val pause = PendingIntent.getService(this, 1,
             Intent(this, AlwaysListeningService::class.java).setAction(TOGGLE_PAUSE)
                 .putExtra(PAUSE_VALUE, !paused),

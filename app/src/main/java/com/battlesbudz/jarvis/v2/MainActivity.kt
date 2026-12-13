@@ -6,6 +6,9 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Context
+import android.content.Intent
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
@@ -20,6 +23,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Builds the notification entry point where Activity access is composed. */
+internal fun mainActivityNotificationPendingIntent(context: Context): PendingIntent =
+    PendingIntent.getActivity(context, 0,
+        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
 class MainActivity : ComponentActivity() {
 

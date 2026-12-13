@@ -17,6 +17,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import com.battlesbudz.jarvis.v2.work.ProcessConversationAdmission
+import com.battlesbudz.jarvis.v2.runtime.ConversationEngineSelection
 
 class ModelStore @JvmOverloads constructor(
     context: Context,
@@ -44,8 +45,7 @@ class ModelStore @JvmOverloads constructor(
     }
 
     private fun selectedModelKey(): String = if (
-        com.battlesbudz.jarvis.v2.conversation.ConversationEngine.selected(engineSettingsContext) ==
-        com.battlesbudz.jarvis.v2.conversation.ConversationEngine.LLAMA_BRO) "selected_model_llama_bro" else "selected_model"
+        ConversationEngineSelection.isLlamaBroSelected(engineSettingsContext)) "selected_model_llama_bro" else "selected_model"
 
     fun isLlamaBroSelected(): Boolean = selectedModelKey() == "selected_model_llama_bro"
 
