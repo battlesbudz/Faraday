@@ -27,7 +27,7 @@ internal data class VoiceTurnRequest(
 
 /** Fully prepared resources. Their release owner is [VoiceTurnLifetime], not this value. */
 internal data class PreparedVoiceTurn(
-    val engine: LiteRtLmEngine,
+    val engine: LiteRtLmEngine?,
     val selectedSpec: LocalModelSpec,
     val asrDirectory: File?,
     val ttsDirectory: File,

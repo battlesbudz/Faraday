@@ -253,7 +253,7 @@ internal class OrdinaryVoiceReplyStage(
                         call.controller.updateReplyText(prepared.expectedCallId, request.asrTurnId, text,
                             finished = true, latency = observation.replyLatency.get())
                     }
-                    val captionEngineClosed = prepared.engine.isNativeClosed
+                    val captionEngineClosed = prepared.engine?.isNativeClosed ?: true
                     if (prepared.directAudioTurn && finalized.recognitionIssue == null && captionEngineClosed) {
                         // The answer generation already failed and the
                         // conversation owner closed the native engine (its
@@ -286,15 +286,15 @@ internal class OrdinaryVoiceReplyStage(
                                 hasNextInput = ::hasNextInput, awaitNextInput = { awaitNextInput() },
                                 generate = {
                                     observation.benchmark.mark("gemma_final_caption_started")
-                                    prepared.engine.onInferenceProgress = {}
-                                    prepared.engine.benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.TRANSCRIPTION_FALLBACK
+                                    requireNotNull(prepared.engine).onInferenceProgress = {}
+                                    requireNotNull(prepared.engine).benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.TRANSCRIPTION_FALLBACK
                                     val session = com.battlesbudz.jarvis.v2.voice.FinalCaptionSessionPolicy.choose(
-                                        residentConversationClean = prepared.engine.hasNativeConversationHistory)
+                                        residentConversationClean = requireNotNull(prepared.engine).hasNativeConversationHistory)
                                     check(session == com.battlesbudz.jarvis.v2.voice.FinalCaptionSessionPolicy.Session.ISOLATED)
                                     observation.benchmark.configuration("gemma_final_caption_session", "fresh_conversation")
                                     conversation.reset("caption_generation_reset")
-                                    prepared.engine.setToolsEnabled(false)
-                                    val heard = prepared.engine.generateAudio(
+                                    requireNotNull(prepared.engine).setToolsEnabled(false)
+                                    val heard = requireNotNull(prepared.engine).generateAudio(
                                         com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.instructions,
                                         finalized.audioBytes,
                                         com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT, {})
@@ -302,7 +302,7 @@ internal class OrdinaryVoiceReplyStage(
                                     heard
                                 },
                                 checkedReset = {
-                                    check(prepared.engine.nativeResourcesSafeToRelease && !prepared.engine.isNativeQuarantined) {
+                                    check(requireNotNull(prepared.engine).nativeResourcesSafeToRelease && !requireNotNull(prepared.engine).isNativeQuarantined) {
                                         "Caption native drain failed; model ownership retained, reuse disabled"
                                     }
                                     conversation.reset("caption_generation_cleanup")
@@ -372,16 +372,16 @@ internal class OrdinaryVoiceReplyStage(
                         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (error: Throwable) {
                             if (error is com.battlesbudz.jarvis.v2.voice.PostAnswerCaptionContinuation.NativeReleaseFailure ||
-                                !prepared.engine.nativeResourcesSafeToRelease || prepared.engine.isNativeQuarantined) {
+                                !requireNotNull(prepared.engine).nativeResourcesSafeToRelease || requireNotNull(prepared.engine).isNativeQuarantined) {
                                 lifetime.captionNativeReleaseFailed = true
                                 throw error
                             }
                             observation.benchmark.configuration("gemma_final_caption_result", error.javaClass.simpleName)
                             diagnosticRecorder.recordImportant("Gemma final caption failed; answer preserved reason=${error.javaClass.simpleName}")
                         } finally {
-                            prepared.engine.benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.ANSWER
+                            requireNotNull(prepared.engine).benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.ANSWER
                             observation.benchmark.mark("gemma_final_caption_finished")
-                            if (ticket != null && !lifetime.captionNativeReleaseFailed && prepared.engine.nativeResourcesSafeToRelease && !prepared.engine.isNativeQuarantined && !finalCaptionPublished) runCatching {
+                            if (ticket != null && !lifetime.captionNativeReleaseFailed && requireNotNull(prepared.engine).nativeResourcesSafeToRelease && !requireNotNull(prepared.engine).isNativeQuarantined && !finalCaptionPublished) runCatching {
                                 var committed: com.battlesbudz.jarvis.v2.voice.VoiceSessionController.CaptionCommit? = null
                                 captionPublication.publishWhenResolved(::ownsCaption) { claim ->
                                     call.state.inputQueue.publishWithoutNextInput(captionInputBoundary) {
@@ -541,7 +541,7 @@ internal class OrdinaryVoiceReplyStage(
                             !call.state.inputQueue.hasInputAfter(captionInputBoundary) },
                         previousReplyCompleted = previousReplyCompleted,
                         nativeResourcesSafe = { !lifetime.captionNativeReleaseFailed &&
-                            prepared.engine.nativeResourcesSafeToRelease && !prepared.engine.isNativeQuarantined },
+                            (prepared.engine?.let { it.nativeResourcesSafeToRelease && !it.isNativeQuarantined } ?: true) },
                         playbackEndedAtMs = followupPlaybackBoundary.get(),
                         playbackReference = followupPlaybackReference.get(),
                         capturedAtMs = followupCapturedAt.get(),

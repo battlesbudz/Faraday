@@ -89,6 +89,8 @@
         </service>
         <service android:name=".voice.VoiceCallService" android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <service android:name=".voice.AlwaysListeningService" android:exported="false"
+            android:foregroundServiceType="microphone" />
         <!-- Slice 1: camera companion for video calls. Never touches audio. -->
         <service android:name=".voice.VideoCallService" android:exported="false"
             android:foregroundServiceType="camera|specialUse">

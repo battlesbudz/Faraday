@@ -1,6 +1,7 @@
 # These SDKs use native string lookups for Kotlin classes, fields and callbacks.
 # Preserve their Java/Kotlin ABI while R8 shrinks unused application/AndroidX code.
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class com.battlesbudz.jarvis.v2.voice.AlwaysListeningService { *; }
 -keep class com.google.ai.edge.litertlm.** { *; }
 # Release instrumentation calls this exact production asset-reader boundary.
 -keep class com.battlesbudz.jarvis.v2.ai.audio.GemmaStreamingArtifactStore {

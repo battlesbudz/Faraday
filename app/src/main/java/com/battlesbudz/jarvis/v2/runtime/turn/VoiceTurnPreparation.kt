@@ -151,8 +151,9 @@ internal class VoiceTurnPreparation(
             comparisonTrial = false,
             videoToggleOn = com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.videoEnabled.value
         )
+        val llamaSelected = nativeState.selectedConversationEngine() == com.battlesbudz.jarvis.v2.conversation.ConversationEngine.LLAMA_BRO
         val previousEngine = nativeState.engine
-        val residency = if (previousEngine == null) null else callEngineResidency(
+        val residency = if (llamaSelected || previousEngine == null) null else callEngineResidency(
             modelMatches = previousEngine.modelId == selectedSpec.id,
             audioEnabled = previousEngine.audioEnabled,
             audioRequired = directAudioTurn || selectedSpec.supportsAudio,
@@ -161,16 +162,24 @@ internal class VoiceTurnPreparation(
             nativeClosed = previousEngine.isNativeClosed,
             nativeQuarantined = previousEngine.isNativeQuarantined
         )
-        val engineRecreated = previousEngine == null || residency?.rebuild == true
-        if (engineRecreated) {
-            nativeState.engine?.close()
+        val engineRecreated = !llamaSelected && (previousEngine == null || residency?.rebuild == true)
+        val engine = if (llamaSelected) {
+            // Transcript-only GGUF turns still use this capture/TTS pipeline, but must not
+            // instantiate a LiteRT model from the active model selection.
+            previousEngine?.close()
             nativeState.engine = null
-            nativeState.engine = createResidentEngine(
-                selectedSpec, modelStore.fileFor(selectedSpec).path,
-                modelStore.engineCacheRoot().path, visionRequired = snapshotVisionWanted
-            )
+            null
+        } else {
+            if (engineRecreated) {
+                nativeState.engine?.close()
+                nativeState.engine = null
+                nativeState.engine = createResidentEngine(
+                    selectedSpec, modelStore.fileFor(selectedSpec).path,
+                    modelStore.engineCacheRoot().path, visionRequired = snapshotVisionWanted
+                )
+            }
+            requireNotNull(nativeState.engine)
         }
-        val engine = requireNotNull(nativeState.engine)
         val setupMs = (System.nanoTime() - comparisonLoadStarted) / 1_000_000
         val engineOutcome = if (previousEngine == null) "created" else if (engineRecreated) "rebuilt" else "adopted_resident"
         val engineReason = when {
@@ -178,14 +187,14 @@ internal class VoiceTurnPreparation(
             engineRecreated -> requireNotNull(residency).reason
             else -> "resident_satisfies_requirements"
         }
-        diagnosticRecorder.recordSummary("Engine residency: site=voice_call outcome=$engineOutcome reason=$engineReason " +
-            "initializeMs=$setupMs model=${engine.modelId}")
-        if (directAudioTurn) check(engine.audioEnabled) { "Select an audio-capable Gemma model for Gemma audio understanding." }
+        diagnosticRecorder.recordSummary(if (llamaSelected) "Engine residency: site=voice_call outcome=transcript_only reason=llama_bro_selected initializeMs=0 model=${selectedSpec.id}"
+            else "Engine residency: site=voice_call outcome=$engineOutcome reason=$engineReason initializeMs=$setupMs model=${requireNotNull(engine).modelId}")
+        if (directAudioTurn) check(requireNotNull(engine).audioEnabled) { "Select an audio-capable Gemma model for Gemma audio understanding." }
         observation.engine = engine
         observation.benchmark.mark("llm_setup_finished")
         observation.benchmark.metric("llm_setup_ms", setupMs)
-        engine.onBenchmarkSubmission = observation.benchmark::submission
-        engine.benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.ANSWER
+        engine?.onBenchmarkSubmission = observation.benchmark::submission
+        engine?.benchmarkPurpose = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkPurpose.ANSWER
         // Persistent call conversation: a direct-audio follow-up turn in the
         // same call keeps the resident native conversation — persona,
         // call-start memory packet and dialogue were prefilled once and stay
@@ -195,12 +204,12 @@ internal class VoiceTurnPreparation(
         // context, a pending confirmed-history rebuild, quarantine, a
         // comparison trial) falls back to the fresh-conversation path below,
         // which is byte-for-byte the previous behavior.
-        var callSessionReusable = directAudioTurn && !engineRecreated &&
+        var callSessionReusable = engine != null && directAudioTurn && !engineRecreated &&
             nativeState.hasContext && dialogue.isCurrentCall(call.controller.currentCallId()) &&
             !engine.requiresConfirmedHistoryRebuild && !engine.isNativeQuarantined && !engine.isNativeClosed
         if (!callSessionReusable) {
             conversation.reset("voice_preparation_rebuild")
-            if (directAudioTurn) engine.setToolsEnabled(false)
+            if (directAudioTurn) requireNotNull(engine).setToolsEnabled(false)
             nativeState.characters = 0
         }
         val ttsDirectory = ttsModels.ensureReady(request.ttsEngine, call::status)
@@ -257,14 +266,14 @@ internal class VoiceTurnPreparation(
         val provenance = call.controller.contextProvenance() +
             " sharedConversationId=${conversationHistory.current.value.id} sharedThreadEntries=${conversationHistory.current.value.messages.size}"
         var submissionIndex = 0
-        engine.onPromptSubmitted = { submitted, audioSize ->
+        engine?.let { activeEngine -> activeEngine.onPromptSubmitted = { submitted, audioSize ->
                 diagnosticRecorder.recordInferencePrompt(
-                "turn=${request.asrTurnId} submission=${++submissionIndex} model=${engine.modelId} " +
+                "turn=${request.asrTurnId} submission=${++submissionIndex} model=${activeEngine.modelId} " +
                     "mode=${if (audioSize > 0) "audio_text" else "text"} audioBytes=$audioSize " +
                     "audioCorrectionCount=not_observable promptChars=${submitted.length}\n" +
-                    provenance + "\n${engine.inputContextDescription()}\nsummaryChars=${dialogue.summaryCharacters()}\n" +
+                    provenance + "\n${activeEngine.inputContextDescription()}\nsummaryChars=${dialogue.summaryCharacters()}\n" +
                     "--- Exact submitted text begins ---\n$submitted\n--- Exact submitted text ends ---")
-        }
+        } }
         val voiceHistory = (conversationHistory.context(excludingCall = expectedCallId) +
             call.controller.conversationContext().map { ChatEntry(it.role, it.text) }).takeLast(24)
         // Audio-only trials retain keyword/VAD interruption without warming a recognizer.
@@ -308,11 +317,12 @@ internal class VoiceTurnPreparation(
             }
         }
         val incremental = com.battlesbudz.jarvis.v2.voice.IncrementalVoiceInput(
-            lifetime.scope, promptBuilder.voiceInputPrefix(voiceHistory, (selectedSpec.contextTokens ?: 4096) < 2048), engine::createVoicePrefillSession,
+            lifetime.scope, promptBuilder.voiceInputPrefix(voiceHistory, (selectedSpec.contextTokens ?: 4096) < 2048),
+            { requireNotNull(engine) { "LiteRT voice prefill is unavailable for Llama Bro." }.createVoicePrefillSession() },
             canPrefill = {
                 val thermal = if (android.os.Build.VERSION.SDK_INT >= 29)
                     context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
-                val allowed = !directAudioTurn && selectedSpec.incrementalGemmaInput && models.workScheduler.admitPrefill(input.bufferedAudioMs, thermal)
+                val allowed = !llamaSelected && !directAudioTurn && selectedSpec.incrementalGemmaInput && models.workScheduler.admitPrefill(input.bufferedAudioMs, thermal)
                 diagnosticRecorder.record("Voice input scheduler: allowed=$allowed reason=${models.workScheduler.reason} " +
                     "thermal=$thermal cutoff=5 backlogMs=${input.bufferedAudioMs}")
                 allowed
@@ -341,7 +351,7 @@ internal class VoiceTurnPreparation(
             // this point in preparation, so the reset is safe here.
             callSessionReusable = false
             conversation.reset("voice_preparation_recovery")
-            engine.setToolsEnabled(false)
+            requireNotNull(engine).setToolsEnabled(false)
             nativeState.characters = 0
         }
         if (correction?.origin == com.battlesbudz.jarvis.v2.voice.TranscriptOrigin.TYPED) directAudioTurn = false
@@ -377,7 +387,7 @@ internal class VoiceTurnPreparation(
             observation.benchmark.configuration("early_gemma_preface_policy", com.battlesbudz.jarvis.v2.ai.GemmaVoicePreface.POLICY)
             observation.benchmark.configuration("early_gemma_preface_scope", "immutable_app_instructions_only_system_role_no_history_memory_or_audio")
             try {
-                check(engine.prepareVoiceConversation {
+                check(requireNotNull(engine).prepareVoiceConversation {
                     earlyPreparationJob?.isActive == true && lifetime.modelLease.owned &&
                         call.controller.currentCallId() == expectedCallId && call.state.armed
                 }) { "early_gemma_preparation_owner_changed" }
@@ -407,7 +417,7 @@ internal class VoiceTurnPreparation(
                 context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0 else 0
             val feeder = if (freshPreview != null && thermalAtAdmission < 5) {
                 com.battlesbudz.jarvis.v2.voice.ProvisionalAudioPrefill(
-                    freshPreview.exactPrompt, engine::createVoicePrefillSession, freshPreview.isCurrent
+                    freshPreview.exactPrompt, requireNotNull(engine)::createVoicePrefillSession, freshPreview.isCurrent
                 ).also {
                     lifetime.provisionalAudio = it
                     it.start()

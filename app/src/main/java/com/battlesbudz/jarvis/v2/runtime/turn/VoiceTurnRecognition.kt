@@ -124,7 +124,7 @@ internal class VoiceTurnRecognition(
             // recording's completeness/capacity may block this native audio request.
             observation.benchmark.configuration("caption_recognition_issue", recognitionIssue ?: "none")
             recognitionIssue = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.retainedAudioIssue(
-                recognitionIssue, prepared.engine.audioEnabled, audioIsComplete, audioBytes.size)
+                recognitionIssue, requireNotNull(prepared.engine).audioEnabled, audioIsComplete, audioBytes.size)
         }
         val finalizedCaptionPreview = com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.liveTranscript.value
         if (call.state.capture === prepared.activeCapture) call.state.capture = null
@@ -168,8 +168,8 @@ internal class VoiceTurnRecognition(
         diagnosticRecorder.recordSummary("Voice pipeline turn=${request.asrTurnId} stage=preparation_sealed " +
             "workMs=${(System.nanoTime() - sealStarted) / 1_000_000} " +
             "sinceEndpointMs=${(System.nanoTime() - endpointAt) / 1_000_000}")
-        val resolvedInput = FinalVoiceInputResolver(
-            engine = com.battlesbudz.jarvis.v2.runtime.LiteRtFinalVoiceTranscriptionEngine(prepared.engine),
+        val resolvedInput = prepared.engine?.let { liteRt -> FinalVoiceInputResolver(
+            engine = com.battlesbudz.jarvis.v2.runtime.LiteRtFinalVoiceTranscriptionEngine(liteRt),
             resetConversation = { reason -> conversation.reset(reason) },
             benchmark = observation.benchmark, turnTrace = observation.turnTrace,
             recordDiagnostic = diagnosticRecorder::recordImportant, reportStatus = call::status
@@ -177,6 +177,8 @@ internal class VoiceTurnRecognition(
             requireWordConfirmation = prepared.correction == null &&
                 prepared.activeCapture.followupAdmittedWithoutLiveWords,
             residentCallContext = prepared.callSessionReusable)
+        } ?: com.battlesbudz.jarvis.v2.runtime.ResolvedVoiceInput(asrTranscript,
+            recognitionIssue ?: if (asrTranscript.isBlank()) "whisper_transcript_unavailable" else null)
         val resolvedTranscript = resolvedInput.text
         recognitionIssue = resolvedInput.recognitionIssue
         observation.failure = recognitionIssue

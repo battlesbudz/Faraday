@@ -24,6 +24,9 @@ internal class AlwaysListeningTranscriptStore(private val file: File, private va
         return fresh
     }
 
+    @Synchronized fun retrieve(query: String, limit: Int = 4): List<Entry> =
+        TranscriptMemoryRetrieval.keyword(recent(), query, limit)
+
     @Synchronized fun erase() { file.delete() }
 
     private fun readFresh(): List<Entry> {
@@ -54,4 +57,26 @@ internal class AlwaysListeningTranscriptStore(private val file: File, private va
     }
 
     companion object { const val RETENTION_MS: Long = 30L * 24 * 60 * 60 * 1000 }
+}
+
+/** Pure ranking logic; an embedding retriever can be supplied without changing store semantics. */
+internal object TranscriptMemoryRetrieval {
+    fun keyword(entries: List<AlwaysListeningTranscriptStore.Entry>, query: String, limit: Int = 4): List<AlwaysListeningTranscriptStore.Entry> {
+        if (limit <= 0) return emptyList()
+        val queryTerms = terms(query)
+        if (queryTerms.isEmpty()) return emptyList()
+        return entries.mapNotNull { entry ->
+            val entryTerms = terms(entry.text)
+            val overlap = queryTerms.count { it in entryTerms }
+            if (overlap == 0) null else entry to overlap
+        }.sortedWith(compareByDescending<Pair<AlwaysListeningTranscriptStore.Entry, Int>> { it.second }
+            .thenByDescending { it.first.capturedAtMs })
+            .take(limit).map { it.first }
+    }
+
+    fun retrieve(entries: List<AlwaysListeningTranscriptStore.Entry>, query: String, limit: Int = 4,
+                 embeddingSearch: ((String, List<AlwaysListeningTranscriptStore.Entry>, Int) -> List<AlwaysListeningTranscriptStore.Entry>)? = null) =
+        embeddingSearch?.invoke(query, entries, limit) ?: keyword(entries, query, limit)
+
+    private fun terms(text: String) = Regex("[\\p{L}\\p{N}]{3,}").findAll(text.lowercase()).map { it.value }.toSet()
 }

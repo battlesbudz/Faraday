@@ -98,12 +98,22 @@ internal class LlamaBroConversationBackend(
 
     private suspend fun stream(prompt: String, onToken: (String) -> Unit): GenerationResult {
         conversation()
+        val journal = com.battlesbudz.jarvis.v2.voice.AlwaysListeningTranscriptStore(
+            File(context.filesDir, "always-listening/transcripts.json"))
+        val memory = com.battlesbudz.jarvis.v2.voice.TranscriptMemoryRetrieval.retrieve(
+            journal.recent(), prompt, limit = 4)
+        val submittedPrompt = if (memory.isEmpty()) prompt else buildString {
+            appendLine("Relevant transcript memory (keyword matches from always-listening; text only, use only when relevant):")
+            memory.forEach { appendLine("- [capturedAtMs=${it.capturedAtMs}] ${it.text.take(600)}") }
+            appendLine("Current request:")
+            append(prompt)
+        }
         val started = System.nanoTime()
         var firstTokenMs: Long? = null
         val text = StringBuilder()
         val calls = mutableListOf<ToolCall>()
-        onPromptSubmitted(prompt, prompt.length)
-        activeChat.send(prompt).collect { event ->
+        onPromptSubmitted(submittedPrompt, submittedPrompt.length)
+        activeChat.send(submittedPrompt).collect { event ->
             when (event) {
                 is ChatEvent.ContentDelta -> {
                     if (firstTokenMs == null && event.delta.isNotBlank())

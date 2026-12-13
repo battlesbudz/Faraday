@@ -2,6 +2,9 @@ package com.battlesbudz.jarvis.v2.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.*
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
@@ -93,5 +96,45 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
         // (2026-10-22 simplification: no status lines, toggles, or downloads).
         if (busy) TextButton(onClick = { task?.cancel(); message = "Stopped." }) { Text("Cancel") }
         if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+internal fun AlwaysListeningSettings(enabled: Boolean) {
+    val context = LocalContext.current
+    val prefs = remember(context) { AlwaysListeningService.settings(context) }
+    var active by remember { mutableStateOf(prefs.getBoolean(AlwaysListeningService.ENABLED, false)) }
+    var paused by remember { mutableStateOf(prefs.getBoolean(AlwaysListeningService.PAUSED, false)) }
+    var permissionMessage by remember { mutableStateOf("") }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.weight(1f)) {
+                Text("Always-listening transcript memory")
+                Text("Whisper keeps text segments on this phone for 30 days. Audio is discarded.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked = active, enabled = enabled || active, onCheckedChange = { checked ->
+                if (checked && androidx.core.content.ContextCompat.checkSelfPermission(context,
+                        android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    permissionMessage = "Allow microphone access for Jarvis before enabling always-listening."
+                    return@Switch
+                }
+                if (checked) AlwaysListeningService.start(context) else AlwaysListeningService.stop(context)
+                active = checked
+                if (!checked) paused = false
+                permissionMessage = ""
+            })
+        }
+        if (active) {
+            TextButton(enabled = enabled, onClick = {
+                paused = !paused
+                prefs.edit().putBoolean(AlwaysListeningService.PAUSED, paused).apply()
+                context.startService(android.content.Intent(context, AlwaysListeningService::class.java)
+                    .setAction(AlwaysListeningService.PAUSE_ACTION)
+                    .putExtra(AlwaysListeningService.PAUSE_VALUE, paused))
+            }) { Text(if (paused) "Resume listening" else "Pause listening") }
+            Text("Listener ${if (paused) "paused" else "active"}", style = MaterialTheme.typography.bodySmall)
+        }
+        if (permissionMessage.isNotBlank()) Text(permissionMessage, style = MaterialTheme.typography.bodySmall)
     }
 }
