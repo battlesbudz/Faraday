@@ -103,9 +103,9 @@ object SoloVoiceEngine {
             val input = tensor(eqPhrase, longArrayOf(1, ENROLL_SAMPLES.toLong()))
             val outputs = session.run(mapOf("enroll" to input))
             try {
-                enrollN = floatValue(outputs.get("enroll_n").value)
-                keys = floatValue(outputs.get("k").value)
-                values = floatValue(outputs.get("v").value)
+                enrollN = floatValue(outputs.get("enroll_n").get().value)
+                keys = floatValue(outputs.get("k").get().value)
+                values = floatValue(outputs.get("v").get().value)
                 require(enrollN.size == 257 * 188 && keys.size == 32 * 2 * 32 * 298 && values.size == 32 * 2 * 298 * 32) {
                     "Enrollment model returned unexpected tensor shapes."
                 }
@@ -194,9 +194,9 @@ object SoloVoiceEngine {
             inputs["c"] = tensor(c, longArrayOf(4, 32, 128))
             val result = session.run(inputs)
             try {
-                val frames = floatValue(result.get("frames").value)
-                h = floatValue(result.get("h_out").value)
-                c = floatValue(result.get("c_out").value)
+                val frames = floatValue(result.get("frames").get().value)
+                h = floatValue(result.get("h_out").get().value)
+                c = floatValue(result.get("c_out").get().value)
                 for (j in 0..1) for (i in 0 until 512) {
                     ola[j * HOP + i] += frames[j * STEP + i]
                     envOla[j * HOP + i] += win2[i]
@@ -388,7 +388,7 @@ object SoloVoiceEngine {
             Diagnostics(isEnrolledLocked(), enrolledAt, eqAlpha, lowDb, high500Db, high1800Db, renormGain,
                 enrollmentStats, emptyStats, enabled, steps, resets, continuousSinceMs,
                 totalInferenceMs, mean, maxInferenceMs, mean / 32.0, lastError ?: "none", assetSizes,
-                runCatching { OrtEnvironment.getVersion() }.getOrDefault("unavailable")) to rawMic.copyOf(rawMicSize)
+                "1.27.0-aar") to rawMic.copyOf(rawMicSize)
         }
         return base.copy(rawMicStats = SoloVoiceEq.spectrumStats(micSnapshot))
     }
