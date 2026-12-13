@@ -17,7 +17,15 @@ import kotlinx.coroutines.*
 @Composable
 internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
     val context = LocalContext.current
-    remember(context) { SoloVoiceEngine.initialize(context); Unit }
+    var soloEnabled by remember { mutableStateOf(false) }
+    var enrolled by remember { mutableStateOf(false) }
+    var eqAlpha by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(context) {
+        SoloVoiceEngine.initialize(context)
+        soloEnabled = SoloVoiceEngine.enabled
+        enrolled = SoloVoiceEngine.isEnrolled()
+        eqAlpha = SoloVoiceEngine.currentEqAlpha()
+    }
     val scope = rememberCoroutineScope()
     var inputMode by remember { mutableStateOf(VoiceInputMode.selected(context)) }
     var captionEngine by remember { mutableStateOf(VoiceInputMode.captionEngine(context)) }
@@ -29,7 +37,6 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
     remember { SpeechCaptureProfile.selected(context) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    var soloEnabled by remember { mutableStateOf(SoloVoiceEngine.enabled) }
     var enrollmentRecording by remember { mutableStateOf(false) }
     var enrollmentElapsed by remember { mutableIntStateOf(0) }
     var enrollmentMessage by remember { mutableStateOf("") }
@@ -100,8 +107,6 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
         Text("Whisper transcribes your voice on this phone; the Snapdragon NPU option falls back to CPU when acceleration is unavailable.", style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         Text("SoloVoice probe", style = MaterialTheme.typography.titleSmall)
-        val enrolled = SoloVoiceEngine.isEnrolled()
-        val eqAlpha = SoloVoiceEngine.currentEqAlpha()
         Text(if (enrolled) "Enrolled · EQ alpha ${"%.2f".format(eqAlpha)}" else "Not enrolled",
             style = MaterialTheme.typography.bodySmall)
         Button(onClick = {
