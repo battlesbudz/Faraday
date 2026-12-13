@@ -323,8 +323,8 @@ def stage_generate(args):
     pseudo_counts = _add_pseudo_speaker_positives()
     real_aug_counts = _add_real_voice_augmentation()
     report = {
-        "round": 10,
-        "axis": "real sampling weight 10 -> 1.0 only (Round 4 base exactly; Battles 2026-12-12 human-first gate + dose fix)",
+        "round": 11,
+        "axis": "SpecAugment on at stock value (time/freq mask count 2, max size 5; was 0) only, Round 4 base exactly incl. real sampling weight 10",
         "hard_negative_phrases": HARD_NEGATIVE_PHRASES,
         "pseudo_speaker_variants": pseudo_counts,
         "real_voice_augmented_variants": real_aug_counts,
@@ -333,8 +333,8 @@ def stage_generate(args):
         if REAL_TRAIN_DIR.exists() else 0,
     }
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "round10_data_report.json").write_text(json.dumps(report, indent=2))
-    log(f"round10 data report: {json.dumps(report)}")
+    (OUT_DIR / "round11_data_report.json").write_text(json.dumps(report, indent=2))
+    log(f"round11 data report: {json.dumps(report)}")
 
 
 def _add_real_voices():
@@ -1277,7 +1277,7 @@ def stage_train(args):
         features.append(
             {
                 "features_dir": "real_positive_features",
-                "sampling_weight": 1.0,  # Round 10 dose axis (was 10.0 in Round 4)
+                "sampling_weight": 10.0,  # Round 4 value restored (Round 11 axis is SpecAugment only)
                 "penalty_weight": 1.0,
                 "truth": True,
                 "truncation_strategy": "truncate_start",
@@ -1293,10 +1293,10 @@ def stage_train(args):
         "negative_class_weight": [negative_class_weight],
         "learning_rates": [0.001],
         "batch_size": 128,
-        "time_mask_max_size": [0],
-        "time_mask_count": [0],
-        "freq_mask_max_size": [0],
-        "freq_mask_count": [0],
+        "time_mask_max_size": [5],  # Round 11 SpecAugment stock value
+        "time_mask_count": [2],
+        "freq_mask_max_size": [5],
+        "freq_mask_count": [2],
         "eval_step_interval": 100,
         "clip_duration_ms": 1500,
         # Battles's priority: false accepts are the worse failure. First
