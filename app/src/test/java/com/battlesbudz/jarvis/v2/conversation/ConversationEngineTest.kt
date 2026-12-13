@@ -2,7 +2,7 @@ package com.battlesbudz.jarvis.v2.conversation
 
 import com.battlesbudz.jarvis.v2.ai.ModelCatalog
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConversationEngineTest {
@@ -22,6 +22,6 @@ class ConversationEngineTest {
         assertEquals(1_929_903_264L, spec.downloadBytes)
         assertEquals(false, spec.supportsAudio)
         assertEquals(false, spec.supportsVision)
-        assertFalse(spec.supportsTools)
+        assertTrue(spec.supportsTools)
     }
 }
