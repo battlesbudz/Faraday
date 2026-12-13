@@ -44,6 +44,23 @@ REAL_SRC = Path(os.environ.get(
 REAL_TRAIN_DIR = WORK / "real_train_raw"
 REAL_EVAL_DIR = WORK / "real_eval_raw"
 
+# Round 8 (Kokoro axis): pre-generated Kokoro-82M synthetic positives,
+# committed to the branch as FLAC-in-tar.gz shards + manifest.json under
+# kokoro-positives/ next to this file (see PIPELINE-NOTES.md for the
+# size math; raw WAVs would be ~170 MB / ~4,480 blob POSTs). They are
+# folded into SAMPLES_DIR -- the synthetic feature set at sampling
+# weight pos_weight (3.0) -- never into REAL_TRAIN_DIR (weight 10).
+KOKORO_SRC = Path(os.environ.get(
+    "WW_KOKORO_POSITIVES",
+    str(Path(__file__).resolve().parent / "kokoro-positives")))
+# Exact dataset counts for the measured run. If the final accepted
+# Kokoro count differs from 4480, update EXPECTED_KOKORO_CLIPS (and the
+# notes) in the same commit -- do not relax these to ranges.
+EXPECTED_SYNTHETIC_BASE = 31796   # Round 4 synthetic total, pre-Kokoro
+EXPECTED_KOKORO_CLIPS = 4480
+EXPECTED_REAL_TRAIN = 392         # 56 sources + 336 identity variants
+EXPECTED_EVAL = {"clean": 200, "cross_voice": 108, "real": 17}
+
 TARGET_TEXT = "hey faraday"
 SPELLING_CANDIDATES = ["hey faraday", "hey fairaday", "hey farraday", "hey faruhday"]
 # Accepted-risk ruling (Battles 2026-12-09): phrases containing the ACTUAL
@@ -315,61 +332,115 @@ def stage_generate(args):
     _generate_cross_voice_eval()
     _generate_piper_training_positives()
     _add_rate_perturbed_positives()
-    _add_real_voices()
+    real_split_counts = _add_real_voices()
     # Round 4 (data scale, Battles 2026-12-10): speaker-identity
     # augmentation. Sources are TRAINING-side clips only -- held-out eval
     # clips (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR) are never read
     # here, so no augmentation of an eval clip can enter training.
     pseudo_counts = _add_pseudo_speaker_positives()
     real_aug_counts = _add_real_voice_augmentation()
+    # Round 8 axis, added LAST on purpose: rate-perturbed and
+    # pseudo-speaker selection/RNG above must see exactly the Round 4
+    # clip set, so Kokoro clips get no clip-level variants and cannot
+    # shift any seeded Round 4 count. They still receive the notebook
+    # augmenter (background/RIR/EQ/gain) at feature time, like every
+    # other synthetic positive.
+    synthetic_base = len(list(SAMPLES_DIR.glob("*.wav")))
+    if synthetic_base != EXPECTED_SYNTHETIC_BASE:
+        raise SystemExit(
+            f"synthetic base {synthetic_base} != Round 4 "
+            f"{EXPECTED_SYNTHETIC_BASE}; refusing to train a dataset "
+            "that is not Round 4 + Kokoro")
+    kokoro_counts = _add_kokoro_positives()
     report = {
-        "round": 11,
-        "axis": "SpecAugment on at stock value (time/freq mask count 2, max size 5; was 0) only, Round 4 base exactly incl. real sampling weight 10",
+        "round": 8,
+        "axis": "Kokoro synthetic positives only (Round 4 base exactly; "
+                "no Round 5 speed variants, no Round 6 Battles "
+                "varied-delivery takes, no Round 7 Nathaniel clips)",
         "hard_negative_phrases": HARD_NEGATIVE_PHRASES,
         "pseudo_speaker_variants": pseudo_counts,
         "real_voice_augmented_variants": real_aug_counts,
+        "real_voice_split": real_split_counts,
+        "synthetic_base_clips": synthetic_base,
+        "kokoro_positives": kokoro_counts,
         "training_positive_clips_total": len(list(SAMPLES_DIR.glob("*.wav"))),
         "real_training_clips_total": len(list(REAL_TRAIN_DIR.glob("*.wav")))
         if REAL_TRAIN_DIR.exists() else 0,
+        "eval_counts": {
+            "clean": len(list(EVAL_POS_DIR.glob("*.wav"))),
+            "cross_voice": len(list(EVAL_VOICE_DIR.glob("*.wav"))),
+            "real": len(list(REAL_EVAL_DIR.rglob("*.wav"))),
+        },
     }
+    expected_total = EXPECTED_SYNTHETIC_BASE + EXPECTED_KOKORO_CLIPS
+    if report["training_positive_clips_total"] != expected_total:
+        raise SystemExit(
+            f"training positives {report['training_positive_clips_total']} "
+            f"!= {EXPECTED_SYNTHETIC_BASE} + {EXPECTED_KOKORO_CLIPS}")
+    if report["real_training_clips_total"] != EXPECTED_REAL_TRAIN:
+        raise SystemExit(
+            f"real training clips {report['real_training_clips_total']} "
+            f"!= Round 4 {EXPECTED_REAL_TRAIN}")
+    if report["eval_counts"] != EXPECTED_EVAL:
+        raise SystemExit(
+            f"eval counts {report['eval_counts']} != {EXPECTED_EVAL}")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "round11_data_report.json").write_text(json.dumps(report, indent=2))
-    log(f"round11 data report: {json.dumps(report)}")
+    (OUT_DIR / "round8_data_report.json").write_text(json.dumps(report, indent=2))
+    log(f"round8 data report: {json.dumps(report)}")
 
 
 def _add_real_voices():
-    """Round 3: mix in real recorded 'hey faraday' clips (Battles + Andrea).
+    """Mix in real recorded 'hey faraday' clips (Battles + Andrea only).
 
-    Deterministic per-speaker split: clips sorted by take number, every
-    4th clip (index % 4 == 3) is held out for evaluation and never
-    trained on; the rest are copied flat into REAL_TRAIN_DIR with a
-    speaker prefix. Held-out clips land in REAL_EVAL_DIR/<speaker>/.
+    Deterministic per-speaker split, identical to Round 4: clips sorted
+    by take number, every 4th clip (index % 4 == 3) is held out for
+    evaluation and never trained on; the rest are copied flat into
+    REAL_TRAIN_DIR with a speaker prefix. Held-out clips land in
+    REAL_EVAL_DIR/<speaker>/ -- the legacy real17 set.
+
+    Round 8 exclusions (the branch now carries later rounds' clips):
+    Nathaniel's clips (Round 7 axis, a measured regression) are
+    excluded entirely -- neither trained on nor evaluated -- and so
+    are Battles take>=41 (Round 6 varied-delivery axis, already
+    removed from the branch in the Round 7 commit; guarded anyway).
+    Any other unexpected speaker directory fails loudly rather than
+    silently entering training. Returns per-group split counts.
     """
     import re
 
     if not REAL_SRC.exists():
-        log(f"real voices SKIPPED: {REAL_SRC} not found")
-        return
+        raise SystemExit(f"real voices: {REAL_SRC} not found "
+                         "(Round 8 requires the Round 4 real clips)")
     REAL_TRAIN_DIR.mkdir(parents=True, exist_ok=True)
     total_train = total_eval = 0
+    split_counts = {}
     for speaker_dir in sorted(REAL_SRC.iterdir()):
         if not speaker_dir.is_dir():
             continue
         speaker = speaker_dir.name
-        if speaker == "nathaniel":
-            log("real voices[nathaniel]: EXCLUDED (Round 7 axis; dose rounds use Round 4 base exactly)")
-            continue
 
         def take_key(p):
             m = re.search(r"take(\d+)", p.name)
             return int(m.group(1)) if m else 0
 
         wavs = sorted(speaker_dir.glob("*.wav"), key=take_key)
+        if speaker == "nathaniel":
+            log(f"real voices[nathaniel]: EXCLUDING all {len(wavs)} "
+                "Round 7 clips from training and eval")
+            split_counts["nathaniel_excluded_round7"] = len(wavs)
+            continue
+        if speaker not in ("andrea", "battles"):
+            raise SystemExit(
+                f"real voices: unexpected speaker dir {speaker!r} under "
+                f"{REAL_SRC}; Round 8 dataset is Round 4 + Kokoro only")
         if speaker == "battles":
-            kept = [w for w in wavs if take_key(w) < 41]
-            if len(kept) != len(wavs):
-                log(f"real voices[battles]: EXCLUDING {len(wavs)-len(kept)} Round 6 varied-delivery takes (take>=41)")
-            wavs = kept
+            excluded = [w for w in wavs if take_key(w) >= 41]
+            if excluded:
+                log(f"real voices[battles]: EXCLUDING {len(excluded)} "
+                    "Round 6 varied-delivery takes (take>=41) from "
+                    "training and eval")
+                split_counts["battles_excluded_round6"] = len(excluded)
+                wavs = [w for w in wavs if take_key(w) < 41]
         eval_dir = REAL_EVAL_DIR / speaker
         eval_dir.mkdir(parents=True, exist_ok=True)
         n_train = n_eval = 0
@@ -382,11 +453,164 @@ def _add_real_voices():
                 n_train += 1
         log(f"real voices[{speaker}]: {n_train} train, {n_eval} held out "
             f"(of {len(wavs)})")
+        split_counts[speaker] = {"train": n_train, "held_out": n_eval,
+                                 "total": len(wavs)}
         total_train += n_train
         total_eval += n_eval
     log(f"real voices: {total_train} training clips, {total_eval} held out")
+    if total_train == 0:
+        raise SystemExit("real voices: no training clips found")
     if (total_train, total_eval) != (56, 17):
-        raise SystemExit(f"real voices: expected Round 4 split 56 train / 17 held out, got {total_train}/{total_eval}")
+        raise SystemExit(
+            f"real voices: split {total_train} train / {total_eval} held "
+            "out != Round 4 56 / 17")
+    return split_counts
+
+
+def _manifest_clip_names(manifest):
+    """Best-effort clip filename set from a generation manifest.
+
+    Accepts a list of entries or a dict with a clips/accepted/files
+    list; entries may be strings or dicts with a file/filename/path/
+    name field. Entries carrying a ``selected`` flag (Round 8 Kokoro
+    manifest: 5,856 generated, 4,480 selected, non-selected have
+    file=None) count only when selected is true. Returns None when
+    the shape is unrecognized (the pack step verifies the manifest
+    before commit; here the exact clip count assertion is the hard
+    gate).
+    """
+    entries = manifest
+    if isinstance(manifest, dict):
+        for key in ("clips", "accepted", "files", "positives"):
+            if isinstance(manifest.get(key), list):
+                entries = manifest[key]
+                break
+        else:
+            return None
+    if not isinstance(entries, list):
+        return None
+    names = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            names.add(Path(entry).name)
+        elif isinstance(entry, dict):
+            if "selected" in entry and not entry["selected"]:
+                continue
+            for key in ("file", "filename", "path", "name", "wav"):
+                if isinstance(entry.get(key), str):
+                    names.add(Path(entry[key]).name)
+                    break
+            else:
+                return None
+        else:
+            return None
+    return names or None
+
+
+def _add_kokoro_positives():
+    """Round 8 axis: fold pre-generated Kokoro positives into SAMPLES_DIR.
+
+    Source is KOKORO_SRC: FLAC-in-tar.gz shards
+    (kokoro-positives-*.tar.gz, lossless -- decoded PCM is bit-exact
+    vs the generated WAVs) plus manifest.json, as committed to the
+    branch. Loose .wav/.flac files in the same directory are also
+    accepted (local fixture testing). Every clip must be 16 kHz mono;
+    clips land in SAMPLES_DIR as kokoro_<stem>.wav, i.e. in the
+    synthetic feature set at sampling weight pos_weight (3.0), never
+    in the real set (weight 10). No clip is copied to any eval
+    directory. Fails loudly on any count/format/manifest mismatch.
+    """
+    import hashlib
+    import io
+    import tarfile
+
+    import numpy as np
+    import scipy.io.wavfile
+    import soundfile as sf
+
+    if not KOKORO_SRC.exists():
+        raise SystemExit(f"kokoro positives: {KOKORO_SRC} not found "
+                         "(Round 8 axis missing)")
+    # Collect (name, bytes) for every clip, from shards or loose files.
+    clips = {}
+    shards = sorted(KOKORO_SRC.glob("kokoro-positives-*.tar.gz"))
+    for shard in shards:
+        with tarfile.open(shard, "r:gz") as tar:
+            for member in tar.getmembers():
+                if not member.isfile():
+                    continue
+                name = Path(member.name).name
+                if Path(name).suffix.lower() not in (".flac", ".wav"):
+                    raise SystemExit(
+                        f"kokoro positives: unexpected file {member.name} "
+                        f"in {shard.name}")
+                if name in clips:
+                    raise SystemExit(
+                        f"kokoro positives: duplicate clip {name}")
+                clips[name] = tar.extractfile(member).read()
+    for loose in sorted(KOKORO_SRC.glob("*.wav")) + sorted(
+            KOKORO_SRC.glob("*.flac")):
+        if loose.name in clips:
+            raise SystemExit(f"kokoro positives: duplicate clip {loose.name}")
+        clips[loose.name] = loose.read_bytes()
+    if len(clips) != EXPECTED_KOKORO_CLIPS:
+        raise SystemExit(
+            f"kokoro positives: {len(clips)} clips in {KOKORO_SRC} != "
+            f"expected {EXPECTED_KOKORO_CLIPS}")
+    manifest_path = KOKORO_SRC / "manifest.json"
+    manifest_sha = None
+    if manifest_path.exists():
+        raw = manifest_path.read_bytes()
+        manifest_sha = hashlib.sha256(raw).hexdigest()
+        names = _manifest_clip_names(json.loads(raw))
+        # Manifest names the generated .wav files; shards carry .flac.
+        expected_names = {Path(n).stem for n in clips}
+        if names is None:
+            log("kokoro positives: manifest shape unrecognized; "
+                "count assertion only (pack step must verify manifest)")
+        elif {Path(n).stem for n in names} != expected_names:
+            raise SystemExit(
+                "kokoro positives: manifest clip set != shard clip set "
+                f"({len(names)} manifest vs {len(clips)} clips)")
+    else:
+        log("kokoro positives: WARNING no manifest.json in source dir")
+    SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+    durations = []
+    for name in sorted(clips):
+        data, rate = sf.read(io.BytesIO(clips[name]), dtype="int16",
+                             always_2d=True)
+        if rate != 16000 or data.shape[1] != 1:
+            raise SystemExit(
+                f"kokoro positives: {name} is {rate} Hz / "
+                f"{data.shape[1]}ch, expected 16000 Hz mono")
+        durations.append(len(data) / rate)
+        if not 0.25 <= durations[-1] <= 3.2:
+            raise SystemExit(
+                f"kokoro positives: {name} duration "
+                f"{durations[-1]:.2f}s outside 0.25-3.2s")
+        dest = SAMPLES_DIR / f"kokoro_{Path(name).stem}.wav"
+        if dest.exists():
+            raise SystemExit(f"kokoro positives: {dest.name} already in "
+                             "SAMPLES_DIR (stale work dir?)")
+        scipy.io.wavfile.write(str(dest), rate, data[:, 0])
+    # Honest-split guard: no Kokoro clip in any eval directory.
+    for eval_dir in (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR):
+        leaked = [p.name for p in eval_dir.rglob("kokoro_*.wav")] \
+            if eval_dir.exists() else []
+        if leaked:
+            raise SystemExit(
+                f"kokoro positives: {len(leaked)} Kokoro clips leaked "
+                f"into eval dir {eval_dir}")
+    counts = {
+        "clips": len(clips),
+        "shards": [s.name for s in shards],
+        "manifest_sha256": manifest_sha,
+        "duration_s_mean": float(np.mean(durations)),
+        "duration_s_min": float(np.min(durations)),
+        "duration_s_max": float(np.max(durations)),
+    }
+    log(f"kokoro positives: {counts}")
+    return counts
 
 
 def _add_rate_perturbed_positives():
@@ -1277,7 +1501,7 @@ def stage_train(args):
         features.append(
             {
                 "features_dir": "real_positive_features",
-                "sampling_weight": 10.0,  # Round 4 value restored (Round 11 axis is SpecAugment only)
+                "sampling_weight": 10.0,
                 "penalty_weight": 1.0,
                 "truth": True,
                 "truncation_strategy": "truncate_start",
@@ -1293,10 +1517,10 @@ def stage_train(args):
         "negative_class_weight": [negative_class_weight],
         "learning_rates": [0.001],
         "batch_size": 128,
-        "time_mask_max_size": [5],  # Round 11 SpecAugment stock value
-        "time_mask_count": [2],
-        "freq_mask_max_size": [5],
-        "freq_mask_count": [2],
+        "time_mask_max_size": [0],
+        "time_mask_count": [0],
+        "freq_mask_max_size": [0],
+        "freq_mask_count": [0],
         "eval_step_interval": 100,
         "clip_duration_ms": 1500,
         # Battles's priority: false accepts are the worse failure. First
@@ -1560,6 +1784,26 @@ def _recall(model_path, clips, label):
 
 def stage_evaluate(args):
     import numpy as np
+
+    # Honest-split guard: eval sets must be exactly the legacy sets
+    # (clean 200 / cross-voice 108 / real 17), with no Kokoro clip and
+    # no Nathaniel clip in any of them.
+    eval_counts = {
+        "clean": len(list(EVAL_POS_DIR.glob("*.wav"))),
+        "cross_voice": len(list(EVAL_VOICE_DIR.glob("*.wav"))),
+        "real": len(list(REAL_EVAL_DIR.rglob("*.wav")))
+        if REAL_EVAL_DIR.exists() else 0,
+    }
+    if eval_counts != EXPECTED_EVAL:
+        raise SystemExit(f"eval counts {eval_counts} != {EXPECTED_EVAL}")
+    for eval_dir in (EVAL_POS_DIR, EVAL_VOICE_DIR, REAL_EVAL_DIR):
+        bad = [p.name for p in eval_dir.rglob("*.wav")
+               if p.name.startswith("kokoro_")
+               or "nathaniel" in str(p.relative_to(eval_dir))] \
+            if eval_dir.exists() else []
+        if bad:
+            raise SystemExit(f"eval dir {eval_dir} contains excluded "
+                             f"clips: {bad[:5]}")
 
     model = WORK / "trained_models/wakeword/tflite_stream_state_internal_quant/stream_state_internal_quant.tflite"
     if not model.exists():
