@@ -48,7 +48,7 @@ android {
 }
 
 dependencies {
-    implementation(files(visionOrtDir.map { it.file("classes.jar") }).builtBy(buildVisionOrtJni))
+    api(files(visionOrtDir.map { it.file("classes.jar") }).builtBy(buildVisionOrtJni))
 }
 
 // ---------------------------------------------------------------------------

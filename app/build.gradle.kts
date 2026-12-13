@@ -192,8 +192,6 @@ android {
     buildFeatures { compose = true; buildConfig = true }
 }
 dependencies {
-    // Probe branch SoloVoice Java API; matches Sherpa ORT 1.27.1 API level 27.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
     whisperQnnProvider("com.qualcomm.qti:onnxruntime-android-qnn:2.6.0@aar")
     whisperQnnRuntime("com.qualcomm.qti:qnn-runtime:2.50.0@aar")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

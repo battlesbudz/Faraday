@@ -388,7 +388,7 @@ object SoloVoiceEngine {
             Diagnostics(isEnrolledLocked(), enrolledAt, eqAlpha, lowDb, high500Db, high1800Db, renormGain,
                 enrollmentStats, emptyStats, enabled, steps, resets, continuousSinceMs,
                 totalInferenceMs, mean, maxInferenceMs, mean / 32.0, lastError ?: "none", assetSizes,
-                "1.27.0-aar") to rawMic.copyOf(rawMicSize)
+                "1.27.1-shared-sherpa") to rawMic.copyOf(rawMicSize)
         }
         return base.copy(rawMicStats = SoloVoiceEq.spectrumStats(micSnapshot))
     }

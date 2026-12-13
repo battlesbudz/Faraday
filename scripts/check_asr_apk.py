@@ -101,10 +101,9 @@ def check(apk):
             assert "assets/licenses/whisper-qnn/" + notice in names, f"Missing QNN license: {notice}"
 
         assert "Library soname: [libonnxruntime.so]" in metadata["libonnxruntime.so"]
-        assert any(version in metadata["libonnxruntime.so"] for version in ("VERS_1.27.0", "VERS_1.27.1")), \
-            "Probe branch accepts the ORT 1.27.0 AAR or Sherpa's 1.27.1 runtime"
+        assert "VERS_1.27.1" in metadata["libonnxruntime.so"]
         assert "libms_ort_1232.so" not in metadata["libsherpa-onnx-jni.so"]
-    print("ASR APK checks passed (probe ORT 1.27.0 / Sherpa 1.27.1 ABI; Moonshine SDK/runtime absent).")
+    print("ASR APK checks passed (shared ORT 1.27.1 retained; Moonshine SDK/runtime absent).")
 
 
 if __name__ == "__main__":
