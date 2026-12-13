@@ -192,7 +192,13 @@ internal class ConversationGeneration(
         // downgrade (or unsupported model) must not re-enable tools through a
         // folder choice, while a missing direct-audio verdict remains the
         // established fail-open offer.
-        val folder = if (!allowTools) ToolFolder.CHAT else ToolFolders.pick(
+        // Direct-audio turns now always carry the ASR transcript, so the
+        // no-verdict fail-open offer must not fall through pick()'s
+        // transcript-present CHAT default: fail-open means the full gated
+        // list, exactly as when no transcript existed.
+        val folder = if (!allowTools) ToolFolder.CHAT
+        else if (directAudio && routed.frontDoor == null) ToolFolder.FAILOPEN_ALL
+        else ToolFolders.pick(
             routed.frontDoor != null, routed.frontDoor?.label,
             routed.frontDoor?.actIntended == true,
             frontDoorAllowsTools, plannedTool,
