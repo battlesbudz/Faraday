@@ -14,10 +14,10 @@ data class ModelEvidence(
 object ModelCompatibility {
     private data class Entry(val sha: String, val gpu: Boolean, val context: Int?, val evidence: ModelEvidence)
     private val entries = mapOf(
-        "Gemma-4-E2B-it" to Entry("181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c", true, null,
+        "Gemma-4-E2B-it" to Entry("181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c", true, 4096,
             ModelEvidence(ModelEvidenceStatus.TESTED, "Shown to work on an Android phone. Performance on yours may vary.",
                 "Your Fold 6 report: runs fast. Publisher also provides S26 Ultra GPU measurements. Strongest practical Jarvis evidence here; no captured reproducible benchmark supplied.", "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm", false)),
-        "Gemma-4-E4B-it" to Entry("f335f2bfd1b758dc6476db16c0f41854bd6237e2658d604cbe566bcefd00a7bc", true, null,
+        "Gemma-4-E4B-it" to Entry("f335f2bfd1b758dc6476db16c0f41854bd6237e2658d604cbe566bcefd00a7bc", true, 4096,
             ModelEvidence(ModelEvidenceStatus.TESTED, "Shown to work on an Android phone. Performance on yours may vary.",
                 "Your Fold 6 report: runs, with longer waits. Publisher has S26 Ultra GPU results. Published bundle size differs slightly from catalog metadata; do not treat speed on S26 Ultra as Fold 6 speed.", "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm", false)),
         "Qwen2.5-Coder-1.5B-Instruct" to Entry("273ecc7771ba2dd5fe1bb6d4d4726ad0353102f04ad094082ccf59bca9f21213", false, 4096,

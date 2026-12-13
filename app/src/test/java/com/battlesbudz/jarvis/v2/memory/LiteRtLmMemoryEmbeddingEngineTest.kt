@@ -66,6 +66,8 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         val dir: File = Files.createTempDirectory("embedding-engine").toFile()
         val store = EmbeddingModelStore(dir, NoTransfer)
         var createCalls = 0
+        var maxInputLength = 0
+        var nowMs = 0L
         lateinit var spec: EmbeddingModelSpec
         lateinit var engine: LiteRtLmMemoryEmbeddingEngine
 
@@ -80,11 +82,13 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         h.engine = LiteRtLmMemoryEmbeddingEngine(
             h.store,
             testSpec,
-            EmbeddingRuntimeFactory { _, _, _ ->
+            EmbeddingRuntimeFactory { _, _, maxInputLength ->
                 h.createCalls++
+                h.maxInputLength = maxInputLength
                 createError?.let { throw it }
                 runtime
             },
+            clockMs = { h.nowMs },
         )
         return h
     }
@@ -146,6 +150,7 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         assertEquals(768, first.size)
         h.engine.embed("task: search result | query: where do I live", EmbeddingRole.QUERY)
         assertEquals(1, h.createCalls)
+        assertEquals(2048, h.maxInputLength)
         assertEquals(2, h.runtime.embedCalls)
         val recordsAfter = backendRecordsForModel()
         assertEquals(recordsBefore + 1, recordsAfter.size)
@@ -158,6 +163,26 @@ class LiteRtLmMemoryEmbeddingEngineTest {
         assertEquals(recordsAfter.size, matchingLines.size)
         assertTrue(matchingLines.last().contains("text=GPU vision=NONE audio=NONE"))
         assertTrue(matchingLines.last().endsWith("result=INITIALIZED"))
+    }
+
+    @Test fun memoryPressureReleasesAndCooldownDefersLazyRecreation() {
+        val h = harness()
+        h.install(modelBytes)
+        h.engine.embed("first", EmbeddingRole.QUERY)
+        assertEquals(1, h.createCalls)
+        h.engine.releaseForMemoryPressure()
+        assertTrue(h.runtime.closed)
+        assertFalse(h.engine.available)
+        assertEquals("Embedding engine cooling down after memory pressure.", h.engine.unavailableReason)
+        val blocked = assertThrows(EmbeddingEngineUnavailable::class.java) {
+            h.engine.embed("during cooldown", EmbeddingRole.QUERY)
+        }
+        assertEquals("Embedding engine cooling down after memory pressure.", blocked.message)
+        assertEquals(1, h.createCalls)
+        h.nowMs += 60_000
+        assertTrue(h.engine.available)
+        h.engine.embed("after cooldown", EmbeddingRole.QUERY)
+        assertEquals(2, h.createCalls)
     }
 
     @Test fun runtimeStartFailureLatchesAndStopsRetrying() {

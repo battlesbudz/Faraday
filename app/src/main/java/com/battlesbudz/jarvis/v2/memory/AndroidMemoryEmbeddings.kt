@@ -1,6 +1,8 @@
 package com.battlesbudz.jarvis.v2.memory
 
 import android.content.Context
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import com.battlesbudz.jarvis.v2.ai.storage.ModelDownloader
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +37,8 @@ object AndroidMemoryEmbeddings {
         val modelStore: EmbeddingModelStore = EmbeddingModelStore(File(app.filesDir, "models"), transfer)
         val vectorStore: SQLiteMemoryVectorStore =
             SQLiteMemoryVectorStore(File(app.noBackupFilesDir, "memory-embeddings.db"))
-        val service: MemoryEmbeddingService = MemoryEmbeddingService(LiteRtLmMemoryEmbeddingEngine(modelStore))
+        val engine = LiteRtLmMemoryEmbeddingEngine(modelStore)
+        val service: MemoryEmbeddingService = MemoryEmbeddingService(engine)
         val indexer: MemoryEmbeddingIndexer = MemoryEmbeddingIndexer(AndroidMemoryOs.get(app), vectorStore, service)
         val hybridRetrieval: MemoryHybridRetrieval = MemoryHybridRetrieval(service, vectorStore)
         val syncScheduler: MemoryEmbeddingSyncScheduler = MemoryEmbeddingSyncScheduler(
@@ -43,6 +46,18 @@ object AndroidMemoryEmbeddings {
             idleProbe = { syncIdleProbe() },
             sync = { indexer.sync() },
         )
+
+        init {
+            app.registerComponentCallbacks(object : ComponentCallbacks2 {
+                override fun onTrimMemory(level: Int) {
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) engine.releaseForMemoryPressure()
+                }
+
+                override fun onLowMemory() = engine.releaseForMemoryPressure()
+
+                override fun onConfigurationChanged(newConfig: Configuration) = Unit
+            })
+        }
     }
 
     @Volatile private var instance: Services? = null
@@ -56,6 +71,8 @@ object AndroidMemoryEmbeddings {
     fun vectorStore(context: Context): MemoryVectorStore = services(context).vectorStore
     fun indexer(context: Context): MemoryEmbeddingIndexer = services(context).indexer
     fun hybridRetrieval(context: Context): MemoryHybridRetrieval = services(context).hybridRetrieval
+
+    fun releaseEngineForMemoryPressure(context: Context) = services(context).engine.releaseForMemoryPressure()
 
     /** Memory settings install surface: acquisition plus an immediate post-install sync. */
     fun setupController(context: Context): MemoryEmbeddingSetupController {

@@ -119,6 +119,47 @@ class SmartTurnShadowTest {
         assertFalse(shadow.isBusy()); assertEquals(0, calls.get())
         shadow.close(); assertTrue(shadow.awaitClosed(0))
     }
+
+    @Test fun warmUpCreatesBackendOnceAndFirstOfferReusesItWithoutInitializationCost() {
+        val creations = AtomicInteger()
+        val shadow = SmartTurnShadow({ creations.incrementAndGet(); Backend() }, true, 2_000_000_000, now::get)
+        try {
+            shadow.updateGeneration(generation)
+            shadow.warmUp()
+            waitFor { creations.get() == 1 }
+            assertEquals(SmartTurnOffer.ACCEPTED, shadow.offer(snapshot()))
+            val result = completed(shadow)
+            assertEquals(0L, result.timing.initializationNanos)
+            assertEquals(1, creations.get())
+        } finally { stop(shadow) }
+    }
+
+    @Test fun warmUpAfterCloseIsNoOp() {
+        val creations = AtomicInteger()
+        val shadow = SmartTurnShadow({ creations.incrementAndGet(); Backend() }, true, 2_000_000_000, now::get)
+        shadow.close()
+        shadow.warmUp()
+        assertTrue(shadow.awaitClosed(3_000))
+        assertEquals(0, creations.get())
+    }
+
+    @Test fun failedWarmUpIsRetriedByFirstRealOffer() {
+        val creations = AtomicInteger()
+        val shadow = SmartTurnShadow({
+            if (creations.incrementAndGet() == 1) error("warm-up init failure")
+            Backend()
+        }, true, 2_000_000_000, now::get)
+        try {
+            shadow.updateGeneration(generation)
+            shadow.warmUp()
+            waitFor { creations.get() == 1 }
+            assertEquals(SmartTurnOffer.ACCEPTED, shadow.offer(snapshot()))
+            val result = completed(shadow)
+            assertNull(result.unknown)
+            assertEquals(2, creations.get())
+            assertEquals(0L, result.timing.initializationNanos)
+        } finally { stop(shadow) }
+    }
     @Test fun snapshotsOwnBoundedCopiesOfOnlyRecentAudio() {
         val pcm = ShortArray(128002) { it.toShort() }
         val expectedFirst = pcm[2] / 32768f

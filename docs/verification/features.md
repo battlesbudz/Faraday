@@ -7757,3 +7757,25 @@ newest two exchanges raw. The corresponding JVM checks are
 `PlaybackBufferPolicyTest`; memory packet wording and the shipped harness asset
 are pinned by `MemoryRecallIntegrationTest`, `ReleaseJourneyMemoryLogicTest`
 and `BundledHarnessFilesTest`.
+
+## Build 2285 latency/OOM fix — 12 December 2026
+
+Device evidence (build 2285): decode 10.8/6.5 tok/s vs 41.7–46.5 baseline,
+system-wide 3–7x slowdowns, thermal status 3, OOM force-closing other apps.
+Changes: embedding engine maxInputLength 8192 → 2048 with memory-pressure
+release (ComponentCallbacks2 trim at RUNNING_LOW, 60 s recreation cooldown,
+honest unavailable; no CPU fallback); Gemma E2B/E4B contextTokens pinned to
+4096 so bundle/SDK defaults cannot grow the resident KV cache; checkpoint
+writes cache encoded calls/threads (persisted formats byte-identical) and
+progress coalescing widens to 1500 ms; MRT3 early prep now runs and is
+consumed on direct-audio turns under the existing divergence rule, fetching
+the voice-capped memory snapshot (800-char packet, 240-char entries);
+smart-turn native backend warms up at call preparation instead of on the
+first observation. Provisional-audio and speculation persistent-call
+exclusions are unchanged (intended). JVM coverage:
+`LiteRtLmMemoryEmbeddingEngineTest`, `ModelCatalogTest`, `VoiceCallStoreTest`,
+`ConversationHistoryTest`, `CoalescingVoiceCallStoreTest`,
+`ConversationContextPreparationTest`, `SmartTurnShadowTest`,
+`SmartTurnCallOwnerTest`. Real-device latency/memory proof is owed on the
+superseding build: decode tok/s, endpoint silence, checkpoint writeMs, and
+no OOM during/after a two-turn call.

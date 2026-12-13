@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModelCatalogTest {
+    @Test fun gemmaKvCacheContextIsPinned() {
+        assertEquals(4096, ModelCatalog.gemma4E2b.contextTokens)
+        assertEquals(4096, ModelCatalog.gemma4E4b.contextTokens)
+    }
+
     @Test fun importsRecognizePublisherNamesWithoutLosingInstalledIdentity() {
         val deepSeek = ModelCatalog.find("DeepSeek-R1-Distill-Qwen-1.5B")!!
         assertEquals(setOf("DeepSeek-R1-Distill-Qwen-1.5B.litertlm",

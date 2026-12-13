@@ -194,15 +194,15 @@ internal class ConversationRouting(
                 com.battlesbudz.jarvis.v2.actions.ActionRequest(
                     "run_in_sandbox", mapOf("command" to "")), prompt)))
         } else requestedActionPlan
-        val classifierText = if (request.directVoiceAudio) null else request.prompt
+        val classifierText = if (request.directVoiceAudio) request.asrTranscript else request.prompt
         val frontDoorVerdict = if (actionPlan is ActionTurnPlan.NotAction &&
             (request.directVoiceAudio && request.asrTranscript != null || classifierText != null) &&
             !request.imageAttached && !request.audioAttached) {
             val previousUser = safeHistory.lastOrNull { it.role == "You" }?.text
             val earlyPrep = request.earlyPrep
-            val earlyMatches = !request.directVoiceAudio && earlyPrep != null && classifierText != null &&
+            val earlyMatches = earlyPrep != null && classifierText != null &&
                 EarlyPrepMatch.matches(earlyPrep.partialText, classifierText)
-            if (!request.directVoiceAudio && earlyPrep != null) {
+            if (earlyPrep != null) {
                 when {
                     earlyMatches && earlyPrep.frontDoor != null -> diagnostics.summary(
                         "early_prep frontdoor=used partialChars=${earlyPrep.partialText.length} savedClassifierMs=${earlyPrep.classifierMs}")
