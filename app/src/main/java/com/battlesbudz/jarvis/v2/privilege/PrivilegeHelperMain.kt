@@ -155,7 +155,7 @@ private class ShellContext(base: Context) : ContextWrapper(base) {
     @SuppressLint("NewApi") override fun getAttributionSource() = AttributionSource.Builder(2000).setPackageName("com.android.shell").build()
     override fun getApplicationContext(): Context = this
     companion object {
-        @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "SoonBlockedPrivateApi") fun create(): Context {
+        @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "SoonBlockedPrivateApi", "BlockedPrivateApi") fun create(): Context {
             val at = Class.forName("android.app.ActivityThread")
             val thread = at.getMethod("currentActivityThread").invoke(null) ?: run {
                 val obj = at.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
