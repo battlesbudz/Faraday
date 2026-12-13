@@ -72,9 +72,11 @@ internal object VoiceCallOverlay {
 ) {
     val soloVoiceContext = androidx.compose.ui.platform.LocalContext.current
     var soloVoiceEnabled by remember { mutableStateOf(false) }
+    var soloVoiceEnrolled by remember { mutableStateOf(false) }
     LaunchedEffect(callInFlight, active) {
         if (callInFlight) {
             com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.initialize(soloVoiceContext)
+            soloVoiceEnrolled = com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.isEnrolled()
             soloVoiceEnabled = com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.enabled
         }
     }
@@ -107,7 +109,7 @@ internal object VoiceCallOverlay {
                                 .semantics { contentDescription = "End call" }) {
                             Text("End call", color = MaterialTheme.colorScheme.error)
                         }
-                        if (active) {
+                        if (active && soloVoiceEnrolled) {
                             TextButton(onClick = {
                                 com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.setEnabled(!soloVoiceEnabled)
                                 soloVoiceEnabled = com.battlesbudz.jarvis.v2.voice.solovoice.SoloVoiceEngine.enabled
@@ -115,6 +117,8 @@ internal object VoiceCallOverlay {
                                 .testTag("solovoice_call_toggle")) {
                                 Text("SoloVoice: ${if (soloVoiceEnabled) "On" else "Off"}", style = MaterialTheme.typography.labelSmall)
                             }
+                        }
+                        if (active) {
                             TextButton(onClick = onToggleMicrophone,
                                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                                     .testTag("voice_call_pause").semantics {
