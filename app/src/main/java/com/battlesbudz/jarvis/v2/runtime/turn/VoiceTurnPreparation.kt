@@ -486,7 +486,7 @@ internal class VoiceTurnPreparation(
         // These two consumers cannot share one encoder candidate: a live
         // guest prefill owns it, so the pause proposal observer stays absent.
         val provisionalAudioOwnsCapture = lifetime.provisionalAudio?.isAlive == true
-        if (nativeCapture != null && nativePreview != null && !provisionalAudioOwnsCapture) {
+        if (engine != null && nativeCapture != null && nativePreview != null && !provisionalAudioOwnsCapture) {
             val exactTurnJob = lifetime.scope.coroutineContext[kotlinx.coroutines.Job]
             val speculationAdmissibility = {
                 val thermal = context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus ?: 0
