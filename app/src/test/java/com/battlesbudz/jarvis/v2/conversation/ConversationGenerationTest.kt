@@ -689,8 +689,16 @@ class ConversationGenerationTest {
         val (_, downgradedFailOpen) = generate(audio = byteArrayOf(1), asrTranscript = "Play music",
             frontDoor = null, speakerActionEligible = false)
         assertEquals(listOf(false), downgradedFailOpen.tools)
+    }
+
+    @Test fun invalidDirectAudioDraftRetriesTheSameAuthoritativeAudioWithoutActionDispatch() = runBlocking {
+        val audio = byteArrayOf(1, 2, 3)
+        val (_, backend) = generate(audio)
+        assertEquals(2, backend.requests.size)
+        assertSame(audio, backend.requests.first().audio)
         assertSame(audio, backend.requests.last().audio)
-        // Direct audio stays in one system-plus-tools native configuration across recovery.
+        // Direct-audio uses one system-plus-tools native configuration for the
+        // entire call. App authorization stays verdict-bound after decoding.
         assertEquals(listOf(true), backend.tools)
         assertTrue("No-transcript direct audio keeps tools on for its first authoritative generation",
             backend.tools.first())

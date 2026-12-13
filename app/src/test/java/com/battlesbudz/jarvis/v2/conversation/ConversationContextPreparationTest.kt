@@ -372,7 +372,7 @@ class ConversationContextPreparationTest {
             {}, "conversation", { _, _, _ -> })
         suspend fun plan(prompt: String, direct: Boolean): TurnPlan = requireNotNull(router.route(
             ConversationTurnRequest(prompt, utterance, emptyList(), "conversation", false, false, true,
-                direct, false, null, null, false, utterance), f.reply, actions) {}).plan
+                direct, null, null, false, null, utterance), f.reply, actions) {}).plan
         assertEquals(plan(utterance, false), plan(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST, true))
     }
 

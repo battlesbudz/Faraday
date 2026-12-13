@@ -170,7 +170,8 @@ class VoiceTurnRunnerTest {
                 LocalModelSpec("test", "test.litertlm", recommendedGpu = false), null, File("."), captureInput,
                 callId, allocateWithoutConstructor(VoiceModelSession::class.java), emptyList(),
                 allocateWithoutConstructor(PiperVoiceOutput::class.java), incremental, capture,
-                correction, false, false)
+                correction, com.battlesbudz.jarvis.v2.voice.speaker.SpeakerGate.get(context),
+                java.util.concurrent.atomic.AtomicBoolean(true), false, false)
             VoiceTurnRecognition(call, conversation, resources, history, memory, orchestrator, recorder, asr)
                 .recognize(request, prepared, observation, lifetime)
             return recorder.snapshotJson().getJSONArray("turnEvidence")
