@@ -332,7 +332,7 @@ jobs:
       - name: Install speech runtime NDK
         run: |
           test -s "${ANDROID_HOME}/licenses/android-sdk-license"
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "platforms;android-37" < /dev/null
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" < /dev/null
       - name: Cache shared speech runtime
         uses: actions/cache@v4
         with:
@@ -471,7 +471,7 @@ jobs:
       - name: Install speech runtime NDK
         run: |
           test -s "${ANDROID_HOME}/licenses/android-sdk-license"
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "platforms;android-37" < /dev/null
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" < /dev/null
 
       - name: Cache shared speech runtime
         uses: actions/cache@v4
