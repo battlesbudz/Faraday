@@ -637,6 +637,30 @@ class ConversationGenerationTest {
         assertNull(draft.actionResultMessage)
     }
 
+    @Test fun rejectedToolVoiceRetryKeepsToolsEnabledInsteadOfDowngradingToText() = runBlocking {
+        // Build 2328: the rejected-tool retry ran with tools disabled and
+        // the model narrated a success that never happened. A TOOL_VOICE
+        // turn's retry must retain the certified tool mode so a corrected
+        // call can actually execute.
+        val backend = Backend(scriptedResults = listOf(
+            GenerationResult("", 1, null, toolCalls = listOf(
+                ToolCall("open_app", "{\"app\":\"Twitter\"}"))),
+            GenerationResult("A fresh answer.", 1, null)))
+        val summaries = mutableListOf<String>()
+        val draft = generateWithBackend(backend, byteArrayOf(1, 2, 3), directAudio = false,
+            frontDoor = frontDoorVerdict(toolsOffered = true),
+            promptText = "Open Facebook", recognizedText = "Open Facebook",
+            summaryLog = summaries)
+        assertEquals(2, backend.requests.size)
+        assertEquals(listOf(true), backend.tools)
+        assertEquals(com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE,
+            backend.liveConversationModeTag)
+        assertTrue(summaries.any {
+            it == "Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=true" })
+        assertEquals("A fresh answer.", draft.generated.text)
+        assertNull(draft.actionResultMessage)
+    }
+
     @Test fun invalidDirectAudioToolCallWithoutRecognizedIntentRetriesAsTextWithoutDispatch() = runBlocking {
         val audio = byteArrayOf(1, 2, 3)
         val (draft, backend) = generate(audio)

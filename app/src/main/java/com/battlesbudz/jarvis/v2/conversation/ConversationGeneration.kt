@@ -972,14 +972,22 @@ internal class ConversationGeneration(
         // "I have initiated the process of opening..." claim. A corrected
         // call executes through executeNativeActions; honest text that no
         // action ran is the only other acceptable outcome.
-        diagnostics.summary("Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=true")
+        // Tools stay enabled exactly when this turn certified them: direct
+        // audio keeps its folder declarations, and a TOOL_VOICE turn no
+        // longer downgrades to ordinary text for this retry (see
+        // retryWithContinuation). A turn that never offered tools retries
+        // as text, and the correction below forbids claiming otherwise.
+        diagnostics.summary("Rejected tool response reason=does_not_match_current_intent " +
+            "retryToolsEnabled=${answer.toolCallsAllowed}")
         val rejectionRecord = toolRejectionPromptBlock(draft.toolRejections)
-        val prompt = fullPrompt + "\nThe previous tool call was rejected and was not executed. " +
+        val prompt = fullPrompt + "\nThe previous output contained an invalid tool call. " +
+            "It was rejected and was not executed. " +
             "If the user asked for a phone action, call the correct tool now with arguments that match what the user actually asked for. " +
             "If no tool matches the request, answer honestly that you did not perform any action. " +
             "Never claim an action happened unless a tool result in this turn proves it." + rejectionRecord
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
-        draft.generated = retryWithContinuation(answer, input, fullPrompt, prompt, "rejected_tool")
+        draft.generated = retryWithContinuation(answer, input, fullPrompt, prompt, "rejected_tool",
+            keepToolsEnabled = true)
         answer.telemetry.record("invalid tool retry", draft.generated, fullPrompt.length)
         return true
     }
@@ -996,17 +1004,22 @@ internal class ConversationGeneration(
         input: ConversationInput,
         fullPrompt: String,
         retryPrompt: String,
-        guardName: String
+        guardName: String,
+        keepToolsEnabled: Boolean = false
     ): GenerationResult {
         val backend = answer.engine
         var correction = retryPrompt.removePrefix(fullPrompt)
         val retryPromptWithPolicy = fullPrompt + correction
-        // These guards regenerate as read-only text. A TOOL_VOICE session
+        // Most guards regenerate as read-only text. A TOOL_VOICE session
         // cannot retain that contract because its native declaration set is
         // immutable for a live Conversation. Direct audio is the certified
         // exception: declarations stay enabled for the call and the user
-        // correction enforces the per-turn no-tool decision.
-        val retryMode = if (!answer.directAudio &&
+        // correction enforces the per-turn no-tool decision. The
+        // rejected-tool retry is the other exception: it must keep the
+        // turn's tools enabled so a corrected call can actually run
+        // instead of the model narrating a success that never happened
+        // (build 2328), so it retains the certified mode as-is.
+        val retryMode = if (!keepToolsEnabled && !answer.directAudio &&
             answer.certifiedNativeMode == com.battlesbudz.jarvis.v2.ai.NativeConversationMode.TOOL_VOICE)
             com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT
         else answer.certifiedNativeMode
