@@ -7,8 +7,9 @@ data class OperatedTaskRequest(
     val recipient: String?,
     val body: String?,
     val sourceText: String,
+    val query: String? = null,
 ) {
-    enum class Kind { SEND_MESSAGE }
+    enum class Kind { SEND_MESSAGE, APP_SEARCH }
 }
 
 sealed interface OperatedTaskOutcome {
@@ -29,6 +30,14 @@ object OperatedTaskFormation {
         Regex("(?i)^(?:text|message)\\s+(.+?)\\s*(?:saying|that\\s+says|with\\s+the\\s+message|:)\\s*(.+)$"),
     )
 
+    private val searchPatterns = listOf(
+        // "Open YouTube and search for lofi beats" — the multi-step app task
+        // that must run the operated loop (launch -> observe -> tap search ->
+        // type -> submit -> observe), never a single open_app tool call.
+        Regex("(?i)^(?:open|launch|start)\\s+(?:up\\s+)?(?:the\\s+)?(.+?)\\s*(?:,\\s*)?(?:and\\s+then\\s+|then\\s+|and\\s+)(?:search|look\\s+up|find)(?:\\s+for)?\\s+(.+)$"),
+        Regex("(?i)^(?:search|look\\s+up|find)\\s+(?:for\\s+)?(.+?)\\s+(?:in|on|inside)\\s+(?:the\\s+)?(.+)$"),
+    )
+
     fun form(text: String): OperatedTaskRequest? {
         if (negation.containsMatchIn(text)) return null
         val source = text.trim()
@@ -42,6 +51,22 @@ object OperatedTaskFormation {
         } else ActionRequestText.normalizedRequest(source)
         val candidate = normalized.trim().trimEnd('.', '!', '?').trim()
         if (candidate.endsWith('?') || Regex("(?i)^(?:should\\s+i|should\\s+we|would\\s+it\\s+be\\s+okay\\s+if)\\b").containsMatchIn(candidate)) return null
+        searchPatterns.firstNotNullOfOrNull { it.matchEntire(candidate) }?.let { search ->
+            val appFirst = candidate.startsWith("open", true) || candidate.startsWith("launch", true) ||
+                candidate.startsWith("start", true)
+            val app = (if (appFirst) search.groupValues[1] else search.groupValues[2])
+                .trim().trimEnd('.', '!', '?').removeSuffix(" app").trim()
+            var query = (if (appFirst) search.groupValues[2] else search.groupValues[1])
+                .trim().trimEnd('.', '!', '?').trim()
+            if ((query.firstOrNull() == '"' && query.lastOrNull() == '"') ||
+                (query.firstOrNull() == '\'' && query.lastOrNull() == '\''))
+                query = query.substring(1, query.length - 1).trim()
+            val appWords = app.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (app.isBlank() || appWords.size > 4 || query.isBlank() || query.length > 200) return null
+            if (app.lowercase() in setOf("it", "that", "this", "the app")) return null
+            if (Regex("(?i)\\b(?:please|should|can you|could you)\\b").containsMatchIn(app)) return null
+            return OperatedTaskRequest(OperatedTaskRequest.Kind.APP_SEARCH, app, null, null, text, query)
+        }
         val match = patterns.firstNotNullOfOrNull { it.matchEntire(candidate) } ?: return null
         val recipient = match.groupValues[1].trim().trim('"', '\'', '“', '”')
         var body = match.groupValues[2].trim().trimEnd('.', '!', '?').trim()

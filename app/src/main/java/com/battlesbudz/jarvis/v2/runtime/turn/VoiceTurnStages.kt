@@ -68,6 +68,8 @@ internal data class FinalizedVoiceTurn(
     val provisionalAudioChunks: Int = 0,
     val provisionalAudioReason: String? = null,
     val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
+    /** Full transcript of a just-dropped near-miss turn in this call, if any. */
+    val recentTurnText: String? = null,
 )
 
 /** Sole admission decision between finalized recognition and either reply stage. */
@@ -83,11 +85,15 @@ internal data class VoiceSpeakerAdmission(
  * 0.570/0.472 in one call), so once a turn in this call session MATCHes,
  * later chat turns in the same session are admitted instead of silently
  * dropped. Trust is keyed by call id — a new call's first turn is gated
- * again — and it never grants action eligibility, which stays per-turn
- * against the action threshold.
+ * again. A MATCH also grants session action eligibility (see
+ * [VoiceSpeakerAdmissionGate]); the per-turn 0.60 threshold alone blocked
+ * every owner action on build 2328.
  */
 internal class SpeakerSessionTrust {
     @Volatile private var trustedCallId: String? = null
+    @Volatile private var droppedCallId: String? = null
+    @Volatile private var droppedText: String? = null
+    @Volatile private var droppedAtMs: Long = 0L
 
     fun isTrusted(callId: String?): Boolean = callId != null && trustedCallId == callId
 
@@ -95,10 +101,25 @@ internal class SpeakerSessionTrust {
         if (callId != null) trustedCallId = callId
     }
 
-    fun clear() { trustedCallId = null }
+    /** Retain a dropped turn's full transcript so a fragment repeat can use it. */
+    fun recordDropped(callId: String?, text: String?, atMs: Long = System.currentTimeMillis()) {
+        if (callId == null || text.isNullOrBlank()) return
+        droppedCallId = callId; droppedText = text; droppedAtMs = atMs
+    }
+
+    fun recentDropped(callId: String?, nowMs: Long = System.currentTimeMillis()): String? =
+        droppedText?.takeIf { callId != null && droppedCallId == callId && nowMs - droppedAtMs in 0..120_000L }
+
+    fun clear() { trustedCallId = null; droppedCallId = null; droppedText = null; droppedAtMs = 0L }
 }
 
 internal object VoiceSpeakerAdmissionGate {
+    // A session-admitted turn whose score is still in the owner's observed
+    // range keeps action eligibility; far-below scores (garble/other
+    // speakers, 0.04-0.29 on build 2328) stay chat-only and any action
+    // request gets an explicit spoken refusal downstream, never silence.
+    const val SESSION_ACTION_FLOOR = 0.30f
+
     fun evaluate(
         spoken: Boolean,
         wav: ByteArray,
@@ -108,18 +129,29 @@ internal object VoiceSpeakerAdmissionGate {
     ): VoiceSpeakerAdmission {
         if (!spoken) return VoiceSpeakerAdmission(true, null)
         val decision = evaluate(wav)
+        val wasTrusted = sessionTrust?.isTrusted(callId) == true
         if (decision.state == com.battlesbudz.jarvis.v2.voice.speaker.SpeakerState.MATCH)
             sessionTrust?.recordMatch(callId)
         val sessionAdmitted = !decision.admitted &&
             decision.state == com.battlesbudz.jarvis.v2.voice.speaker.SpeakerState.NO_MATCH &&
-            sessionTrust?.isTrusted(callId) == true
-        if (!sessionAdmitted) return VoiceSpeakerAdmission(decision.admitted, decision)
-        // Session trust admits chat only; actions still need this turn's
-        // own score to clear the action threshold.
+            wasTrusted
+        if (!decision.admitted && !sessionAdmitted)
+            return VoiceSpeakerAdmission(false, decision)
+        // Session admission carries action eligibility: a MATCH turn is the
+        // verified owner in this call, and later session turns in the
+        // owner's score range inherit it. The old per-turn 0.60 action
+        // threshold blocked every action on build 2328 (best score 0.541)
+        // while tools were still offered, ending in a hallucinated success.
+        val score = decision.score
+        val actionEligible = decision.actionEligible ||
+            decision.state == com.battlesbudz.jarvis.v2.voice.speaker.SpeakerState.MATCH ||
+            decision.state == com.battlesbudz.jarvis.v2.voice.speaker.SpeakerState.NOT_ENROLLED ||
+            (wasTrusted && score != null && score >= SESSION_ACTION_FLOOR) ||
+            (wasTrusted && decision.state == com.battlesbudz.jarvis.v2.voice.speaker.SpeakerState.UNVERIFIABLE)
         return VoiceSpeakerAdmission(
             proceed = true,
-            decision = decision.copy(admitted = true, actionEligible = false),
-            sessionAdmitted = true,
+            decision = decision.copy(admitted = true, actionEligible = actionEligible),
+            sessionAdmitted = sessionAdmitted,
         )
     }
 }

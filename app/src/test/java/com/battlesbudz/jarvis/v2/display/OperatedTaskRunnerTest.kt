@@ -148,6 +148,70 @@ class OperatedTaskRunnerTest {
         assertTrue(fixture.third.none { it >= 50f })
     }
 
+    @Test fun appSearchLaunchesObservesTapsTypesSubmitsAndVerifiesResults() = runBlocking {
+        val searchRequest = OperatedTaskRequest(OperatedTaskRequest.Kind.APP_SEARCH,
+            "YouTube", null, null, "Open YouTube and search for lofi beats", query = "lofi beats")
+        val identity = OperatedDisplayIdentity(7, "task", "YouTube")
+        val stage = AtomicInteger(0)
+        val keys = CopyOnWriteArrayList<Int>()
+        val observations = OperatedObservationReader {
+            val nodes = when (stage.get()) {
+                0 -> listOf(
+                    ObservedNode("android.widget.TextView", "yt:id/title", "YouTube", emptyList()),
+                    ObservedNode("android.widget.ImageView", "yt:id/menu_item_search", "Search", listOf("clickable")))
+                1 -> listOf(
+                    ObservedNode("android.widget.EditText", "yt:id/search_edit_text", "Search YouTube", listOf("editable", "focused")))
+                2 -> listOf(
+                    ObservedNode("android.widget.EditText", "yt:id/search_edit_text", "lofi beats", listOf("editable", "focused")))
+                else -> listOf(
+                    ObservedNode("android.widget.TextView", "yt:id/result1", "lofi beats to study to", listOf("clickable")),
+                    ObservedNode("android.widget.TextView", "yt:id/result2", "lofi hip hop radio", listOf("clickable")))
+            }
+            createObservation(identity, TreeWindowCandidate(7, "com.example.youtube", nodes), stage.get().toLong())
+        }
+        val injector = OperatedInputInjector { _, event ->
+            when (event.getString("type")) {
+                "tap" -> if (stage.get() == 0) stage.set(1)
+                "key" -> {
+                    val code = event.getInt("keyCode"); keys += code
+                    if (code == android.view.KeyEvent.KEYCODE_ENTER) stage.set(3)
+                    else if (stage.get() == 1) stage.set(2)
+                }
+            }
+            true
+        }
+        val liveNodes: (OperatedDisplayIdentity) -> List<LiveOperatedNode> = {
+            when (stage.get()) {
+                0 -> listOf(LiveOperatedNode("android.widget.ImageView", "yt:id/menu_item_search", "Search",
+                    setOf("clickable"), OperatedNodeBounds(60, 0, 80, 20)))
+                else -> listOf(LiveOperatedNode("android.widget.EditText", "yt:id/search_edit_text",
+                    if (stage.get() == 1) "Search YouTube" else "lofi beats",
+                    setOf("editable", "focused"), OperatedNodeBounds(10, 0, 50, 20)))
+            }
+        }
+        val diagnostics = CopyOnWriteArrayList<String>()
+        val runner = OperatedTaskRunner(
+            context = context,
+            display = HelperOperatedDisplay({ helper {} }),
+            observations = observations,
+            liveNodes = liveNodes,
+            injector = injector,
+            launcher = OperatedAppLauncher { _, _ -> true },
+            approvals = SendApprovalGate { _, _ -> ApprovalDecision.DENIED },
+            diagnostics = diagnostics::add,
+            resolvePackage = { "com.example.youtube" },
+            taskLocation = TaskLocationProvider { TaskLocation.NONE },
+            screenSize = { Triple(1080, 1920, 420) },
+            textEntry = OperatedTextEntry(injector, KeyEventMapper { listOf(KeyPress(android.view.KeyEvent.KEYCODE_L, 0)) }))
+        val outcome = runner.run(searchRequest)
+        assertTrue("$outcome", outcome is OperatedTaskOutcome.Completed)
+        assertTrue(outcome.message.contains("searched for \"lofi beats\""))
+        assertTrue(outcome.message.contains("lofi beats to study to"))
+        assertTrue(keys.contains(android.view.KeyEvent.KEYCODE_ENTER))
+        assertTrue(diagnostics.any { it.contains("Operated search done submitted=true") })
+    }
+
+
     private fun runner(
         display: HelperOperatedDisplay,
         observations: OperatedObservationReader = OperatedObservationReader { null },

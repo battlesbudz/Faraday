@@ -67,7 +67,8 @@ class OperatedTaskRunner(
         val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         OperatedTaskControls.runner = this
         try {
-            OperatedTaskService.start(context, taskId, request.appName, "Send message")
+            OperatedTaskService.start(context, taskId, request.appName,
+                if (request.kind == OperatedTaskRequest.Kind.APP_SEARCH) "Search in ${request.appName}" else "Send message")
             val outcome = execute(taskId, request, feedScope)
             terminal = outcome
             return outcome
@@ -92,6 +93,7 @@ class OperatedTaskRunner(
     }
 
     private suspend fun execute(taskId: String, request: OperatedTaskRequest, feedScope: CoroutineScope): OperatedTaskOutcome {
+        if (request.kind == OperatedTaskRequest.Kind.APP_SEARCH) return executeAppSearch(request, feedScope)
         val recipient = request.recipient ?: return OperatedTaskOutcome.Failed("The request has no recipient.")
         val body = request.body ?: return OperatedTaskOutcome.Failed("The request has no message body.")
         checkpoint()
@@ -199,6 +201,156 @@ class OperatedTaskRunner(
             return OperatedTaskOutcome.Completed("Message sent to $recipient: \"$body\"")
         return OperatedTaskOutcome.Failed("The message thread did not show a verified send result.")
     }
+
+    /**
+     * Multi-step app search on the operated display: launch, observe the UI
+     * tree, tap the app's own search control, type the query, submit, and
+     * observe again to verify results — iterating against what is actually
+     * on screen at each step instead of firing one blind open_app call.
+     */
+    private suspend fun executeAppSearch(request: OperatedTaskRequest, feedScope: CoroutineScope): OperatedTaskOutcome {
+        val query = request.query?.takeIf { it.isNotBlank() }
+            ?: return OperatedTaskOutcome.Failed("The search request has no query.")
+        checkpoint()
+        val packageName = resolvePackage(request)
+            ?: return OperatedTaskOutcome.Blocked("I could not find an installed app named ${request.appName}.")
+        if (packageName == context.packageName)
+            return OperatedTaskOutcome.Blocked("Faraday is already open here, so I did not run a search inside it.")
+        when (taskLocation.location(packageName)) {
+            TaskLocation.MAIN_DISPLAY -> return OperatedTaskOutcome.Blocked(
+                "${request.appName} is open on your main screen, so I left it alone. Close it there and ask again if you want me to search in it.")
+            TaskLocation.LIVE_VIRTUAL -> return OperatedTaskOutcome.Blocked(
+                "${request.appName} is already open on another virtual display, so I left it alone.")
+            TaskLocation.DEAD_VIRTUAL, TaskLocation.NONE -> Unit
+        }
+        checkpoint()
+        val (width, height, dpi) = screenSize()
+        val identity = try { display.create(activeTaskId.orEmpty(), request.appName, width, height, dpi) }
+        catch (failure: IllegalStateException) {
+            return OperatedTaskOutcome.Failed(failure.message ?: "The app-control helper is unavailable. The task stopped.")
+        }
+        if (identity.displayId <= 0) return OperatedTaskOutcome.Failed("The helper returned an invalid operated display.")
+        OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
+        checkpoint()
+        diagnostics("Operated search start app=${request.appName} package=$packageName query=$query display=${identity.displayId}")
+        if (!launcher.launch(packageName, identity))
+            return OperatedTaskOutcome.Failed("The ${request.appName} app did not launch on the operated display.")
+        var observation = observeUntilForeground(identity, packageName)
+            ?: return OperatedTaskOutcome.Failed("No focused ${request.appName} window was observed on the operated display.")
+
+        // Find and tap the search control, re-observing between attempts:
+        // app home screens (YouTube especially) redraw constantly, so a
+        // single stale observation must not end the task.
+        var editor: com.battlesbudz.jarvis.v2.perception.ObservedNode? = null
+        var searchTapped = false
+        for (attempt in 0 until 6) {
+            observation = observe(identity) ?: continue
+            if (observation.foregroundPackage != packageName) { delay(500); continue }
+            editor = chooseSearchEditor(observation.nodes)
+            if (editor != null) break
+            val searchControl = chooseSearchControl(observation.nodes)
+            if (searchControl == null) {
+                diagnostics("Operated search no_search_control attempt=$attempt nodes=" +
+                    observation.nodes.mapNotNull { it.text }.take(20).joinToString("|"))
+                delay(700); continue
+            }
+            val receipt = tap(identity, observation, searchControl)
+            diagnostics("Operated search tap_search attempt=$attempt result=${receipt.reason}")
+            if (receipt.reason == "tapped" || receipt.reason == "tapped_readback_unavailable") {
+                searchTapped = true
+                delay(600)
+            } else delay(400)
+        }
+        if (editor == null) {
+            observation = observe(identity) ?: observation
+            editor = chooseSearchEditor(observation.nodes)
+        }
+        val searchField = editor ?: return OperatedTaskOutcome.Failed(
+            if (searchTapped) "I opened ${request.appName} and tapped its search control, but no search field appeared, so I did not search for \"$query\"."
+            else "I opened ${request.appName}, but I could not find its search control, so I did not search for \"$query\".")
+        if ("focused" !in searchField.stateFlags) {
+            val receipt = tap(identity, observation, searchField)
+            diagnostics("Operated search tap_field result=${receipt.reason}")
+            if (receipt.reason != "tapped" && receipt.reason != "tapped_readback_unavailable")
+                return OperatedTaskOutcome.Failed("I opened ${request.appName}, but its search field could not be tapped (${receipt.reason}), so I did not search for \"$query\".")
+            delay(400)
+        }
+        if (!type(identity, query))
+            return OperatedTaskOutcome.Failed("I opened ${request.appName}, but the search text was not accepted, so I did not search for \"$query\".")
+        observation = observe(identity) ?: observation
+        val typed = chooseSearchEditor(observation.nodes)?.text.orEmpty()
+        diagnostics("Operated search typed query=$query fieldText=$typed")
+        // Submit with Enter; some apps expose a Search IME action on the
+        // same key. Then observe until the results screen settles.
+        injectKey(identity, KeyEvent.KEYCODE_ENTER)
+        var results: List<String> = emptyList()
+        var submitted = false
+        for (attempt in 0 until 8) {
+            delay(700)
+            val after = observe(identity) ?: continue
+            observation = after
+            if (after.foregroundPackage != packageName) continue
+            val fieldNow = chooseSearchEditor(after.nodes)
+            val fieldText = fieldNow?.text.orEmpty()
+            val visible = after.nodes.mapNotNull { it.text?.trim()?.takeIf { t -> t.length >= 3 } }
+                .filterNot { it.equals(query, true) || it.equals("Search", true) || it.equals(request.appName, true) }
+                .distinct()
+            val queryTokens = query.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+            val matching = visible.filter { text ->
+                queryTokens.any { token -> text.lowercase().contains(token) }
+            }
+            // Submitted when the editor cleared/closed, or result rows
+            // mentioning the query replaced the suggestion list.
+            if (fieldNow == null || fieldText.isBlank() || matching.size >= 2) {
+                submitted = true
+                results = (matching + visible).distinct().take(5)
+                break
+            }
+            if (attempt == 3) injectKey(identity, KeyEvent.KEYCODE_SEARCH)
+            results = visible.take(5)
+        }
+        diagnostics("Operated search done submitted=$submitted results=${results.joinToString("|")}")
+        if (!submitted)
+            return OperatedTaskOutcome.Failed(
+                "I opened ${request.appName} and typed \"$query\" into its search field, but the search did not submit, so I cannot confirm any results.")
+        val preview = results.take(3).joinToString("; ")
+        return OperatedTaskOutcome.Completed(
+            "I opened ${request.appName} on the operated display and searched for \"$query\"." +
+                if (preview.isNotBlank()) " Top results I could see: $preview" else " The results screen loaded.")
+    }
+
+    private suspend fun observeUntilForeground(
+        identity: OperatedDisplayIdentity, packageName: String,
+    ): com.battlesbudz.jarvis.v2.perception.OperatedObservation? {
+        repeat(12) {
+            val observation = observe(identity)
+            if (observation != null && observation.foregroundPackage == packageName) return observation
+            delay(500)
+        }
+        return null
+    }
+
+    private fun chooseSearchEditor(nodes: List<com.battlesbudz.jarvis.v2.perception.ObservedNode>) =
+        nodes.filter { "editable" in it.stateFlags && "password" !in it.stateFlags }
+            .sortedByDescending { node ->
+                (if (node.viewId.orEmpty().contains("search", true)) 4 else 0) +
+                    (if (node.text.orEmpty().contains("search", true)) 2 else 0) +
+                    (if ("focused" in node.stateFlags) 1 else 0)
+            }.firstOrNull()
+
+    private fun chooseSearchControl(nodes: List<com.battlesbudz.jarvis.v2.perception.ObservedNode>) =
+        nodes.filter { "clickable" in it.stateFlags && "password" !in it.stateFlags }
+            .sortedByDescending { node ->
+                val text = node.text.orEmpty()
+                val viewId = node.viewId.orEmpty()
+                (if (text.equals("Search", true)) 8 else 0) +
+                    (if (viewId.contains("search", true)) 6 else 0) +
+                    (if (text.contains("search", true)) 4 else 0)
+            }.firstOrNull { node ->
+                node.text.orEmpty().contains("search", true) ||
+                    node.viewId.orEmpty().contains("search", true)
+            }
+
 
     private suspend fun checkpoint() {
         check(++steps <= maxSteps) { "The operated task reached its 40-step limit." }

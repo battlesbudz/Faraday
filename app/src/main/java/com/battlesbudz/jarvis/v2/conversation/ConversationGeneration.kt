@@ -448,9 +448,14 @@ internal class ConversationGeneration(
         // M7: a superseded turn dispatches no actions and runs no
         // reset-and-retry guard against its replacement's session.
         turnOwnership?.checkCurrent()
-        val executedActions = executeNativeActions(draft, phoneActions)
+        var executedActions = executeNativeActions(draft, phoneActions)
         val retryPromptBase = fullPromptText ?: submission.text
-        retryInvalidToolDraft(draft, input, retryPromptBase)
+        if (retryInvalidToolDraft(draft, input, retryPromptBase) &&
+            draft.generated.toolCalls.isNotEmpty() && draft.actionResultMessage == null) {
+            // The tools-enabled retry emitted a corrected call: run it
+            // through the same validation/execution path as the first.
+            executedActions = executeNativeActions(draft, phoneActions)
+        }
         guardLegacyMarkupDraft(draft, input, retryPromptBase)
         guardAudioAccessRefusal(draft, input, retryPromptBase)
         guardVisionPerceptionClaim(draft, input, hasVisualInput, retryPromptBase)
@@ -635,24 +640,20 @@ internal class ConversationGeneration(
                 }
                 return@mapNotNull null
             }
+            // Intent already admitted above (current transcript, retained
+            // recent turn, or audio fragment). Only package sanitization
+            // remains: an unspoken package argument is dropped, never a
+            // reason to reject a call the spoken request supports.
             val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() }
-            if (recognized != null && request.name != "run_in_sandbox") {
-                when (val decision = FinalVoiceToolGuard.evaluate(recognized, request.name, request.arguments)) {
-                    is FinalVoiceToolGuard.Decision.Rejected -> {
-                        val target = request.arguments["app"].orEmpty()
-                        diagnostics.summary("Audio-native tool plan rejected step=${request.name} " +
-                            "reason=does_not_match_current_intent basis=${decision.basis} target=$target transcript=$recognized")
-                        recordToolRejection(draft, call.name, call.arguments, decision.basis)
-                        return@mapNotNull null
-                    }
-                    is FinalVoiceToolGuard.Decision.Allowed -> {
-                        val sanitized = if (decision.dropPackageArgument) request.copy(arguments = request.arguments - "package") else request
-                        ActionTurnPlan.Step(sanitized, "[audio input]")
-                    }
-                }
-            } else {
-                ActionTurnPlan.Step(request, "[audio input]")
-            }
+            val decision = recognized?.takeIf { request.name != "run_in_sandbox" }
+                ?.let { FinalVoiceToolGuard.evaluate(it, request.name, request.arguments) }
+            val sanitized = if (decision is FinalVoiceToolGuard.Decision.Allowed && decision.dropPackageArgument)
+                request.copy(arguments = request.arguments - "package")
+            else if (request.arguments.containsKey("package") &&
+                recognized?.lowercase()?.contains(request.arguments["package"].orEmpty().lowercase()) != true)
+                request.copy(arguments = request.arguments - "package")
+            else request
+            ActionTurnPlan.Step(sanitized, "[audio input]")
         }.take(3)
         if (steps.isEmpty()) return null
         diagnostics.summary("Audio-native tool plan steps=${steps.map { it.request.name }}")
@@ -700,7 +701,39 @@ internal class ConversationGeneration(
     private fun nativeToolIntentAllows(invocation: ConversationInvocation, request: ActionRequest): Boolean {
         val recognized = invocation.asrTranscript?.takeIf { it.isNotBlank() }
             ?: return invocation.voiceAudio == null
-        return FinalVoiceToolGuard.allows(recognized, request.name, request.arguments)
+        if (FinalVoiceToolGuard.allows(recognized, request.name, request.arguments)) return true
+        if (!invocation.directVoiceAudio) return false
+        // Whisper truncation must not veto the direct-audio model that
+        // heard the whole request. Build 2328: transcript was only "Open",
+        // Gemma correctly planned open_app YouTube, and the guard rejected
+        // it because "YouTube" was absent from the fragment. Two grounded
+        // witnesses can admit the call instead:
+        // 1. the retained full transcript of a just-dropped turn in this
+        //    call, when this turn is a fragment/repeat of it; or
+        // 2. a bare open/launch verb fragment, where the app name can only
+        //    have come from the audio the model heard (tools were offered
+        //    only on an ACT verdict and the speaker gate already passed).
+        val recent = invocation.recentTurnText?.takeIf { it.isNotBlank() }
+        if (recent != null && isFragmentOfRecent(recognized, recent) &&
+            FinalVoiceToolGuard.allows(recent, request.name, request.arguments)) {
+            diagnostics.summary("Audio-native tool plan admitted basis=recent_dropped_turn step=${request.name} transcript=$recognized")
+            return true
+        }
+        if (request.name == "open_app") {
+            val words = recognized.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+            val app = request.arguments["app"].orEmpty().lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+            val bareVerb = words.isNotEmpty() && words.size <= 3 &&
+                words.first() in setOf("open", "launch", "start") &&
+                words.drop(1).all { it in setOf("it", "that", "this", "up", "please") }
+            val truncatedApp = words.size >= 2 && words.first() in setOf("open", "launch", "start") &&
+                app.startsWith(words.last()) && words.last().length >= 2
+            if ((bareVerb || truncatedApp) && app.isNotBlank()) {
+                diagnostics.summary("Audio-native tool plan admitted basis=audio_intent_fragment step=open_app target=${request.arguments["app"]} transcript=$recognized")
+                return true
+            }
+        }
+        return false
     }
 
     private fun recordToolRejection(draft: ConversationDraft, name: String, arguments: String, basis: String) {
@@ -906,8 +939,9 @@ internal class ConversationGeneration(
         return input.retry(engine, retryPrompt, onToken)
     }
 
+    /** Returns true when a tools-enabled retry ran. */
     private suspend fun retryInvalidToolDraft(draft: ConversationDraft, input: ConversationInput,
-                                              fullPrompt: String) {
+                                              fullPrompt: String): Boolean {
         draft.answer.turnOwnership?.checkCurrent()
         val invocation = draft.answer.invocation
         val recognizedVoiceCall = invocation.voiceAudio != null &&
@@ -931,14 +965,23 @@ internal class ConversationGeneration(
             (draft.actionResultMessage != null && !rejectedVoiceCallWithoutAnswer) ||
             (invocation.voiceAudio != null && invocation.asrTranscript?.isNotBlank() == true &&
                 !recognizedVoiceRetryEligible) ||
-            AssistantText.forDisplay(draft.generated.text).isNotBlank()) return
+            AssistantText.forDisplay(draft.generated.text).isNotBlank()) return false
         val answer = draft.answer
-        diagnostics.summary("Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=false")
+        // Retry WITH tools enabled: disabling them left the model only
+        // prose, and on build 2328 it filled that prose with a false
+        // "I have initiated the process of opening..." claim. A corrected
+        // call executes through executeNativeActions; honest text that no
+        // action ran is the only other acceptable outcome.
+        diagnostics.summary("Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=true")
         val rejectionRecord = toolRejectionPromptBlock(draft.toolRejections)
-        val prompt = fullPrompt + "\nThe previous output contained an invalid tool call. Answer the user's current message directly as normal text. Do not call a tool." + rejectionRecord
+        val prompt = fullPrompt + "\nThe previous tool call was rejected and was not executed. " +
+            "If the user asked for a phone action, call the correct tool now with arguments that match what the user actually asked for. " +
+            "If no tool matches the request, answer honestly that you did not perform any action. " +
+            "Never claim an action happened unless a tool result in this turn proves it." + rejectionRecord
         answer.engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         draft.generated = retryWithContinuation(answer, input, fullPrompt, prompt, "rejected_tool")
         answer.telemetry.record("invalid tool retry", draft.generated, fullPrompt.length)
+        return true
     }
 
     /**

@@ -67,7 +67,8 @@ class ToolIntentHardBlockTest {
     private fun run(firstCall: ToolCall, asrTranscript: String?, directAudio: Boolean = true,
                     verdict: FrontDoorVerdict? = null,
                     plan: ActionTurnPlan = ActionTurnPlan.NotAction,
-                    retryText: String = "A fresh answer."): Harness {
+                    retryText: String = "A fresh answer.",
+                    recentTurnText: String? = null): Harness {
         val summaries = mutableListOf<String>()
         val diagnostics = ConversationDiagnostics({}, { summaries += it }, { summaries += it }, {})
         val executed = mutableListOf<ActionRequest>()
@@ -82,7 +83,8 @@ class ToolIntentHardBlockTest {
             val input = ConversationInvocation(
                 if (directAudio) GemmaAudioInputPolicy.REQUEST else asrTranscript.orEmpty(), emptyList(),
                 voiceAudio = if (directAudio) audio else null, directVoiceAudio = directAudio,
-                frozenActionPlan = plan as? ActionTurnPlan.Ready, asrTranscript = asrTranscript)
+                frozenActionPlan = plan as? ActionTurnPlan.Ready, asrTranscript = asrTranscript,
+                recentTurnText = recentTurnText)
             val callbacks = ConversationCallbacks({}, {}, onActionResult = { name, message, succeeded ->
                 actionOutcomes += VoiceActionOutcome(name, message, succeeded)
             })
@@ -142,7 +144,7 @@ class ToolIntentHardBlockTest {
         assertTrue(harness.summaries.any {
             it.startsWith("Audio-native tool plan rejected step=media_control reason=does_not_match_current_intent basis=") })
         assertTrue(harness.summaries.any {
-            it == "Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=false" })
+            it == "Rejected tool response reason=does_not_match_current_intent retryToolsEnabled=true" })
     }
 
     @Test fun spokenMediaRequestExecutesMediaPlay() {
@@ -178,6 +180,23 @@ class ToolIntentHardBlockTest {
         assertEquals("read_battery", harness.draft.actionName)
         assertEquals("Battery is at 76%.", harness.draft.actionResultMessage)
         assertEquals(1, harness.backend.requests.size)
+    }
+
+    /** Build 2328: Whisper returned only "Open"; Gemma heard the full request. */
+    @Test fun truncatedOpenFragmentAdmitsAudioIntentOpenApp() {
+        val harness = run(ToolCall("open_app", "{\"app\":\"YouTube\"}"),
+            asrTranscript = "Open", verdict = positiveVerdict())
+        assertEquals(listOf("open_app"), harness.executed.map { it.name })
+        assertEquals("YouTube", harness.executed.single().arguments["app"])
+        assertTrue(harness.summaries.any { it.contains("basis=audio_intent_fragment") })
+    }
+
+    @Test fun fragmentRepeatUsesRetainedDroppedTurn() {
+        val harness = run(ToolCall("open_app", "{\"app\":\"YouTube\"}"),
+            asrTranscript = "Open", verdict = positiveVerdict(),
+            recentTurnText = "Open YouTube and search for low-fi beats.")
+        assertEquals(listOf("open_app"), harness.executed.map { it.name })
+        assertTrue(harness.summaries.any { it.contains("basis=recent_dropped_turn") })
     }
 
     private fun positiveVerdict() = FrontDoorVerdict(

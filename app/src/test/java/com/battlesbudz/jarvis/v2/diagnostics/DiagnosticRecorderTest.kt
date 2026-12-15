@@ -35,11 +35,33 @@ class DiagnosticRecorderTest {
     }
     @Test fun promptRetentionIsBoundedSeparatelyFromTimingEvents() {
         val recorder = DiagnosticRecorder(preferences())
-        repeat(30) { recorder.recordInferencePrompt("prompt-number-$it-END") }
-        assertFalse(recorder.snapshot().contains("prompt-number-5-END"))
-        assertTrue(recorder.snapshot().contains("prompt-number-6-END"))
-        assertTrue(recorder.snapshot().contains("prompt-number-29-END"))
+        repeat(60) { recorder.recordInferencePrompt("prompt-number-$it-END") }
+        assertFalse(recorder.snapshot().contains("prompt-number-11-END"))
+        assertTrue(recorder.snapshot().contains("prompt-number-12-END"))
+        assertTrue(recorder.snapshot().contains("prompt-number-59-END"))
     }
+    @Test fun actionEventsSurviveSummaryAndAudioChatterForWholeSession() {
+        val prefs = preferences()
+        val recorder = DiagnosticRecorder(prefs, "test")
+        recorder.startSession("Voice Call action-session")
+        recorder.recordSummary("Front door verdict label=ACT toolsOffered=true actIntended=true")
+        recorder.recordImportant("Operated route kind=APP_SEARCH app=YouTube query=lofi beats outcome=Completed")
+        recorder.recordTurnEvidence("turn-1", "speaker_gate", "speaker_gate state=MATCH score=0.541 admitted=true actionEligible=true")
+        // Build 2328: 48-entry summaries ring evicted the app-control turns.
+        repeat(300) { recorder.recordSummary("timing chatter $it") }
+        repeat(300) { recorder.record("audio chatter $it") }
+        val json = recorder.snapshotJson()
+        val actionEvents = json.getJSONArray("actionEvents").toString()
+        assertTrue(actionEvents.contains("Front door verdict"))
+        assertTrue(actionEvents.contains("Operated route kind=APP_SEARCH"))
+        assertTrue(actionEvents.contains("speaker_gate state=MATCH"))
+        val restored = DiagnosticRecorder(prefs, "test")
+        restored.restore()
+        assertTrue(restored.snapshot().contains("Operated route kind=APP_SEARCH"))
+        restored.startSession("Voice Call next")
+        assertFalse(restored.snapshot().contains("Operated route kind=APP_SEARCH"))
+    }
+
     @Test fun snapshotCarriesTheEmbeddingsLineFromFakedServices() {
         // The standard diagnostics export is the recorder snapshot (both Copy
         // Diagnostics assembly sites build on it). With the live section bound to

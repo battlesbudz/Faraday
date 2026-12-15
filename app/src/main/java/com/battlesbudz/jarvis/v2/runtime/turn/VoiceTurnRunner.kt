@@ -70,7 +70,7 @@ internal class VoiceTurnRunner(
             }
             try {
                 val prepared = preparation(request, observation, lifetime)
-                val finalized = when (val result = recognition.recognize(request, prepared, observation, lifetime)) {
+                var finalized = when (val result = recognition.recognize(request, prepared, observation, lifetime)) {
                     is VoiceStageResult.Ready -> result.value
                     is VoiceStageResult.Finished -> { lifetime.finalMessage = result.message; return@launch }
                 }
@@ -90,9 +90,29 @@ internal class VoiceTurnRunner(
                         "speaker_gate state=${decision.state} score=$score chatThreshold=$chatThreshold actionThreshold=$actionThreshold admitted=${decision.admitted} actionEligible=${decision.actionEligible}" +
                             if (speakerAdmission.sessionAdmitted) " session_admitted=true" else "")
                     if (!speakerAdmission.proceed) {
+                        // Retain the full transcript: if the owner repeats
+                        // and Whisper returns only a fragment ("Open"), the
+                        // next admitted turn can still route the whole
+                        // command instead of rejecting the model's plan for
+                        // naming an app absent from the fragment.
+                        call.state.speakerSessionTrust.recordDropped(
+                            prepared.expectedCallId,
+                            finalized.asrTranscript.takeIf { it.isNotBlank() } ?: finalized.transcript)
+                        diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "speaker_gate_dropped",
+                            "speaker_gate dropped_retained transcript=${finalized.asrTranscript.take(300)}")
                         observation.outcome = com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkOutcome.REJECTED
                         observation.failure = "speaker_no_match"
                         lifetime.finalMessage = ""
+                        return@launch
+                    }
+                    finalized = finalized.copy(recentTurnText =
+                        call.state.speakerSessionTrust.recentDropped(prepared.expectedCallId))
+                    if (!decision.actionEligible &&
+                        finalized.initialActionPlan is ActionTurnPlan.Ready) {
+                        diagnosticRecorder.recordTurnEvidence(request.asrTurnId, "speaker_gate_action",
+                            "speaker_gate action_refused score=$score plan=ready")
+                        lifetime.finalMessage =
+                            "I heard you, but I could not verify your voice well enough to run phone actions in this call, so I did not do that. Please say it again."
                         return@launch
                     }
                     if (!decision.actionEligible) {

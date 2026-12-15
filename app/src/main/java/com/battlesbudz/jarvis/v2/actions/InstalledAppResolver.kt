@@ -27,6 +27,17 @@ class InstalledAppResolver(private val context: Context) {
     fun resolve(requestedName: String, packageNameHint: String? = null): AppResolution {
         val requested = requestedName.trim()
         if (requested.isBlank()) return AppResolution.NotFound(requestedName)
+        // Faraday itself: the launcher label is "Faraday" but the package
+        // is com.battlesbudz.jarvis.v2, and voice requests also say
+        // "Jarvis". Resolve self directly instead of depending on the
+        // launcher query surfacing our own activity like a third-party app
+        // (opening Facebook worked on build 2328; opening Faraday did not).
+        if (normalize(requested) in setOf("faraday", "jarvis", "jarvisos", "jarvisosv2")) {
+            val launch = packageManager.getLaunchIntentForPackage(context.packageName)
+            val component = launch?.component
+            if (component != null) return AppResolution.Found(
+                InstalledApp("Faraday", context.packageName, component.className))
+        }
         val apps = launcherApps()
         val normalized = normalize(requested)
         val requestedAliases = aliases[normalized].orEmpty()

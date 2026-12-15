@@ -13,6 +13,8 @@ class ActionCompletionClaimTest {
             "Message sent.",
             "I'm posting the notification now.",
             "Your reminder is set.",
+            // Build 2328 specimen: no action had run.
+            "You requested to open YouTube and search for \"low five beats\". I have initiated the process of opening the YouTube application for you.",
         ).forEach { assertTrue("Expected claim: $it", ActionCompletionClaim.isClaim(it)) }
     }
 

@@ -138,6 +138,8 @@ internal class OrdinaryVoiceReplyStage(
                             sealedVoiceAudio = finalized.sealedVoiceAudio,
                             nativeSpeculation = finalized.nativeSpeculation,
                             asrTranscript = finalized.asrTranscript,
+                            speakerActionEligible = prepared.speakerActionEligible.get(),
+                            recentTurnText = finalized.recentTurnText,
                             nativeAudioTiming = finalized.nativeAudioTiming,
                             earlyPrep = finalized.earlyPrep,
                             provisionalAudioSession = finalized.provisionalAudioSession,

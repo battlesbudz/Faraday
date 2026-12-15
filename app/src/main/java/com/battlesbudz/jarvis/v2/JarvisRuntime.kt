@@ -436,10 +436,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 } finally { com.battlesbudz.jarvis.v2.display.OperatedApprovalNotifier.withdraw(applicationContext) }
             },
             diagnostics = diagnosticRecorder::recordImportant,
-            resolvePackage = {
-                android.provider.Telephony.Sms.getDefaultSmsPackage(applicationContext)
-                    ?: (com.battlesbudz.jarvis.v2.actions.InstalledAppResolver(applicationContext).resolve("Messages")
+            resolvePackage = { operatedRequest ->
+                if (operatedRequest.kind == com.battlesbudz.jarvis.v2.actions.OperatedTaskRequest.Kind.APP_SEARCH) {
+                    (com.battlesbudz.jarvis.v2.actions.InstalledAppResolver(applicationContext)
+                        .resolve(operatedRequest.appName)
                         as? com.battlesbudz.jarvis.v2.actions.AppResolution.Found)?.app?.packageName
+                } else {
+                    android.provider.Telephony.Sms.getDefaultSmsPackage(applicationContext)
+                        ?: (com.battlesbudz.jarvis.v2.actions.InstalledAppResolver(applicationContext).resolve("Messages")
+                            as? com.battlesbudz.jarvis.v2.actions.AppResolution.Found)?.app?.packageName
+                }
             },
             taskLocation = com.battlesbudz.jarvis.v2.display.AccessibilityTaskLocationProvider(
                 ownDisplayId = { display.current()?.displayId }),

@@ -13,6 +13,11 @@ internal object ActionCompletionClaim {
         Regex("\\bi(?:'ve| have)?\\s+(sent|texted|messaged|posted|opened)\\b", RegexOption.IGNORE_CASE),
         Regex("\\b(message|text) (?:has been |was )?sent\\b", RegexOption.IGNORE_CASE),
         Regex("\\breminder (?:is|has been) set\\b", RegexOption.IGNORE_CASE),
+        // Build 2328 specimen: "I have initiated the process of opening
+        // the YouTube application for you" — no action had run.
+        Regex("\\bi(?:'ve| have)?\\s+(?:initiated|started|begun)\\b[^.!?]*\\b(?:process|opening|launching|sending|posting)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\binitiated the process of\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bi(?:'m| am) (?:now )?(?:opening|launching|starting)\\b", RegexOption.IGNORE_CASE),
     )
 
     fun isClaim(displayText: String): Boolean = patterns.any { it.containsMatchIn(displayText) }

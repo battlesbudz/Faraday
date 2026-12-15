@@ -107,6 +107,29 @@ class AndroidMobileActionExecutor(
                         ". Please specify one."
                 )
             is AppResolution.Found -> {
+                if (resolution.app.packageName == context.packageName) {
+                    // Opening Faraday itself: bring our own activity
+                    // forward (or honestly no-op when it is already the
+                    // visible app). Screenshot verification against our
+                    // own package is meaningless — the accessibility root
+                    // is our own window/overlay — and must not turn a
+                    // successful self-open into a failure receipt.
+                    val alreadyVisible = canLaunchDirectly()
+                    onDiagnostic("App launch self=true visible=$alreadyVisible label=Faraday")
+                    if (alreadyVisible) {
+                        ExecutionResult(true, "Faraday is already open — you're talking to it.")
+                    } else try {
+                        context.startActivity(Intent().setClassName(
+                            resolution.app.packageName, resolution.app.activityName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                        ExecutionResult(true, "Opening Faraday.")
+                    } catch (error: Exception) {
+                        ExecutionResult(false,
+                            "I could not bring Faraday to the front: ${error.message ?: "Android rejected the launch."}")
+                    }
+                } else {
                 val launchIntent = Intent().setClassName(
                     resolution.app.packageName,
                     resolution.app.activityName
@@ -117,6 +140,7 @@ class AndroidMobileActionExecutor(
                 // diagnosis.
                 launchViaRoute(launchIntent, resolution.app.label, resolution.app.packageName,
                     verifyAssistantHandoff = true)
+                }
             }
         }
         is MobileAction.MediaControl -> {

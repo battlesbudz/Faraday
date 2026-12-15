@@ -33,7 +33,9 @@ internal data class ConversationTurnRequest(
     val frozenVoiceFinal: Boolean,
     val earlyPrep: EarlyTurnPrepResult? = null,
     val recognizedText: String? = null,
-    val speakerActionEligible: Boolean = true
+    val speakerActionEligible: Boolean = true,
+    /** Full transcript of a just-dropped near-miss turn in this call, if any. */
+    val recentTurnText: String? = null
 )
 
 internal data class RoutedConversation(
@@ -44,10 +46,31 @@ internal data class RoutedConversation(
     val frontDoor: FrontDoorVerdict? = null
 )
 
-/** Closest pure seam for the front-door-to-operated junction. */
-internal fun operatedTaskCandidate(actionPlan: ActionTurnPlan, verdict: FrontDoorVerdict?, text: String): OperatedTaskRequest? =
-    if (actionPlan is ActionTurnPlan.NotAction && verdict?.actIntended == true)
-        OperatedTaskFormation.form(text) else null
+/**
+ * Closest pure seam for the front-door-to-operated junction. An explicit
+ * multi-step app-search grammar ("open YouTube and search for lofi beats")
+ * is deterministic directed speech: it dispatches to the operated loop
+ * even when the single-action planner formed an open_app step, rejected
+ * the search clause, or the classifier wavered. Message sends keep the
+ * stricter NotAction + ACT gate they shipped with.
+ */
+internal fun operatedTaskCandidate(actionPlan: ActionTurnPlan, verdict: FrontDoorVerdict?, text: String): OperatedTaskRequest? {
+    val formed = OperatedTaskFormation.form(text) ?: return null
+    return when (formed.kind) {
+        OperatedTaskRequest.Kind.APP_SEARCH -> formed
+        OperatedTaskRequest.Kind.SEND_MESSAGE ->
+            if (actionPlan is ActionTurnPlan.NotAction && verdict?.actIntended == true) formed else null
+    }
+}
+
+/** True when [current] is a fragment/repeat of the retained [recent] turn. */
+internal fun isFragmentOfRecent(current: String, recent: String?): Boolean {
+    val recentWords = recent?.lowercase()?.split(Regex("[^a-z0-9]+"))?.filter { it.isNotBlank() } ?: return false
+    val currentWords = current.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+    if (currentWords.isEmpty() || currentWords.size > 4 || recentWords.size <= currentWords.size) return false
+    return recentWords.take(currentWords.size) == currentWords ||
+        currentWords.all { it in recentWords }
+}
 
 /** Same production junction, exposed as a narrow suspend seam for deterministic routing tests. */
 internal suspend fun startOperatedTaskIfEligible(
@@ -125,6 +148,45 @@ internal class ConversationRouting(
             "build=${BuildConfig.VERSION_CODE} userText=${recordPrompt.take(1000)} " +
             "condition=${(requestedActionPlan as? ActionTurnPlan.Ready)?.batteryCondition} " +
             "reason=${(requestedActionPlan as? ActionTurnPlan.Rejected)?.reason}")
+        // Multi-step operated tasks dispatch before the single-action
+        // planner can reject the second clause ("search for ...") and
+        // before generation can reduce the request to one open_app call.
+        // Direct-audio voice turns are included: the ASR transcript (or a
+        // retained just-dropped full command that this turn repeats as a
+        // fragment, e.g. Whisper returning only "Open") is the routing
+        // text, while Gemma's audio hearing is no longer the only witness.
+        val operatedText = when {
+            OperatedTaskFormation.form(planningText) != null -> planningText
+            isFragmentOfRecent(planningText, request.recentTurnText) -> request.recentTurnText.orEmpty()
+            else -> planningText
+        }
+        val earlyOperated = if (request.imageAttached || request.audioAttached) null
+            else operatedTaskCandidate(requestedActionPlan, null, operatedText)
+                ?.takeIf { it.kind == OperatedTaskRequest.Kind.APP_SEARCH }
+        if (earlyOperated != null) {
+            if (!request.speakerActionEligible) {
+                diagnostics.record("speaker_gate operated_blocked kind=${earlyOperated.kind} app=${earlyOperated.appName}")
+                rejectPlan("speaker_action_blocked")
+                postFinish("I heard you, but I could not verify your voice well enough to run phone actions in this call, so I did not open ${earlyOperated.appName}. Please say it again.")
+                return null
+            }
+            val outcome = operatedTask(earlyOperated, request.conversationId)
+            if (outcome != null) {
+                if (outcome !is OperatedTaskOutcome.Completed) {
+                    reply.outcome = PipelineBenchmarkOutcome.ERROR
+                    reply.failure = "operated_task_${outcome.javaClass.simpleName.lowercase()}"
+                }
+                request.incrementalVoice?.close()
+                modelSession.reset()
+                savePhoneStatus(PhoneActionStatus(request.conversationId, operatedText, outcome.message))
+                turnOrchestrator.recordResponse(operatedText, outcome.message, turnPlan)
+                diagnostics.important("Operated route kind=${earlyOperated.kind} app=${earlyOperated.appName} query=${earlyOperated.query} " +
+                    "outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
+                postFinish(outcome.message)
+                return null
+            }
+            diagnostics.record("Operated route kind=${earlyOperated.kind} app=${earlyOperated.appName} outcome=not_wired fallthrough=generation")
+        }
         if (requestedActionPlan is ActionTurnPlan.Rejected) {
             rejectPlan("action_plan_rejected")
             val rejection = requestedActionPlan.reason
@@ -254,14 +316,19 @@ internal class ConversationRouting(
                     "Front door verdict label=nonverbal_caption toolsOffered=false source=caption_gate")
             }
         } else null
-        // A direct-audio verdict is only an offer for the authoritative
-        // generation pass. It does not start a durable operated task here.
-        val operatedStart = if (!request.directVoiceAudio) {
-            startOperatedTaskIfEligible(actionPlan, frontDoorVerdict, planningText,
-                request.conversationId, operatedTask, request.speakerActionEligible) {
-                diagnostics.record("speaker_gate operated_blocked")
-            }
-        } else null
+        if (!request.speakerActionEligible && frontDoorVerdict?.actIntended == true) {
+            diagnostics.record("speaker_gate action_refused actIntended=true")
+            rejectPlan("speaker_action_blocked")
+            postFinish("I heard you, but I could not verify your voice well enough to run phone actions in this call, so I did not do that. Please say it again.")
+            return null
+        }
+        // Operated tasks start here for text and direct-audio voice alike;
+        // excluding direct audio is what kept voice app-control from ever
+        // engaging the operated loop on build 2328.
+        val operatedStart = if (earlyOperated != null) null else startOperatedTaskIfEligible(actionPlan, frontDoorVerdict, operatedText,
+            request.conversationId, operatedTask, request.speakerActionEligible) {
+            diagnostics.record("speaker_gate operated_blocked")
+        }
         if (operatedStart != null) {
             val (task, outcome) = operatedStart
             if (outcome != null) {

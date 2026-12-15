@@ -9,7 +9,10 @@ data class SpeakerDecision(
 )
 
 object SpeakerGatePolicy {
-    const val CHAT_THRESHOLD = 0.45f
+    // Owner scores on build 2328 landed at 0.413-0.570 in one call; 0.45
+    // silently dropped his first full command at 0.431. 0.40 admits that
+    // near-miss band while staying well above the 0.04-0.33 garble range.
+    const val CHAT_THRESHOLD = 0.40f
     const val ACTION_THRESHOLD = 0.60f
     const val MIN_SPEECH_MS = 800L
 

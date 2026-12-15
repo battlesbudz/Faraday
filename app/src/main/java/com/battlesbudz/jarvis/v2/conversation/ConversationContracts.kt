@@ -41,6 +41,8 @@ internal data class ConversationInvocation(
      */
     val asrTranscript: String? = null,
     val speakerActionEligible: Boolean = true,
+    /** Full transcript of a just-dropped near-miss turn in this call, if any. */
+    val recentTurnText: String? = null,
     /** Final sealed-capture timing belongs to this accepted turn, not process-global state. */
     val nativeAudioTiming: com.battlesbudz.jarvis.v2.voice.NativeAudioCaptureTiming? = null,
     val earlyPrep: EarlyTurnPrepResult? = null,

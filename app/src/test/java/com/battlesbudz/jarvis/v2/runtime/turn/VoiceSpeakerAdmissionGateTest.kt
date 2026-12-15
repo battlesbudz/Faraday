@@ -46,14 +46,16 @@ class VoiceSpeakerAdmissionGateTest {
         assertFalse(admission.sessionAdmitted)
     }
 
-    @Test fun afterOneMatchLaterNoMatchTurnsAreSessionAdmittedForChatOnly() {
+    @Test fun afterOneMatchLaterNoMatchTurnsAreSessionAdmittedWithActionEligibility() {
         val trust = SpeakerSessionTrust()
         // Build 2317 sequence: MATCH 0.570, then NO_MATCH 0.445 / 0.413.
         val match = spoken(trust, "call-1",
             decision(SpeakerState.MATCH, .570f, admitted = true, actionEligible = false))
         assertTrue(match.proceed)
         assertFalse(match.sessionAdmitted)
-        assertFalse(match.decision!!.actionEligible)
+        // A MATCH is the verified owner: session admission carries action
+        // eligibility instead of the old per-turn 0.60 block.
+        assertTrue(match.decision!!.actionEligible)
 
         for (score in listOf(.445f, .413f, .327f)) {
             val admission = spoken(trust, "call-1",
@@ -61,8 +63,7 @@ class VoiceSpeakerAdmissionGateTest {
             assertTrue("score=$score", admission.proceed)
             assertTrue("score=$score", admission.sessionAdmitted)
             assertTrue(admission.decision!!.admitted)
-            // Session trust never grants actions; that stays per-turn at 0.60.
-            assertFalse(admission.decision!!.actionEligible)
+            assertTrue(admission.decision!!.actionEligible)
             assertEquals(score, admission.decision!!.score)
         }
     }
@@ -85,21 +86,36 @@ class VoiceSpeakerAdmissionGateTest {
         assertFalse(admission.proceed)
     }
 
-    @Test fun actionEligibilityStillRequiresPerTurnActionThreshold() {
+    @Test fun sessionAdmissionCarriesActionEligibilityDownToTheFloor() {
         val trust = SpeakerSessionTrust()
         val strong = spoken(trust, "call-1",
             decision(SpeakerState.MATCH, .65f, admitted = true, actionEligible = true))
         assertTrue(strong.decision!!.actionEligible)
-        // Even with session trust established, a weak turn gets no actions,
-        // and a chat-level match below 0.60 gets none either.
+        // Build 2328: MATCH 0.541 then session turns at 0.41/0.37 were all
+        // action-blocked. In-range session turns now keep eligibility.
         val weak = spoken(trust, "call-1",
-            decision(SpeakerState.NO_MATCH, .413f, admitted = false, actionEligible = true))
+            decision(SpeakerState.NO_MATCH, .413f, admitted = false, actionEligible = false))
         assertTrue(weak.sessionAdmitted)
-        assertFalse(weak.decision!!.actionEligible)
-        val chatOnly = spoken(trust, "call-1",
-            decision(SpeakerState.MATCH, .472f, admitted = true, actionEligible = false))
-        assertTrue(chatOnly.proceed)
-        assertFalse(chatOnly.decision!!.actionEligible)
+        assertTrue(weak.decision!!.actionEligible)
+        val match = spoken(trust, "call-1",
+            decision(SpeakerState.MATCH, .541f, admitted = true, actionEligible = false))
+        assertTrue(match.proceed)
+        assertTrue(match.decision!!.actionEligible)
+        // Far-below scores stay chat-only; downstream refuses actions out loud.
+        val garble = spoken(trust, "call-1",
+            decision(SpeakerState.NO_MATCH, .044f, admitted = false, actionEligible = false))
+        assertTrue(garble.sessionAdmitted)
+        assertFalse(garble.decision!!.actionEligible)
+    }
+
+    @Test fun droppedTranscriptIsRetainedForTheSameCallOnly() {
+        val trust = SpeakerSessionTrust()
+        trust.recordDropped("call-1", "Open YouTube and search for low-fi beats.", 1_000L)
+        assertEquals("Open YouTube and search for low-fi beats.", trust.recentDropped("call-1", 2_000L))
+        assertNull(trust.recentDropped("call-2", 2_000L))
+        assertNull(trust.recentDropped("call-1", 200_000L))
+        trust.clear()
+        assertNull(trust.recentDropped("call-1", 2_000L))
     }
 
     @Test fun typedTurnNeitherGrantsNorNeedsSessionTrust() {

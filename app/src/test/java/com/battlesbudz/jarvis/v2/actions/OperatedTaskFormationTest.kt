@@ -88,6 +88,29 @@ class OperatedTaskFormationTest {
         assertEquals(beforeNull, calls)
     }
 
+    @Test fun formsMultiStepAppSearchForOperatedLoop() {
+        val formed = OperatedTaskFormation.form("Open YouTube and search for lofi beats")!!
+        assertEquals(OperatedTaskRequest.Kind.APP_SEARCH, formed.kind)
+        assertEquals("YouTube", formed.appName)
+        assertEquals("lofi beats", formed.query)
+        assertEquals("low-fi beats", OperatedTaskFormation.form(
+            "can you open YouTube and search for low-fi beats")?.query)
+        assertEquals("YouTube", OperatedTaskFormation.form(
+            "search for lofi beats in YouTube")?.appName)
+        // Dispatches even when the single-action planner rejected the
+        // search clause or the classifier wavered: explicit grammar wins.
+        val rejected = ActionTurnPlan.parse("Open YouTube and search for lofi beats")
+        assertEquals(OperatedTaskRequest.Kind.APP_SEARCH,
+            operatedTaskCandidate(rejected, verdict("CHAT", false),
+                "Open YouTube and search for lofi beats")?.kind)
+        listOf(
+            "don't open YouTube and search for lofi beats",
+            "should I open YouTube and search for lofi beats?",
+            "I like YouTube and lofi beats",
+            "open YouTube",
+        ).forEach { assertNull("$it", OperatedTaskFormation.form(it)?.takeIf { f -> f.kind == OperatedTaskRequest.Kind.APP_SEARCH }) }
+    }
+
     private fun verdict(label: String, intended: Boolean) = FrontDoorVerdict(
         FrontDoorDecision(label, .8, .1, .1, toolsOffered = intended, actIntended = intended,
             discussionConfident = false, vetoConfident = false, windowUpgraded = false),
