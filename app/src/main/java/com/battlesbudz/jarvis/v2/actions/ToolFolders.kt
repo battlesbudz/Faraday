@@ -12,7 +12,7 @@ object ToolFolders {
      * never through staged model generations.
      */
     private val membership = linkedMapOf(
-        ToolFolder.PHONE to listOf("open_app", "navigate", "open_website", "open_settings", "screen_tap",
+        ToolFolder.PHONE to listOf("open_app", "run_recipe", "navigate", "open_website", "open_settings", "screen_tap",
             "screen_type", "screen_scroll", "create_reminder", "show_schedule", "post_notification", "read_battery"),
         ToolFolder.MEDIA to listOf("media_control", "set_volume"),
         ToolFolder.VISION to listOf("screen_observe"),

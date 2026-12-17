@@ -396,6 +396,27 @@ object ToolReliabilityFixtures {
             utterance = "Use the sandbox to print the current date",
             expectedTool = "run_in_sandbox",
             expectedArguments = mapOf("command" to "date")
+        ),
+
+        // run_recipe (Phone Recipe Engine; Gemma picks recipe + slots,
+        // Kotlin validates and the deterministic executor runs it)
+        ReliabilityFixture(
+            id = "run_recipe_1",
+            utterance = "Turn the flashlight on",
+            expectedTool = "run_recipe",
+            expectedArguments = mapOf("recipe" to "flashlight", "slots" to "{\"state\":\"on\"}")
+        ),
+        ReliabilityFixture(
+            id = "run_recipe_2",
+            utterance = "Play lofi beats on Spotify",
+            expectedTool = "run_recipe",
+            expectedArguments = mapOf("recipe" to "play-music", "slots" to "{\"query\":\"lofi beats\"}")
+        ),
+        ReliabilityFixture(
+            id = "run_recipe_3",
+            utterance = "Go to the home screen",
+            expectedTool = "run_recipe",
+            expectedArguments = mapOf("recipe" to "go-home", "slots" to "{}")
         )
     )
 }
