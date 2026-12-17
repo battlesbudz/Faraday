@@ -7,7 +7,7 @@ import org.json.JSONObject
 
 class ToolFoldersTest {
     @Test fun phoneToolsAreDeclaredInLikelihoodOrder() {
-        val expected = listOf("open_app", "navigate", "open_website", "open_settings", "screen_tap",
+        val expected = listOf("open_app", "run_recipe", "navigate", "open_website", "open_settings", "screen_tap",
             "screen_type", "screen_scroll", "create_reminder", "show_schedule", "post_notification", "read_battery")
         assertEquals(expected, ToolFolders.filter(ToolFolder.PHONE).map { it.name })
         assertEquals(expected, ToolFolders.declaredNames(ToolFolder.PHONE).toList())
