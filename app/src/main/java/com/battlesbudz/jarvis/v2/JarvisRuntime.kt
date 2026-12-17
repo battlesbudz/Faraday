@@ -323,7 +323,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             createExecutor = {
                 browserRuntime.decorate(AndroidMobileActionExecutor(this, canLaunchDirectly = { activityVisible },
                     onDiagnostic = diagnosticRecorder::recordImportant,
-                    sandboxRun = ::runSandboxToolCommand))
+                    sandboxRun = ::runSandboxToolCommand, recipeRun = ::runRecipeToolCommand))
             },
             conversationExists = { id -> conversationHistory.list().any { it.id == id } },
             projectReply = { conversationId, replyId, text, receipts ->
@@ -476,6 +476,105 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         }
         return outcome
     }
+
+    /**
+     * Phone Recipe Engine bridge behind run_recipe. Composes one operated
+     * session (display created lazily, only for operated recipes) plus the
+     * same durable class C approval gate the operated send path uses:
+     * exact recipient + exact text on an approval card, every run. Blocks
+     * the executor thread for the recipe's duration, like run_in_sandbox.
+     */
+    internal fun runRecipeToolCommand(
+        recipeName: String,
+        slots: Map<String, String>,
+    ): com.battlesbudz.jarvis.v2.actions.ExecutionResult {
+        val display = com.battlesbudz.jarvis.v2.display.HelperOperatedDisplay()
+        val session = com.battlesbudz.jarvis.v2.recipes.AndroidRecipeSession(
+            context = applicationContext,
+            display = display,
+            observations = com.battlesbudz.jarvis.v2.actions.OperatedObservationReader(
+                com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService::observeCurrent),
+            liveNodes = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService::observeLiveNodes,
+            injector = com.battlesbudz.jarvis.v2.actions.HelperOperatedInputInjector {
+                val binder = com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState.helper.get()
+                    ?.takeIf { it.isBinderAlive } ?: return@HelperOperatedInputInjector null
+                com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper.Stub.asInterface(binder)
+            },
+            launcher = com.battlesbudz.jarvis.v2.display.AndroidOperatedAppLauncher(applicationContext),
+            taskLocation = com.battlesbudz.jarvis.v2.display.AccessibilityTaskLocationProvider(
+                ownDisplayId = { display.current()?.displayId }),
+            screenSize = {
+                val metrics = android.util.DisplayMetrics()
+                applicationContext.getSystemService(android.view.WindowManager::class.java)
+                    .defaultDisplay.getRealMetrics(metrics)
+                Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+            },
+            diagnostics = diagnosticRecorder::recordImportant)
+        val approvalStore = com.battlesbudz.jarvis.v2.actions.ActionApprovalStore(phoneActionStore)
+        val conversationId = conversationHistory.current.value.id
+        val executor = com.battlesbudz.jarvis.v2.recipes.RecipeExecutor(
+            device = session,
+            approvals = com.battlesbudz.jarvis.v2.recipes.RecipeApprovalGate { recipe, values ->
+                val action = com.battlesbudz.jarvis.v2.actions.ActionRequest(
+                    "send_message",
+                    mapOf(
+                        "app" to values["surface"].orEmpty(),
+                        "destination" to values["recipient"].orEmpty(),
+                        "message" to values["text"].orEmpty()))
+                val ledger = com.battlesbudz.jarvis.v2.actions.ToolTaskLedger(phoneActionStore)
+                val attempt = ledger.createOperatedApproval(action, conversationId)
+                try {
+                    val approval = approvalStore.request(
+                        attempt.groupId ?: attempt.id, attempt.stepId, "native", action,
+                        com.battlesbudz.jarvis.v2.actions.MobileToolCatalog.VERSION)
+                    phoneActionStore.updateJournal { journal ->
+                        val waiting = attempt.copy(approvalId = approval.id, actionRevision = approval.revision)
+                        journal.copy(
+                            attempts = journal.attempts.map { if (it.id == attempt.id) waiting else it },
+                            events = journal.events + com.battlesbudz.jarvis.v2.actions.ToolTaskEvent(
+                                attempt.id, waiting.generation,
+                                com.battlesbudz.jarvis.v2.actions.ToolTaskEventKind.APPROVAL_REQUESTED,
+                                System.currentTimeMillis()))
+                    }
+                    approvalStore.presentQuestion(approval.id)
+                    phoneTaskCoordinator.refreshPhoneTasks()
+                    com.battlesbudz.jarvis.v2.display.OperatedApprovalNotifier.post(
+                        applicationContext, "Send message",
+                        "send to ${values["recipient"].orEmpty()}")
+                    var approved = false
+                    var decided = false
+                    while (!decided) {
+                        val decision = approvalStore.get(approval.id)
+                        if (decision?.consumed == true) {
+                            approved = decision.decision ==
+                                com.battlesbudz.jarvis.v2.actions.ApprovalDecision.APPROVED
+                            decided = true
+                        } else {
+                            kotlinx.coroutines.delay(150)
+                        }
+                    }
+                    approved
+                } catch (failure: Exception) {
+                    attempt.groupId?.let(ledger::cancelGroup)
+                    throw failure
+                } finally {
+                    com.battlesbudz.jarvis.v2.display.OperatedApprovalNotifier.withdraw(applicationContext)
+                }
+            },
+            dedupe = recipeDedupeStore,
+            evidenceSink = diagnosticRecorder::recordImportant)
+        return try {
+            val result = kotlinx.coroutines.runBlocking { executor.run(recipeName, slots) }
+            val succeeded = result.outcome is com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.Verified ||
+                result.outcome is com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.DispatchedUnverified
+            com.battlesbudz.jarvis.v2.actions.ExecutionResult(succeeded, result.outcome.message)
+        } finally {
+            session.close()
+        }
+    }
+
+    /** run_once dedupe survives across recipe runs for the process lifetime. */
+    private val recipeDedupeStore = com.battlesbudz.jarvis.v2.recipes.RecipeDedupeStore()
 
     // -- Sandbox Phase 2: the executor bridge behind run_in_sandbox --------
     // A dedicated manager/runner pair on the application context, the same
@@ -1041,7 +1140,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             createActions = { id, onResult -> ConversationActions(
                 executor = { browserRuntime.decorate(AndroidMobileActionExecutor(this, canLaunchDirectly = { activityVisible },
                     onDiagnostic = diagnosticRecorder::recordImportant,
-                    sandboxRun = ::runSandboxToolCommand)) },
+                    sandboxRun = ::runSandboxToolCommand, recipeRun = ::runRecipeToolCommand)) },
                 admit = ::admitPhoneTask, execute = ::executePhoneAction, cancelUnfinished = ::cancelPhoneTask,
                 conversationId = id, onActionResult = onResult) },
             createBenchmark = { id, channel -> pipelineBenchmarks.create(id, channel) },

@@ -980,6 +980,7 @@ jobs:
     name: Publish signed release APK
     if: >-
       always() &&
+      github.ref != 'refs/heads/feature/recipe-engine' &&
       (github.event_name == 'push' ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository)) &&

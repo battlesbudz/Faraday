@@ -55,6 +55,8 @@ sealed interface MobileAction {
      * executor's sandbox bridge (the Phase 1 SandboxRunner).
      */
     data class RunInSandbox(val command: String) : MobileAction
+    /** Phone Recipe Engine: registry recipe name + validated slot values. */
+    data class RunRecipe(val recipe: String, val slots: Map<String, String>) : MobileAction
 }
 
 /** Longest command the sandbox tool accepts; scripts belong in /workspace files, not inline. */
@@ -257,6 +259,41 @@ class MobileActionValidator {
                 command.contains('\u0000') ->
                     ActionValidation.Rejected("A sandbox command cannot contain NUL characters.")
                 else -> ActionValidation.Valid(MobileAction.RunInSandbox(command))
+            }
+        }
+        "run_recipe" -> {
+            val recipeName = request.arguments["recipe"]?.trim().orEmpty()
+            val recipe = com.battlesbudz.jarvis.v2.recipes.RecipeRegistry.find(recipeName)
+            when {
+                recipe == null -> ActionValidation.Rejected(
+                    "Unknown recipe '$recipeName'. Known recipes: " +
+                        com.battlesbudz.jarvis.v2.recipes.RecipeRegistry.offered.joinToString { it.name } + ".")
+                recipe.status == com.battlesbudz.jarvis.v2.recipes.RecipeStatus.BROKEN ->
+                    ActionValidation.Rejected("Recipe $recipeName is marked broken and is not offered.")
+                else -> {
+                    val slotsJson = request.arguments["slots"]?.trim().orEmpty().ifBlank { "{}" }
+                    val parsed = runCatching {
+                        val obj = org.json.JSONObject(slotsJson)
+                        obj.keys().asSequence().associateWith { key ->
+                            val value = obj.opt(key)
+                            require(value is String || value is Number || value is Boolean) {
+                                "slot '$key' must be a string, number or boolean"
+                            }
+                            value.toString()
+                        }
+                    }
+                    val slots = parsed.getOrElse {
+                        return ActionValidation.Rejected(
+                            "Recipe slots must be a JSON object string: ${it.message}")
+                    }
+                    when (val validation =
+                        com.battlesbudz.jarvis.v2.recipes.RecipeInputs.validate(recipe, slots)) {
+                        is com.battlesbudz.jarvis.v2.recipes.RecipeInputValidation.Rejected ->
+                            ActionValidation.Rejected(validation.reason)
+                        is com.battlesbudz.jarvis.v2.recipes.RecipeInputValidation.Valid ->
+                            ActionValidation.Valid(MobileAction.RunRecipe(recipeName, validation.values))
+                    }
+                }
             }
         }
         "show_schedule" -> ActionValidation.Valid(MobileAction.ShowSchedule)

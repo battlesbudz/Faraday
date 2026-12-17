@@ -7864,3 +7864,26 @@ here. Hosted release checks, emulator integration, real acoustic/model
 accuracy, physical-device behavior and performance are still unverified; no
 such claims follow from the source changes or tests alone.
 
+
+## Phone Recipe Engine (native, feature/recipe-engine)
+
+Battles approved 2026-12-17 porting the Phone Recipe Engine (30 JSON
+recipes proven through MacroDroid scaffolding, which never ships) into
+Faraday natively. This branch bundles the nine first recipes
+(open-app, youtube-search, flashlight, volume-step, brightness, go-home,
+media-control, play-music, send-message) as registry data compiled from
+the proven JSON, with the strict validator/fences ported to Kotlin
+(class A/B/C, run_once dedupe, allowlisted apps/surfaces/texts, class C
+exact recipient + exact text approval every run, abort before Send on
+mismatch, play/send never blind-retried). Gemma picks recipe + slots via
+the generated `run_recipe` tool; the deterministic executor runs each
+state machine on the operated virtual display (existing helper +
+accessibility tree) or phone-local controls with readbacks, records
+evidence into the diagnostics action-events ring, and reports
+verified vs dispatched-unverified honestly. The existing operated
+search loop is untouched. JVM tests cover schema validation, fences,
+tool generation and executor state machines against a fake device.
+Device proof is still owed per recipe on Battles's Fold 6; MacroDroid
+proofs do not transfer. Publish is gated off for this branch in CI
+until build 2330 (app-control) clears Battles's device test, so no APK
+jumps the queue.

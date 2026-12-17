@@ -401,7 +401,10 @@ object MobileToolCatalog {
                 description = "The exact shell command to run as /bin/sh -c in the sandbox, 1 to 8000 characters. It is shown to the user verbatim for approval.",
                 minLength = 1
             ))
-        )
+        ),
+        // Phone Recipe Engine: generated from the bundled registry so the
+        // model is only ever offered recipes/slots Kotlin validates.
+        com.battlesbudz.jarvis.v2.recipes.RecipeToolDefinitions.catalogTool()
     )
 
     /**

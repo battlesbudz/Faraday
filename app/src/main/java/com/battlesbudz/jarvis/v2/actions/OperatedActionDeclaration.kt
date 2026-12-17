@@ -56,7 +56,7 @@ data class OperatedActionDeclaration(
             }
             val args = tool.parameters.map { it.name }.toSet()
             val targetFields = args intersect setOf("app", "url", "screen", "destination", "target", "field")
-            val contentFields = args intersect setOf("action", "direction", "text", "title", "message", "command", "level", "at_ms")
+            val contentFields = args intersect setOf("action", "direction", "text", "title", "message", "command", "level", "at_ms", "recipe", "slots")
             return OperatedActionDeclaration(
                 risk = risk,
                 approvalClass = approval,
@@ -87,7 +87,7 @@ data class OperatedActionDeclaration(
         private val appMutationNames = setOf(
             "open_app", "set_volume", "media_control", "open_website", "open_settings", "navigate",
             "browse_click", "browse_fill", "browse_back", "browse_forward", "browse_handoff",
-            "screen_tap", "screen_scroll", "screen_type", "create_reminder"
+            "screen_tap", "screen_scroll", "screen_type", "create_reminder", "run_recipe"
         )
     }
 }

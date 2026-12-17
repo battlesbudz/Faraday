@@ -32,6 +32,14 @@ class AndroidMobileActionExecutor(
      * with an honest receipt, exactly like the browse actions below.
      */
     private val sandboxRun: ((String) -> ExecutionResult)? = null,
+    /**
+     * Phone Recipe Engine bridge behind run_recipe. Supplied by the runtime
+     * composition root (JarvisRuntime) with the operated-display session and
+     * the class C approval gate; it blocks for the recipe's duration and
+     * returns the honest verified/unverified receipt. Null means the recipe
+     * path is not installed in this executor and the action fails closed.
+     */
+    private val recipeRun: ((String, Map<String, String>) -> ExecutionResult)? = null,
     private val webReadTools: WebReadTools = WebReadTools(),
     /**
      * Background-launch seams (finding 3): injectable so the route matrix
@@ -261,6 +269,19 @@ class AndroidMobileActionExecutor(
                 // the executor off the main thread.
                 val result = bridge(action.command)
                 onDiagnostic("run_in_sandbox result=${result.succeeded} message=${result.message.take(80)}")
+                result
+            }
+        }
+        is MobileAction.RunRecipe -> {
+            val bridge = recipeRun
+            if (bridge == null) {
+                onDiagnostic("Recipe run_recipe unavailable recipe=${action.recipe} reason=no_recipe_bridge")
+                ExecutionResult(false, "The recipe engine isn't wired into this action path, so I didn't run anything.")
+            } else {
+                // Blocking run; the pipeline invokes the executor off the
+                // main thread, and class C approval waits inside the bridge.
+                val result = bridge(action.recipe, action.slots)
+                onDiagnostic("Recipe run_recipe recipe=${action.recipe} result=${result.succeeded}")
                 result
             }
         }

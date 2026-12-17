@@ -1,0 +1,351 @@
+package com.battlesbudz.jarvis.v2.recipes
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Scriptable fake device: UI-tree observations plus phone-local readbacks. */
+private class FakeDevice : RecipeDevice {
+    var foreground: String = ""
+    var nodes: List<RecipeNode> = emptyList()
+    var fingerprint: String = "fp1"
+    val launched = mutableListOf<String>()
+    val tappedTexts = mutableListOf<String>()
+    var typedText: String? = null
+    var editorText: String = ""
+    var sendTaps = 0
+    var mediaCommands = mutableListOf<String>()
+    var keys = mutableListOf<RecipeKey>()
+    var intentViewResult = true
+    var mediaSearchResult = true
+    var tapTextResult = true
+    var torch = false
+    var torchReadback = true
+    var volume = 5
+    var volumeCap = 15
+    var brightnessPercent: Int? = 50
+    var writeSettings = true
+    var homeForeground: String? = "com.sec.android.app.launcher"
+    var onTapText: ((String) -> Unit)? = null
+    var onSend: (() -> Unit)? = null
+    var onType: (() -> Unit)? = null
+
+    override suspend fun launch(packageName: String): Boolean {
+        launched += packageName; foreground = packageName; return true
+    }
+    override suspend fun observe(): RecipeObservation? =
+        if (foreground.isBlank()) null else RecipeObservation(foreground, nodes, fingerprint)
+    override suspend fun tapText(text: String): Boolean {
+        tappedTexts += text; onTapText?.invoke(text); return tapTextResult
+    }
+    override suspend fun tapEditor(hintContains: String?): Boolean = true
+    override suspend fun tapSend(): Boolean { sendTaps++; onSend?.invoke(); return true }
+    override suspend fun type(text: String): Boolean {
+        typedText = text; editorText = text; onType?.invoke(); return true
+    }
+    override suspend fun key(key: RecipeKey): Boolean { keys += key; return true }
+    override suspend fun intentView(packageName: String, uri: String): Boolean {
+        if (intentViewResult) foreground = packageName; return intentViewResult
+    }
+    override suspend fun mediaPlayFromSearch(packageName: String, query: String): Boolean {
+        if (mediaSearchResult) foreground = packageName; return mediaSearchResult
+    }
+    override fun torchState(): Boolean? = if (torchReadback) torch else null
+    override fun torch(state: String): TorchResult {
+        torch = when (state) { "on" -> true; "off" -> false; else -> !torch }
+        return TorchResult(true, if (torchReadback) torch else null)
+    }
+    override fun volumeLevel(): Int = volume
+    override fun volumeMax(): Int = volumeCap
+    override fun volumeStep(direction: String): Boolean {
+        volume = if (direction == "up") minOf(volumeCap, volume + 1) else maxOf(0, volume - 1)
+        return true
+    }
+    override fun setBrightness(levelPercent: Int): BrightnessResult {
+        if (!writeSettings) return BrightnessResult(false, null, false)
+        brightnessPercent = levelPercent
+        return BrightnessResult(true, brightnessPercent, true)
+    }
+    override fun media(command: String): Boolean { mediaCommands += command; return true }
+    override fun goHome(): Boolean = true
+    override fun mainForegroundPackage(): String? = homeForeground
+    override fun launcherPackage(): String? = "com.sec.android.app.launcher"
+}
+
+private fun node(text: String?, flags: Set<String> = emptySet(), viewId: String? = null, cls: String = "android.widget.TextView") =
+    RecipeNode(text, viewId, cls, flags)
+
+class RecipeEngineTest {
+    private fun executor(
+        device: FakeDevice,
+        approvals: RecipeApprovalGate? = null,
+        dedupe: RecipeDedupeStore = RecipeDedupeStore(),
+    ) = RecipeExecutor(device, approvals, dedupe, sleeper = {})
+
+    // -- registry + schema validation ---------------------------------------
+
+    @Test fun bundledRegistryIsValidAndOffersNineRecipes() {
+        assertEquals(9, RecipeRegistry.all.size)
+        RecipeRegistry.all.forEach { assertTrue(it.name, RecipeValidator.validate(it).isEmpty()) }
+        assertEquals(
+            setOf("open-app", "youtube-search", "flashlight", "volume-step", "brightness",
+                "go-home", "media-control", "play-music", "send-message"),
+            RecipeRegistry.offered.map { it.name }.toSet())
+    }
+
+    @Test fun validatorRejectsClassCWithoutPerActionApproval() {
+        val send = RecipeRegistry.find("send-message")!!
+        val errors = RecipeValidator.validate(send.copy(approvalPerAction = false))
+        assertTrue(errors.any { "class C" in it })
+    }
+
+    @Test fun validatorRejectsRunOnceWithoutDedupeKeyAndUnknownStep() {
+        val send = RecipeRegistry.find("send-message")!!
+        val noDedupe = send.copy(inputs = send.inputs.filter { it.name != "dedupe_key" })
+        assertTrue(RecipeValidator.validate(noDedupe).any { "dedupe_key" in it })
+        val shell = send.copy(steps = listOf(RecipeStep("shell", mapOf("value" to "rm"))))
+        assertTrue(RecipeValidator.validate(shell).any { "not allowed" in it })
+    }
+
+    @Test fun validatorRejectsUndeclaredPlaceholderAndProvenWithoutEvidence() {
+        val yt = RecipeRegistry.find("youtube-search")!!
+        val badPlaceholder = yt.copy(steps = listOf(RecipeStep("intent_view", mapOf("uri" to "https://x/{nope}"))))
+        assertTrue(RecipeValidator.validate(badPlaceholder).any { "not a declared input" in it })
+        assertTrue(RecipeValidator.validate(yt.copy(provenAgainst = null)).any { "proven_against" in it })
+    }
+
+    @Test fun jsonImportParsesRegistryShapeAndRejectsUnknownFields() {
+        val json = """
+            {"name":"flashlight","version":2,"title":"Torch","class":"B","status":"draft",
+             "idempotency":"safe_to_repeat","on_failure":"escalate",
+             "approval":{"required":false,"per_action":false},
+             "inputs":{"state":{"type":"string","required":false,"max_length":6,
+                        "enum":["on","off","toggle"],"default":"toggle"}},
+             "steps":[{"torch":"{state}"},{"write_audit":true}],
+             "verify":[{"manual":"Battles sees it"}]}
+        """.trimIndent()
+        val parsed = RecipeJson.parse(json)
+        assertTrue(parsed is RecipeJson.Result.Parsed)
+        val withUnknown = json.replace("\"title\"", "\"bogus\":1,\"title\"")
+        assertTrue(RecipeJson.parse(withUnknown) is RecipeJson.Result.Rejected)
+        val classCNoApproval = json.replace("\"class\":\"B\"", "\"class\":\"C\"")
+        assertTrue(RecipeJson.parse(classCNoApproval) is RecipeJson.Result.Rejected)
+    }
+
+    @Test fun inputValidationRejectsUnknownMissingEnumAndControlChars() {
+        val openApp = RecipeRegistry.find("open-app")!!
+        assertTrue(RecipeInputs.validate(openApp, mapOf("app" to "dialer")) is RecipeInputValidation.Rejected)
+        assertTrue(RecipeInputs.validate(openApp, emptyMap()) is RecipeInputValidation.Rejected)
+        assertTrue(RecipeInputs.validate(openApp, mapOf("app" to "clock", "extra" to "x"))
+            is RecipeInputValidation.Rejected)
+        val yt = RecipeRegistry.find("youtube-search")!!
+        assertTrue(RecipeInputs.validate(yt, mapOf("query" to "a\u0007b")) is RecipeInputValidation.Rejected)
+        val valid = RecipeInputs.validate(openApp, mapOf("app" to "clock"))
+        assertTrue(valid is RecipeInputValidation.Valid)
+        assertEquals("com.sec.android.app.clockpackage",
+            (valid as RecipeInputValidation.Valid).derived["package"])
+    }
+
+    @Test fun toolDefinitionsAreGeneratedFromRegistry() {
+        val tool = RecipeToolDefinitions.catalogTool()
+        assertEquals("run_recipe", tool.name)
+        assertTrue(tool.description.contains("send-message"))
+        assertTrue(tool.description.contains("exact approval"))
+        val pattern = Regex(RecipeToolDefinitions.recipePattern())
+        assertTrue(pattern.matches("play-music"))
+        assertFalse(pattern.matches("delete-everything"))
+        assertTrue(tool.schemaJson().contains("run_recipe"))
+    }
+
+    // -- simple recipes ------------------------------------------------------
+
+    @Test fun openAppVerifiesForeground() = runBlocking {
+        val device = FakeDevice()
+        val result = executor(device).run("open-app", mapOf("app" to "clock"))
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(listOf("com.sec.android.app.clockpackage"), device.launched)
+    }
+
+    @Test fun openAppRejectsNonAllowlistedApp() = runBlocking {
+        val result = executor(FakeDevice()).run("open-app", mapOf("app" to "dialer"))
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+    }
+
+    @Test fun youtubeSearchVerifiesResults() = runBlocking {
+        val device = FakeDevice()
+        device.nodes = listOf(node("lofi beats to relax to"), node("Search"))
+        val result = executor(device).run("youtube-search", mapOf("query" to "lofi beats"))
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+    }
+
+    @Test fun flashlightReadbackVerifiesAndUnverifiedIsHonest() = runBlocking {
+        val device = FakeDevice()
+        val on = executor(device).run("flashlight", mapOf("state" to "on"))
+        assertTrue(on.outcome is RecipeOutcome.Verified)
+        device.torchReadback = false
+        val unverified = executor(device).run("flashlight", mapOf("state" to "off"))
+        assertTrue(unverified.outcome is RecipeOutcome.DispatchedUnverified)
+    }
+
+    @Test fun volumeStepVerifiesMovementAndBound() = runBlocking {
+        val device = FakeDevice()
+        assertTrue(executor(device).run("volume-step", mapOf("direction" to "up")).outcome
+            is RecipeOutcome.Verified)
+        device.volume = device.volumeCap
+        val atBound = executor(device).run("volume-step", mapOf("direction" to "up"))
+        assertTrue(atBound.outcome is RecipeOutcome.Verified)
+        assertTrue(atBound.outcome.message.contains("limit"))
+    }
+
+    @Test fun brightnessBlockedWithoutWriteSettings() = runBlocking {
+        val device = FakeDevice().apply { writeSettings = false }
+        val result = executor(device).run("brightness", mapOf("level" to "75"))
+        assertTrue(result.outcome is RecipeOutcome.Blocked)
+        assertTrue(result.outcome.message.contains("Modify system settings"))
+        val ok = executor(FakeDevice()).run("brightness", mapOf("level" to "75"))
+        assertTrue(ok.outcome is RecipeOutcome.Verified)
+        val badLevel = executor(FakeDevice()).run("brightness", mapOf("level" to "10"))
+        assertTrue(badLevel.outcome is RecipeOutcome.Failed)
+    }
+
+    @Test fun goHomeAndMediaControlAreHonest() = runBlocking {
+        assertTrue(executor(FakeDevice()).run("go-home", emptyMap()).outcome is RecipeOutcome.Verified)
+        val media = executor(FakeDevice()).run("media-control", mapOf("command" to "Play"))
+        assertTrue(media.outcome is RecipeOutcome.DispatchedUnverified)
+    }
+
+    // -- play-music composite -------------------------------------------------
+
+    @Test fun playMusicLaunchesBacksSearchesAndPlaysOnce() = runBlocking {
+        val device = FakeDevice()
+        val result = executor(device).run("play-music", mapOf("query" to "lofi beats"))
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf("com.spotify.music"), device.launched)
+        assertEquals(listOf(RecipeKey.BACK), device.keys)
+        assertEquals(listOf("Play"), device.tappedTexts)
+        assertEquals(listOf("Play"), device.mediaCommands)
+    }
+
+    @Test fun playMusicFailsBeforePlayWhenSearchNeverForegrounds() = runBlocking {
+        val device = FakeDevice().apply {
+            mediaSearchResult = false
+            // launch foregrounds Spotify; search intent failing leaves it
+            // foreground in this fake, so simulate exit on back instead.
+            foreground = ""
+        }
+        device.onTapText = { }
+        // Back exits Spotify and the failed search never brings it back.
+        val result = RecipeExecutor(
+            object : RecipeDevice by device {
+                override suspend fun key(key: RecipeKey): Boolean {
+                    device.keys += key; device.foreground = "com.sec.android.app.launcher"; return true
+                }
+            }, sleeper = {}).run("play-music", mapOf("query" to "lofi"))
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(device.tappedTexts.isEmpty())
+        assertTrue(device.mediaCommands.isEmpty())
+    }
+
+    // -- send-message class C ---------------------------------------------------
+
+    private fun messengerDevice(): FakeDevice {
+        val device = FakeDevice()
+        device.nodes = listOf(
+            node("Andrea", viewId = "title"),
+            node("Message", flags = setOf("editable"), cls = "android.widget.EditText"),
+            node("Send", flags = setOf("clickable")),
+        )
+        device.onType = {
+            device.nodes = listOf(
+                node("Andrea", viewId = "title"),
+                node(device.editorText, flags = setOf("editable"), cls = "android.widget.EditText"),
+                node("Send", flags = setOf("clickable")),
+            )
+        }
+        device.onSend = {
+            device.fingerprint = "fp2"
+            device.nodes = listOf(
+                node("Andrea", viewId = "title"),
+                node(device.editorText, flags = emptySet()),
+                node("Message", flags = setOf("editable"), cls = "android.widget.EditText"),
+                node("Send", flags = setOf("clickable")),
+            )
+        }
+        return device
+    }
+
+    private fun sendSlots(key: String = "k1") = mapOf(
+        "recipient" to "Andrea", "text" to "test from the recipe engine",
+        "surface" to "com.facebook.orca", "dedupe_key" to key)
+
+    @Test fun sendMessageApprovedExactSendsOnceAndVerifies() = runBlocking {
+        val device = messengerDevice()
+        var approvedValues: Map<String, String>? = null
+        val gate = RecipeApprovalGate { _, values -> approvedValues = values; true }
+        val result = executor(device, gate).run("send-message", sendSlots())
+        assertTrue(result.outcome.message, result.outcome is RecipeOutcome.Verified)
+        assertEquals(1, device.sendTaps)
+        assertEquals("Andrea", approvedValues?.get("recipient"))
+        assertEquals("test from the recipe engine", approvedValues?.get("text"))
+        // Already-in-thread: no recipient row click, so no chat-settings detour.
+        assertTrue(device.tappedTexts.isEmpty())
+    }
+
+    @Test fun sendMessageDeclinedNeverTapsSend() = runBlocking {
+        val device = messengerDevice()
+        val result = executor(device, RecipeApprovalGate { _, _ -> false })
+            .run("send-message", sendSlots())
+        assertTrue(result.outcome is RecipeOutcome.Declined)
+        assertEquals(0, device.sendTaps)
+    }
+
+    @Test fun sendMessageWithoutGateIsBlocked() = runBlocking {
+        val device = messengerDevice()
+        val result = executor(device, approvals = null).run("send-message", sendSlots())
+        assertTrue(result.outcome is RecipeOutcome.Blocked)
+        assertEquals(0, device.sendTaps)
+        assertTrue(device.launched.isEmpty())
+    }
+
+    @Test fun sendMessageAbortsOnPostApprovalDrift() = runBlocking {
+        val device = messengerDevice()
+        val gate = RecipeApprovalGate { _, _ ->
+            // Thread changes while the approval card is up.
+            device.nodes = listOf(
+                node("Someone Else", viewId = "title"),
+                node(device.editorText, flags = setOf("editable"), cls = "android.widget.EditText"),
+            )
+            true
+        }
+        val result = executor(device, gate).run("send-message", sendSlots())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(0, device.sendTaps)
+    }
+
+    @Test fun sendMessageDedupePreventsDoubleSend() = runBlocking {
+        val dedupe = RecipeDedupeStore()
+        val gate = RecipeApprovalGate { _, _ -> true }
+        val first = executor(messengerDevice(), gate, dedupe).run("send-message", sendSlots())
+        assertTrue(first.outcome is RecipeOutcome.Verified)
+        val secondDevice = messengerDevice()
+        val second = executor(secondDevice, gate, dedupe).run("send-message", sendSlots())
+        assertTrue(second.outcome is RecipeOutcome.Blocked)
+        assertEquals(0, secondDevice.sendTaps)
+    }
+
+    @Test fun sendMessageRejectsNonMessagingSurface() = runBlocking {
+        val device = messengerDevice()
+        val slots = sendSlots() + ("surface" to "com.spotify.music")
+        val result = executor(device, RecipeApprovalGate { _, _ -> true }).run("send-message", slots)
+        assertTrue(result.outcome is RecipeOutcome.Failed || result.outcome is RecipeOutcome.Blocked)
+        assertEquals(0, device.sendTaps)
+    }
+
+    @Test fun unknownRecipeFailsHonestly() = runBlocking {
+        val result = executor(FakeDevice()).run("wipe-phone", emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(result.evidence.isNotEmpty())
+    }
+}

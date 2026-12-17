@@ -1,0 +1,529 @@
+package com.battlesbudz.jarvis.v2.recipes
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.security.MessageDigest
+
+/**
+ * Native port of the Phone Recipe Engine registry contract
+ * (registry/schema/recipe.schema.json + tools/pre_common.py validate_recipe,
+ * proven through MacroDroid scaffolding 2026-12-16/17; MacroDroid never ships).
+ *
+ * A recipe is data: name, side-effect class, typed inputs, an allowlisted
+ * step list and how success is proven. Gemma only picks a recipe and fills
+ * its slots; Kotlin validates everything and the deterministic executor
+ * runs the state machine. There is deliberately no shell step and no
+ * arbitrary-HTTP step.
+ */
+enum class RecipeClass { A, B, C }
+enum class RecipeStatus { DRAFT, PROVEN, BROKEN }
+enum class RecipeIdempotency { SAFE_TO_REPEAT, RUN_ONCE }
+enum class RecipeOnFailure { RETRY_ONCE, ESCALATE, ASK_BATTLES }
+enum class RecipeInputType { STRING, INTEGER, DECIMAL, BOOLEAN }
+
+data class RecipeInput(
+    val name: String,
+    val type: RecipeInputType,
+    val required: Boolean,
+    val maxLength: Int? = null,
+    val pattern: String? = null,
+    val enumValues: List<String>? = null,
+    val min: Double? = null,
+    val max: Double? = null,
+    val default: String? = null,
+    val sensitive: Boolean = false,
+)
+
+data class RecipeDerivedInput(val name: String, val from: String, val transform: String)
+
+/** One allowlisted step: exactly one key, mirroring the JSON registry shape. */
+data class RecipeStep(val type: String, val fields: Map<String, String> = emptyMap())
+
+data class RecipeVerify(val type: String, val value: String)
+
+data class RecipeStateMachine(
+    val states: List<String>,
+    val initial: String,
+    val transitions: List<Transition>,
+    val maxRetriesPerTransition: Int,
+    val onUnknown: String,
+) {
+    data class Transition(val from: String, val check: String, val action: String, val to: String)
+}
+
+data class Recipe(
+    val name: String,
+    val version: Int,
+    val title: String,
+    val recipeClass: RecipeClass,
+    val status: RecipeStatus,
+    val idempotency: RecipeIdempotency,
+    val onFailure: RecipeOnFailure,
+    val approvalRequired: Boolean,
+    val approvalPerAction: Boolean,
+    val inputs: List<RecipeInput>,
+    val derivedInputs: List<RecipeDerivedInput> = emptyList(),
+    val steps: List<RecipeStep>,
+    val verify: List<RecipeVerify>,
+    val app: String? = null,
+    val provenAgainst: String? = null,
+    val notes: String? = null,
+    val stateMachine: RecipeStateMachine? = null,
+) {
+    fun input(name: String): RecipeInput? = inputs.firstOrNull { it.name == name }
+}
+
+/**
+ * Fences carried over from the proven registry. The executor enforces these
+ * regardless of what any recipe or model output says: allowlisted apps,
+ * surfaces and texts only, so a recipe can never express a dial, a delete,
+ * a payment or a send outside the class C gate.
+ */
+object RecipeFences {
+    /** open-app allowlist: friendly name -> verified package. No dialer/messages/mail. */
+    val APP_PACKAGES: Map<String, String> = linkedMapOf(
+        "clock" to "com.sec.android.app.clockpackage",
+        "camera" to "com.sec.android.app.camera",
+        "gallery" to "com.sec.android.gallery3d",
+        "settings" to "com.android.settings",
+        "calendar" to "com.samsung.android.calendar",
+        "calculator" to "com.sec.android.app.popupcalculator",
+        "chrome" to "com.android.chrome",
+        "photos" to "com.google.android.apps.photos",
+        "maps" to "com.google.android.apps.maps",
+        "youtube" to "com.google.android.youtube",
+        "spotify" to "com.spotify.music",
+        "messenger" to "com.facebook.orca",
+    )
+    val APP_LABELS: Map<String, String> = linkedMapOf(
+        "clock" to "Clock", "camera" to "Camera", "gallery" to "Gallery",
+        "settings" to "Settings", "calendar" to "Calendar",
+        "calculator" to "Calculator", "chrome" to "Chrome", "photos" to "Photos",
+        "maps" to "Maps", "youtube" to "YouTube", "spotify" to "Spotify",
+        "messenger" to "Messenger",
+    )
+    /** Surfaces where typing is allowed (search + messaging). */
+    val TYPE_SURFACES = setOf(
+        "com.google.android.youtube", "com.spotify.music",
+        "com.google.android.apps.maps", "com.android.chrome", "com.whatsapp",
+        "com.facebook.orca", "org.telegram.messenger",
+        "org.thoughtcrime.securesms", "com.samsung.android.messaging",
+        "com.google.android.apps.messaging",
+    )
+    /** Send is class C, messaging surfaces only, exact-approval gated. */
+    val SEND_SURFACES = setOf(
+        "com.whatsapp", "com.facebook.orca", "org.telegram.messenger",
+        "org.thoughtcrime.securesms", "com.samsung.android.messaging",
+        "com.google.android.apps.messaging",
+    )
+    val CLICK_TEXT_SURFACES = SEND_SURFACES + "com.spotify.music"
+    val PRESS_BACK_SURFACES = SEND_SURFACES + "com.spotify.music"
+    /** Spotify click-text is an enum, never free text: Play only (2026-12-17). */
+    val SPOTIFY_CLICK_TEXTS = setOf("Play")
+    val TORCH_STATES = setOf("on", "off", "toggle")
+    val VOLUME_DIRECTIONS = setOf("up", "down")
+    val MEDIA_COMMANDS = setOf("Play", "Pause", "Play/Pause", "Next", "Previous", "Stop")
+    val BRIGHTNESS_LEVELS = setOf("25", "50", "75", "100")
+    val INTENT_ACTIONS = setOf(
+        "android.intent.action.VIEW",
+        "android.media.action.MEDIA_PLAY_FROM_SEARCH",
+        "android.intent.action.MAIN",
+        "android.intent.action.SET_TIMER",
+        "android.intent.action.SET_ALARM",
+    )
+    const val TEXT_MAX = 500
+
+    /** Every package a recipe may launch on the operated display. */
+    val LAUNCHABLE_PACKAGES: Set<String> = APP_PACKAGES.values.toSet() + SEND_SURFACES
+}
+
+/** Strict recipe validation, mirroring pre_common.validate_recipe. */
+object RecipeValidator {
+    private val NAME_RE = Regex("^[a-z][a-z0-9-]{1,63}$")
+    private val INPUT_NAME_RE = Regex("^[a-z][a-z0-9_]{0,31}$")
+    private val PLACEHOLDER_RE = Regex("\\{([a-z][a-z0-9_]*)\\}")
+    val STEP_TYPES = setOf(
+        "toast", "notification", "intent_view", "media_play_from_search",
+        "open_url", "launch_app", "set_timer", "set_alarm", "torch",
+        "ui_click", "take_picture", "swipe", "type_text", "send_message",
+        "open_thread", "focus_field", "press_back", "volume_step",
+        "media_control", "go_home", "screenshot", "brightness",
+        "long_press_text", "clipboard_write", "paste_clipboard",
+        "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
+        "write_audit",
+    )
+    val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
+    val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
+
+    fun validate(recipe: Recipe): List<String> {
+        val errors = mutableListOf<String>()
+        if (!NAME_RE.matches(recipe.name)) errors += "name must be a lowercase slug (a-z, 0-9, hyphen)"
+        if (recipe.version < 1) errors += "version must be an integer >= 1"
+        if (recipe.title.isBlank()) errors += "title must be a non-empty string"
+        if (recipe.recipeClass == RecipeClass.C && !(recipe.approvalRequired && recipe.approvalPerAction))
+            errors += "class C recipes must require Battles approval per action"
+        if (recipe.recipeClass != RecipeClass.C && recipe.approvalRequired)
+            errors += "class ${recipe.recipeClass} recipes must not require per-action approval"
+        val inputNames = recipe.inputs.map { it.name }
+        if (inputNames.distinct().size != inputNames.size) errors += "input names must be unique"
+        for (input in recipe.inputs) {
+            if (!INPUT_NAME_RE.matches(input.name))
+                errors += "input name '${input.name}' must be lowercase snake_case"
+            if (input.type == RecipeInputType.STRING) {
+                val ml = input.maxLength
+                if (ml == null || ml !in 1..500)
+                    errors += "input ${input.name}: string inputs need max_length 1-500"
+                input.pattern?.let { pattern ->
+                    runCatching { Regex(pattern) }.onFailure {
+                        errors += "input ${input.name}: pattern is not a valid regex"
+                    }
+                }
+                input.enumValues?.let { values ->
+                    if (values.isEmpty() || values.any { it.isEmpty() })
+                        errors += "input ${input.name}: enum must be a non-empty list of strings"
+                }
+            }
+            if (input.min != null && input.max != null && input.min > input.max)
+                errors += "input ${input.name}: min must not exceed max"
+            input.default?.let { default ->
+                checkValue(input, default).forEach { errors += "input ${input.name}: bad default: $it" }
+            }
+        }
+        for (derived in recipe.derivedInputs) {
+            if (derived.name in inputNames)
+                errors += "derived input ${derived.name} collides with a declared input"
+            val source = recipe.input(derived.from)
+            if (source == null) {
+                errors += "derived input ${derived.name}: 'from' must name a declared input"
+                continue
+            }
+            if (derived.transform !in DERIVED_TRANSFORMS) {
+                errors += "derived input ${derived.name}: transform must be one of $DERIVED_TRANSFORMS"
+                continue
+            }
+            if (derived.transform == "app_package" || derived.transform == "app_label") {
+                val allowed = if (derived.transform == "app_package") RecipeFences.APP_PACKAGES.keys
+                    else RecipeFences.APP_LABELS.keys
+                val enum = source.enumValues.orEmpty()
+                val bad = enum.filter { it !in allowed }
+                if (enum.isEmpty() || bad.isNotEmpty())
+                    errors += "derived input ${derived.name}: ${derived.transform} source needs an enum " +
+                        "of allowlisted app names (bad: $bad)"
+            }
+        }
+        if (recipe.idempotency == RecipeIdempotency.RUN_ONCE && recipe.input("dedupe_key") == null)
+            errors += "run_once recipes must declare a dedupe_key input"
+        if (recipe.steps.isEmpty()) errors += "steps must be a non-empty list"
+        val declared = inputNames.toSet() + recipe.derivedInputs.map { it.name }
+        recipe.steps.forEachIndexed { index, step ->
+            if (step.type !in STEP_TYPES)
+                errors += "step $index: step type '${step.type}' is not allowed (allowlist: $STEP_TYPES)"
+            if (step.type == "intent_view" && step.fields["uri"].isNullOrBlank())
+                errors += "step $index: intent_view needs a uri string"
+            if (step.type == "media_play_from_search" &&
+                (step.fields["package"].isNullOrBlank() || step.fields["query"].isNullOrBlank()))
+                errors += "step $index: media_play_from_search needs package and query strings"
+            if (step.type == "send_message" && recipe.recipeClass != RecipeClass.C)
+                errors += "step $index: send_message is class C only"
+            placeholders(step.fields.values).forEach { placeholder ->
+                if (placeholder !in declared)
+                    errors += "step $index: placeholder {$placeholder} is not a declared input"
+            }
+        }
+        if (recipe.verify.isEmpty()) errors += "verify must be a non-empty list"
+        recipe.verify.forEachIndexed { index, check ->
+            if (check.type !in VERIFY_TYPES) errors += "verify $index: type '${check.type}' is not allowed"
+            placeholders(listOf(check.value)).forEach { placeholder ->
+                if (placeholder !in declared)
+                    errors += "verify $index: placeholder {$placeholder} is not a declared input"
+            }
+        }
+        recipe.stateMachine?.let { machine ->
+            if (machine.states.isEmpty() || machine.states.any { it.isBlank() })
+                errors += "state_machine.states must be non-empty strings"
+            if (machine.initial !in machine.states)
+                errors += "state_machine.initial must be a declared state"
+            if (machine.maxRetriesPerTransition !in 0..2)
+                errors += "state_machine.max_retries_per_transition must be 0-2"
+            if (machine.onUnknown != "abort_escalate")
+                errors += "state_machine.on_unknown must be abort_escalate"
+            if (machine.transitions.isEmpty())
+                errors += "state_machine.transitions must be non-empty"
+            machine.transitions.forEachIndexed { index, transition ->
+                if (transition.from !in machine.states || transition.to !in machine.states)
+                    errors += "state_machine transition $index references undeclared state"
+            }
+        }
+        if (recipe.status == RecipeStatus.PROVEN && recipe.provenAgainst.isNullOrBlank())
+            errors += "proven recipes must record proven_against (app/OS version)"
+        return errors
+    }
+
+    private fun placeholders(values: Collection<String>): Set<String> =
+        values.flatMap { PLACEHOLDER_RE.findAll(it).map { match -> match.groupValues[1] } }.toSet()
+
+    /** One slot value against its declared spec; empty means acceptable. */
+    fun checkValue(input: RecipeInput, value: String): List<String> {
+        val errors = mutableListOf<String>()
+        when (input.type) {
+            RecipeInputType.STRING -> {
+                if (value.length > (input.maxLength ?: 500))
+                    errors += "longer than max_length ${input.maxLength}"
+                if (value.any { it.code < 32 || it.code == 127 })
+                    errors += "contains control characters"
+                input.pattern?.let { if (!Regex(it).matches(value)) errors += "does not match the required pattern" }
+                input.enumValues?.let { if (value !in it) errors += "must be one of $it" }
+            }
+            RecipeInputType.INTEGER -> {
+                val parsed = value.toLongOrNull()
+                if (parsed == null) errors += "must be an integer" else {
+                    input.min?.let { if (parsed < it) errors += "below min $it" }
+                    input.max?.let { if (parsed > it) errors += "above max $it" }
+                }
+            }
+            RecipeInputType.DECIMAL -> {
+                val parsed = value.toDoubleOrNull()
+                if (parsed == null || !parsed.isFinite()) errors += "must be a number" else {
+                    input.min?.let { if (parsed < it) errors += "below min $it" }
+                    input.max?.let { if (parsed > it) errors += "above max $it" }
+                }
+            }
+            RecipeInputType.BOOLEAN ->
+                if (value != "true" && value != "false") errors += "must be true or false"
+        }
+        return errors
+    }
+}
+
+sealed interface RecipeInputValidation {
+    /** Canonical slot values with defaults applied, plus computed derived inputs. */
+    data class Valid(val values: Map<String, String>, val derived: Map<String, String>) : RecipeInputValidation
+    data class Rejected(val reason: String) : RecipeInputValidation
+}
+
+/**
+ * Slot validation before anything runs: unknown slots, missing required
+ * slots, over-length strings, control characters and out-of-enum values are
+ * all rejected. The model fills slots; it never widens them.
+ */
+object RecipeInputs {
+    fun validate(recipe: Recipe, slots: Map<String, String>): RecipeInputValidation {
+        val unknown = slots.keys - recipe.inputs.map { it.name }.toSet()
+        if (unknown.isNotEmpty())
+            return RecipeInputValidation.Rejected(
+                "Recipe ${recipe.name} has no slot(s) ${unknown.sorted()}; declared slots are " +
+                    recipe.inputs.joinToString { it.name } + ".")
+        val values = linkedMapOf<String, String>()
+        for (input in recipe.inputs) {
+            val raw = slots[input.name]
+            if (raw == null) {
+                when {
+                    input.default != null -> values[input.name] = input.default
+                    input.required -> return RecipeInputValidation.Rejected(
+                        "Recipe ${recipe.name} needs slot '${input.name}'.")
+                    else -> Unit
+                }
+                continue
+            }
+            val errors = RecipeValidator.checkValue(input, raw)
+            if (errors.isNotEmpty())
+                return RecipeInputValidation.Rejected(
+                    "Recipe ${recipe.name} slot '${input.name}': ${errors.joinToString("; ")}.")
+            values[input.name] = raw
+        }
+        val derived = linkedMapOf<String, String>()
+        for (spec in recipe.derivedInputs) {
+            val source = values[spec.from] ?: continue
+            derived[spec.name] = when (spec.transform) {
+                "url_encode" -> URLEncoder.encode(source, "UTF-8")
+                "app_package" -> RecipeFences.APP_PACKAGES[source]
+                    ?: return RecipeInputValidation.Rejected("App '$source' is not allowlisted.")
+                "app_label" -> RecipeFences.APP_LABELS[source]
+                    ?: return RecipeInputValidation.Rejected("App '$source' is not allowlisted.")
+                else -> return RecipeInputValidation.Rejected("Unknown derived transform ${spec.transform}.")
+            }
+        }
+        return RecipeInputValidation.Valid(values, derived)
+    }
+
+    /** Audit-safe rendering: sensitive values become length + hash prefix, never raw. */
+    fun redacted(recipe: Recipe, values: Map<String, String>): String =
+        values.entries.joinToString(",") { (name, value) ->
+            val sensitive = recipe.input(name)?.sensitive == true
+            if (sensitive) "$name=len${value.length}:${sha256Prefix(value)}" else "$name=$value"
+        }
+
+    private fun sha256Prefix(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }.take(12)
+}
+
+/**
+ * Strict JSON import of a registry recipe file. Unknown fields, wrong types
+ * and missing required fields are rejected, then the same validator that
+ * gates the bundled registry runs. This is the import path for registry
+ * JSON; the bundled recipes are the same data compiled in.
+ */
+object RecipeJson {
+    private val REQUIRED = setOf(
+        "name", "version", "title", "class", "status", "idempotency",
+        "inputs", "steps", "verify", "on_failure", "approval",
+    )
+    private val OPTIONAL = setOf("app", "proven_against", "derived_inputs", "notes", "exec", "state_machine")
+
+    sealed interface Result {
+        data class Parsed(val recipe: Recipe) : Result
+        data class Rejected(val errors: List<String>) : Result
+    }
+
+    fun parse(json: String): Result {
+        val root = runCatching { JSONObject(json) }.getOrElse {
+            return Result.Rejected(listOf("recipe is not valid JSON: ${it.message}"))
+        }
+        val errors = mutableListOf<String>()
+        val keys = root.keys().asSequence().toSet()
+        (REQUIRED - keys).sorted().forEach { errors += "missing required field: $it" }
+        (keys - REQUIRED - OPTIONAL).sorted().forEach { errors += "unknown field: $it" }
+        if (errors.isNotEmpty()) return Result.Rejected(errors)
+
+        fun string(field: String): String? =
+            (root.opt(field) as? String).also { if (it == null) errors += "$field must be a string" }
+        val name = string("name").orEmpty()
+        val version = (root.opt("version") as? Number)?.toInt()
+            .also { if (it == null) errors += "version must be an integer >= 1" } ?: 0
+        val recipeClass = when (string("class")) {
+            "A" -> RecipeClass.A; "B" -> RecipeClass.B; "C" -> RecipeClass.C
+            else -> { errors += "class must be one of A, B, C"; RecipeClass.A }
+        }
+        val status = when (string("status")) {
+            "draft" -> RecipeStatus.DRAFT; "proven" -> RecipeStatus.PROVEN; "broken" -> RecipeStatus.BROKEN
+            else -> { errors += "status must be one of draft, proven, broken"; RecipeStatus.DRAFT }
+        }
+        val idempotency = when (string("idempotency")) {
+            "safe_to_repeat" -> RecipeIdempotency.SAFE_TO_REPEAT
+            "run_once" -> RecipeIdempotency.RUN_ONCE
+            else -> { errors += "idempotency must be one of safe_to_repeat, run_once"; RecipeIdempotency.SAFE_TO_REPEAT }
+        }
+        val onFailure = when (string("on_failure")) {
+            "retry_once" -> RecipeOnFailure.RETRY_ONCE
+            "escalate" -> RecipeOnFailure.ESCALATE
+            "ask_battles" -> RecipeOnFailure.ASK_BATTLES
+            else -> { errors += "on_failure must be one of retry_once, escalate, ask_battles"; RecipeOnFailure.ESCALATE }
+        }
+        val approval = root.optJSONObject("approval")
+        if (approval == null || approval.keys().asSequence().toSet() != setOf("required", "per_action"))
+            errors += "approval must be an object with exactly required and per_action"
+
+        val inputs = mutableListOf<RecipeInput>()
+        val inputsJson = root.optJSONObject("inputs")
+        if (inputsJson == null) errors += "inputs must be an object" else {
+            inputsJson.keys().asSequence().sorted().forEach { inputName ->
+                val spec = inputsJson.optJSONObject(inputName)
+                if (spec == null) { errors += "input $inputName: spec must be an object"; return@forEach }
+                val type = when (spec.optString("type")) {
+                    "string" -> RecipeInputType.STRING
+                    "integer" -> RecipeInputType.INTEGER
+                    "decimal" -> RecipeInputType.DECIMAL
+                    "boolean" -> RecipeInputType.BOOLEAN
+                    else -> { errors += "input $inputName: type must be one of string, integer, decimal, boolean"
+                        RecipeInputType.STRING }
+                }
+                val required = spec.opt("required") as? Boolean
+                if (required == null) errors += "input $inputName: required must be true or false"
+                inputs += RecipeInput(
+                    name = inputName,
+                    type = type,
+                    required = required ?: true,
+                    maxLength = (spec.opt("max_length") as? Number)?.toInt(),
+                    pattern = spec.opt("pattern") as? String,
+                    enumValues = spec.optJSONArray("enum")?.let { array ->
+                        (0 until array.length()).map { array.optString(it) }
+                    },
+                    min = (spec.opt("min") as? Number)?.toDouble(),
+                    max = (spec.opt("max") as? Number)?.toDouble(),
+                    default = spec.opt("default")?.takeUnless { it === JSONObject.NULL }?.toString(),
+                    sensitive = spec.optBoolean("sensitive", false),
+                )
+            }
+        }
+        val derived = mutableListOf<RecipeDerivedInput>()
+        root.optJSONObject("derived_inputs")?.let { derivedJson ->
+            derivedJson.keys().asSequence().sorted().forEach { derivedName ->
+                val spec = derivedJson.optJSONObject(derivedName)
+                derived += RecipeDerivedInput(
+                    derivedName,
+                    spec?.optString("from").orEmpty(),
+                    spec?.optString("transform").orEmpty(),
+                )
+            }
+        }
+        fun singleKeyObjects(field: String): List<Pair<String, Any?>> {
+            val array = root.optJSONArray(field)
+            if (array == null) { errors += "$field must be a non-empty list"; return emptyList() }
+            return (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index)
+                val itemKeys = item?.keys()?.asSequence()?.toList().orEmpty()
+                if (item == null || itemKeys.size != 1) {
+                    errors += "$field $index: each entry must have exactly one key"; null
+                } else itemKeys.single() to item.opt(itemKeys.single())
+            }
+        }
+        val steps = singleKeyObjects("steps").map { (type, value) ->
+            val fields = when (value) {
+                is JSONObject -> value.keys().asSequence().associateWith { key ->
+                    value.opt(key)?.takeUnless { it === JSONObject.NULL }?.toString().orEmpty()
+                }
+                is JSONArray -> mapOf("value" to value.toString())
+                null, JSONObject.NULL -> emptyMap()
+                else -> mapOf("value" to value.toString())
+            }
+            RecipeStep(type, fields)
+        }
+        val verify = singleKeyObjects("verify").map { (type, value) ->
+            RecipeVerify(type, value?.takeUnless { it === JSONObject.NULL }?.toString().orEmpty())
+        }
+        val stateMachine = root.optJSONObject("state_machine")?.let { machine ->
+            val states = machine.optJSONArray("states")?.let { array ->
+                (0 until array.length()).map { array.optString(it) }
+            }.orEmpty()
+            val transitions = machine.optJSONArray("transitions")?.let { array ->
+                (0 until array.length()).mapNotNull { index ->
+                    val item = array.optJSONObject(index) ?: return@mapNotNull null
+                    RecipeStateMachine.Transition(
+                        item.optString("from"), item.optString("check"),
+                        item.optString("action"), item.optString("to"),
+                    )
+                }
+            }.orEmpty()
+            RecipeStateMachine(
+                states = states,
+                initial = machine.optString("initial"),
+                transitions = transitions,
+                maxRetriesPerTransition = machine.optInt("max_retries_per_transition", -1),
+                onUnknown = machine.optString("on_unknown"),
+            )
+        }
+        val recipe = Recipe(
+            name = name,
+            version = version,
+            title = string("title").orEmpty(),
+            recipeClass = recipeClass,
+            status = status,
+            idempotency = idempotency,
+            onFailure = onFailure,
+            approvalRequired = approval?.optBoolean("required", false) ?: false,
+            approvalPerAction = approval?.optBoolean("per_action", false) ?: false,
+            inputs = inputs,
+            derivedInputs = derived,
+            steps = steps,
+            verify = verify,
+            app = root.opt("app") as? String,
+            provenAgainst = root.opt("proven_against") as? String,
+            notes = root.opt("notes") as? String,
+            stateMachine = stateMachine,
+        )
+        errors += RecipeValidator.validate(recipe)
+        return if (errors.isEmpty()) Result.Parsed(recipe) else Result.Rejected(errors)
+    }
+}

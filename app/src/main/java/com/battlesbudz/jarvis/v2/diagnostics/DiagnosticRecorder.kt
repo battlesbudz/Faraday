@@ -302,7 +302,7 @@ class DiagnosticRecorder(
             "speaker_gate", "front door", "operated", "tool plan", "tool response",
             "toolcall", "tool call", "action route", "action turn", "app launch",
             "launch_verify", "early_prep", "taskended", "action_blocked",
-            "action_refused", "open_app", "generation tool policy",
+            "action_refused", "open_app", "generation tool policy", "recipe",
         )
 
         fun isActionEvent(entry: String): Boolean {

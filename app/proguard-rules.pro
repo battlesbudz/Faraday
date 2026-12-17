@@ -636,3 +636,8 @@
 -keep class com.battlesbudz.jarvis.v2.privilege.PairingSetupController { *; }
 -keep class com.battlesbudz.jarvis.v2.privilege.PairingNotifier { *; }
 -keep class com.battlesbudz.jarvis.v2.privilege.PairingScreen** { *; }
+
+# Phone Recipe Engine: registry/executor types cross the same journey and
+# diagnostics boundaries as the operated-action types above.
+-keep class com.battlesbudz.jarvis.v2.recipes.** { *; }
+-keep interface com.battlesbudz.jarvis.v2.recipes.** { *; }
