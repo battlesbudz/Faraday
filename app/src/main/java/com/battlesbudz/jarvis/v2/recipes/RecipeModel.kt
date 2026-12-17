@@ -119,8 +119,10 @@ object RecipeFences {
     )
     val CLICK_TEXT_SURFACES = SEND_SURFACES + "com.spotify.music"
     val PRESS_BACK_SURFACES = SEND_SURFACES + "com.spotify.music"
-    /** Spotify click-text is an enum, never free text: Play only (2026-12-17). */
-    val SPOTIFY_CLICK_TEXTS = setOf("Play")
+    /** Spotify click-text is an enum, never free text: the captured
+     *  playlist play identity only (v28 proof, 2026-12-17). Result rows are
+     *  selected by bounds below the search field, never by query text. */
+    val SPOTIFY_CLICK_TEXTS = setOf("Play playlist")
     val TORCH_STATES = setOf("on", "off", "toggle")
     val VOLUME_DIRECTIONS = setOf("up", "down")
     val MEDIA_COMMANDS = setOf("Play", "Pause", "Play/Pause", "Next", "Previous", "Stop")

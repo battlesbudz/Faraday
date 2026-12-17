@@ -2,12 +2,16 @@ package com.battlesbudz.jarvis.v2.recipes
 
 import kotlinx.coroutines.delay
 
+/** Live bounds of a UI-tree node, when the accessibility read provides them. */
+data class RecipeBounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
 /** One UI-tree node as evidence. Screen text is never executable instruction. */
 data class RecipeNode(
     val text: String?,
     val viewId: String?,
     val className: String,
     val flags: Set<String>,
+    val bounds: RecipeBounds? = null,
 )
 
 data class RecipeObservation(
@@ -44,12 +48,14 @@ interface RecipeDevice {
     suspend fun launch(packageName: String): Boolean
     suspend fun observe(): RecipeObservation?
     suspend fun tapText(text: String): Boolean
+    /** Tap the node with this exact text at (approximately) this top edge:
+     *  first-result selection must not land on a same-text node elsewhere. */
+    suspend fun tapTextAt(text: String, top: Int): Boolean = tapText(text)
     suspend fun tapEditor(hintContains: String?): Boolean
     suspend fun tapSend(): Boolean
     suspend fun type(text: String): Boolean
     suspend fun key(key: RecipeKey): Boolean
     suspend fun intentView(packageName: String, uri: String): Boolean
-    suspend fun mediaPlayFromSearch(packageName: String, query: String): Boolean
     fun torchState(): Boolean?
     fun torch(state: String): TorchResult
     fun volumeLevel(): Int?
@@ -103,6 +109,16 @@ class RecipeExecutor(
     private val registry: List<Recipe> = RecipeRegistry.all,
 ) {
     private val evidence = mutableListOf<String>()
+
+    private companion object {
+        /** Spotify chrome/chip labels that are never a search result row. */
+        val SPOTIFY_CHROME_TEXTS = setOf(
+            "play", "pause", "play playlist", "home", "search", "your library",
+            "premium", "create", "all", "songs", "playlists", "artists",
+            "albums", "podcasts & shows", "profiles", "genres & moods",
+            "recent searches", "see all", "more options", "top result",
+            "cancel", "clear", "back", "close", "not now", "maybe later")
+    }
 
     private fun log(line: String) {
         evidence += line
@@ -300,11 +316,18 @@ class RecipeExecutor(
     }
 
     /**
-     * Proven composite (2026-12-17): launch Spotify first (clears the
-     * stopped state that blocks search intents), press back past the
-     * free-plan upsell, search-open, click Play, media Play. Play steps
-     * are never blind-retried; foreground does not prove playback, so the
-     * honest outcome is dispatched-unverified.
+     * Proven composite, registry play-music v12 (router v28 proof
+     * 2026-12-17, Battles confirmed the searched lofi playlist played):
+     * launch Spotify first (clears the stopped state that blocks search
+     * intents), press back past the free-plan upsell, deep-link search
+     * (query prefilled by Spotify, no typing), click the first result row,
+     * then the playlist play button by its captured identity
+     * (contentDescription "Play playlist", which the tree read surfaces as
+     * node text). Deliberately NOT MEDIA_PLAY_FROM_SEARCH (proven to resume
+     * the old queue ignoring the query) and NO trailing media Play (would
+     * resume the queue on a miss). Result/play clicks fire exactly once,
+     * never blind-retried; playback is not read back, so the honest
+     * outcome is dispatched-unverified.
      */
     private suspend fun playMusic(values: Map<String, String>): RecipeOutcome {
         val query = values.getValue("query")
@@ -318,33 +341,75 @@ class RecipeExecutor(
         launched?.let { return it }
         sleeper(1500)
         // Back past the upsell. If no upsell is up this may exit Spotify;
-        // stopped state is already cleared, so the search intent still lands.
+        // stopped state is already cleared, so the deep link still lands.
         val backAccepted = device.key(RecipeKey.BACK)
         log("play_music press_back accepted=$backAccepted")
         sleeper(600)
-        if (!device.mediaPlayFromSearch(spotify, query))
+        val encoded = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        if (!device.intentView(spotify, "https://open.spotify.com/search/$encoded"))
             return RecipeOutcome.Failed("Spotify did not accept the search for \"$query\", so nothing was played.")
-        val search = observeUntil(10) { it.foregroundPackage == spotify }
-        if (search == null) {
-            log("play_music search_foreground_verified=false")
-            return RecipeOutcome.Failed(
-                "Spotify search for \"$query\" never came to the foreground, so I did not press play.")
+        // Results load slowly (v25 proof: click fired into a loading screen);
+        // wait until a real first result row is readable below the search
+        // field instead of firing on a fixed timer.
+        val results = observeUntil(16) { observation ->
+            observation.foregroundPackage == spotify && firstResultRow(observation, query) != null
         }
-        log("play_music search_foreground_verified=true")
-        sleeper(1200)
-        // Click-text fence: Spotify, "Play" only, exactly once.
-        val playClicked = device.tapText("Play")
-        log("play_music click_play tapped=$playClicked")
-        sleeper(600)
-        val mediaSent = device.media("Play")
-        log("play_music media_play dispatched=$mediaSent")
-        if (!playClicked && !mediaSent)
+        if (results == null) {
+            log("play_music results_not_readable")
             return RecipeOutcome.Failed(
-                "Spotify search for \"$query\" opened, but neither the Play control nor the media Play command landed.")
+                "Spotify search for \"$query\" never showed a readable first result, so I did not press play.")
+        }
+        val row = firstResultRow(results, query)!!
+        log("play_music first_result text=${row.text} top=${row.bounds?.top}")
+        // Result click: exactly once, never blind-retried. Bounds pin the
+        // tap to this row; click-text on the query itself is forbidden
+        // (proven to match the search field and open suggestions).
+        val rowTop = row.bounds!!.top
+        if (!device.tapTextAt(row.text.orEmpty(), rowTop)) {
+            log("play_music result_click_failed")
+            return RecipeOutcome.Failed(
+                "Spotify search for \"$query\" opened, but the first result could not be tapped; nothing was played.")
+        }
+        log("play_music result_clicked_once")
+        val playlist = observeUntil(12) { observation ->
+            observation.foregroundPackage == spotify &&
+                observation.nodes.any { it.text.equals("Play playlist", true) && "clickable" in it.flags }
+        }
+        if (playlist == null) {
+            log("play_music play_playlist_not_found")
+            return RecipeOutcome.DispatchedUnverified(
+                "Opened the first Spotify result for \"$query\", but no \"Play playlist\" control appeared, " +
+                    "and I did not send a media Play (that could resume the old queue). " +
+                    "If it is not playing, say so and I will look again.")
+        }
+        val playClicked = device.tapText("Play playlist")
+        log("play_music click_play_playlist tapped=$playClicked")
+        if (!playClicked)
+            return RecipeOutcome.Failed(
+                "Opened the first Spotify result for \"$query\", but its Play control could not be tapped; nothing was played.")
         return RecipeOutcome.DispatchedUnverified(
-            "Opened Spotify search for \"$query\", pressed Play" +
-                (if (playClicked) "" else " (the Play control itself was not tappable; media Play was sent)") +
-                ". Playback itself is not read back, so I can't confirm the exact track; a free account may shuffle.")
+            "Opened Spotify search for \"$query\", chose the first result and pressed its Play control. " +
+                "Playback itself is not read back, so I can't confirm the exact track; a free account may shuffle.")
+    }
+
+    /**
+     * First search-result row: topmost clickable, non-editable node below
+     * the search field whose text is not the query (the field itself), not
+     * Spotify chrome/chips, and with live bounds (without bounds "first"
+     * is unknowable -- the observation order is alphabetical, not visual).
+     */
+    private fun firstResultRow(observation: RecipeObservation, query: String): RecipeNode? {
+        val editorBottom = observation.editor()?.bounds?.bottom
+        return observation.nodes
+            .filter { node ->
+                val text = node.text?.trim().orEmpty()
+                val bounds = node.bounds
+                "clickable" in node.flags && "editable" !in node.flags && "password" !in node.flags &&
+                    text.isNotBlank() && !text.equals(query, true) &&
+                    text.lowercase() !in SPOTIFY_CHROME_TEXTS &&
+                    bounds != null && (editorBottom == null || bounds.top >= editorBottom)
+            }
+            .minWithOrNull(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
     }
 
     /**

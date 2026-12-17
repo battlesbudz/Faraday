@@ -19,7 +19,8 @@ private class FakeDevice : RecipeDevice {
     var mediaCommands = mutableListOf<String>()
     var keys = mutableListOf<RecipeKey>()
     var intentViewResult = true
-    var mediaSearchResult = true
+    val intentUris = mutableListOf<String>()
+    var onIntentView: ((String, String) -> Unit)? = null
     var tapTextResult = true
     var torch = false
     var torchReadback = true
@@ -47,10 +48,9 @@ private class FakeDevice : RecipeDevice {
     }
     override suspend fun key(key: RecipeKey): Boolean { keys += key; return true }
     override suspend fun intentView(packageName: String, uri: String): Boolean {
-        if (intentViewResult) foreground = packageName; return intentViewResult
-    }
-    override suspend fun mediaPlayFromSearch(packageName: String, query: String): Boolean {
-        if (mediaSearchResult) foreground = packageName; return mediaSearchResult
+        intentUris += uri
+        if (intentViewResult) { foreground = packageName; onIntentView?.invoke(packageName, uri) }
+        return intentViewResult
     }
     override fun torchState(): Boolean? = if (torchReadback) torch else null
     override fun torch(state: String): TorchResult {
@@ -74,8 +74,10 @@ private class FakeDevice : RecipeDevice {
     override fun launcherPackage(): String? = "com.sec.android.app.launcher"
 }
 
-private fun node(text: String?, flags: Set<String> = emptySet(), viewId: String? = null, cls: String = "android.widget.TextView") =
-    RecipeNode(text, viewId, cls, flags)
+private fun node(
+    text: String?, flags: Set<String> = emptySet(), viewId: String? = null,
+    cls: String = "android.widget.TextView", bounds: RecipeBounds? = null,
+) = RecipeNode(text, viewId, cls, flags, bounds)
 
 class RecipeEngineTest {
     private fun executor(
@@ -218,33 +220,60 @@ class RecipeEngineTest {
 
     // -- play-music composite -------------------------------------------------
 
-    @Test fun playMusicLaunchesBacksSearchesAndPlaysOnce() = runBlocking {
+    @Test fun playMusicDeepLinksClicksFirstResultThenPlayPlaylistOnce() = runBlocking {
         val device = FakeDevice()
+        // Search screen: field holds the query, chips sit below it, then
+        // result rows. The first row must win by bounds, never the field.
+        device.onIntentView = { _, _ ->
+            device.nodes = listOf(
+                node("lofi beats", flags = setOf("editable", "clickable"),
+                    cls = "android.widget.EditText", bounds = RecipeBounds(0, 100, 900, 200)),
+                node("All", flags = setOf("clickable"), bounds = RecipeBounds(0, 220, 200, 300)),
+                node("Songs", flags = setOf("clickable"), bounds = RecipeBounds(220, 220, 420, 300)),
+                node("lofi beats radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 340, 900, 460)),
+                node("another playlist", flags = setOf("clickable"), bounds = RecipeBounds(0, 480, 900, 600)),
+            )
+        }
+        device.onTapText = { text ->
+            if (text == "lofi beats radio") {
+                device.nodes = listOf(
+                    node("lofi beats radio"),
+                    node("Play playlist", flags = setOf("clickable"), bounds = RecipeBounds(700, 500, 900, 700)),
+                )
+            }
+        }
         val result = executor(device).run("play-music", mapOf("query" to "lofi beats"))
         assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
         assertEquals(listOf("com.spotify.music"), device.launched)
         assertEquals(listOf(RecipeKey.BACK), device.keys)
-        assertEquals(listOf("Play"), device.tappedTexts)
-        assertEquals(listOf("Play"), device.mediaCommands)
+        assertEquals(listOf("https://open.spotify.com/search/lofi%20beats"), device.intentUris)
+        assertEquals(listOf("lofi beats radio", "Play playlist"), device.tappedTexts)
+        // No trailing media Play: it would resume the old queue on a miss.
+        assertTrue(device.mediaCommands.isEmpty())
     }
 
-    @Test fun playMusicFailsBeforePlayWhenSearchNeverForegrounds() = runBlocking {
-        val device = FakeDevice().apply {
-            mediaSearchResult = false
-            // launch foregrounds Spotify; search intent failing leaves it
-            // foreground in this fake, so simulate exit on back instead.
-            foreground = ""
-        }
-        device.onTapText = { }
-        // Back exits Spotify and the failed search never brings it back.
-        val result = RecipeExecutor(
-            object : RecipeDevice by device {
-                override suspend fun key(key: RecipeKey): Boolean {
-                    device.keys += key; device.foreground = "com.sec.android.app.launcher"; return true
-                }
-            }, sleeper = {}).run("play-music", mapOf("query" to "lofi"))
+    @Test fun playMusicFailsBeforePlayWhenResultsNeverReadable() = runBlocking {
+        val device = FakeDevice()
+        device.onIntentView = { _, _ -> device.nodes = emptyList() }
+        val result = executor(device).run("play-music", mapOf("query" to "lofi"))
         assertTrue(result.outcome is RecipeOutcome.Failed)
         assertTrue(device.tappedTexts.isEmpty())
+        assertTrue(device.mediaCommands.isEmpty())
+    }
+
+    @Test fun playMusicWithoutPlayPlaylistNeverSendsMediaPlay() = runBlocking {
+        val device = FakeDevice()
+        device.onIntentView = { _, _ ->
+            device.nodes = listOf(
+                node("lofi", flags = setOf("editable"), cls = "android.widget.EditText",
+                    bounds = RecipeBounds(0, 100, 900, 200)),
+                node("lofi mix", flags = setOf("clickable"), bounds = RecipeBounds(0, 300, 900, 420)),
+            )
+        }
+        device.onTapText = { device.nodes = listOf(node("lofi mix")) }
+        val result = executor(device).run("play-music", mapOf("query" to "lofi"))
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf("lofi mix"), device.tappedTexts)
         assertTrue(device.mediaCommands.isEmpty())
     }
 

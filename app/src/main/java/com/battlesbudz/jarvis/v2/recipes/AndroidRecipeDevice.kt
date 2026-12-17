@@ -104,20 +104,36 @@ class AndroidRecipeSession(
 
     override suspend fun observe(): RecipeObservation? {
         val target = identity ?: return null
-        return observations.read(target)?.toRecipeObservation()
+        val observation = observations.read(target) ?: return null
+        // Merge live bounds (the compact observation strips them) so
+        // first-result selection can order rows visually. Matching consumes
+        // live nodes so duplicate class/text pairs keep distinct bounds.
+        val live = liveNodes(target).toMutableList()
+        val nodes = observation.nodes.map { node ->
+            val index = live.indexOfFirst {
+                it.className == node.className && it.viewId == node.viewId && it.text == node.text
+            }
+            val bounds = if (index >= 0) live.removeAt(index).bounds else null
+            RecipeNode(node.text, node.viewId, node.className, node.stateFlags.toSet(),
+                bounds?.let { RecipeBounds(it.left, it.top, it.right, it.bottom) })
+        }
+        return RecipeObservation(observation.foregroundPackage, nodes, observation.screenFingerprint)
     }
-
-    private fun OperatedObservation.toRecipeObservation() = RecipeObservation(
-        foregroundPackage = foregroundPackage,
-        nodes = nodes.map { RecipeNode(it.text, it.viewId, it.className, it.stateFlags.toSet()) },
-        fingerprint = screenFingerprint,
-    )
 
     private suspend fun tapNode(match: (RecipeNode) -> Boolean, description: String): Boolean {
         val target = identity ?: return false
         val before = observations.read(target) ?: return false
+        val live = liveNodes(target).toMutableList()
         val node = before.nodes
-            .map { RecipeNode(it.text, it.viewId, it.className, it.stateFlags.toSet()) }
+            .map { observed ->
+                val index = live.indexOfFirst {
+                    it.className == observed.className && it.viewId == observed.viewId && it.text == observed.text
+                }
+                val bounds = if (index >= 0) live.removeAt(index).bounds else null
+                RecipeNode(observed.text, observed.viewId, observed.className,
+                    observed.stateFlags.toSet(),
+                    bounds?.let { RecipeBounds(it.left, it.top, it.right, it.bottom) })
+            }
             .filter { "password" !in it.flags }
             .sortedByDescending { if ("clickable" in it.flags) 1 else 0 }
             .firstOrNull(match) ?: run {
@@ -127,9 +143,16 @@ class AndroidRecipeSession(
         val key = node.viewId?.let(OperatedNodeKey::ViewId)
             ?: OperatedNodeKey.ClassAndText(node.className, node.text.orEmpty())
         val liveReader = OperatedLiveNodeReader { displayIdentity ->
+            // Bounds-aware: duplicate class/text/viewId rows (search results)
+            // must resolve to the row that was actually selected.
             liveNodes(displayIdentity).firstOrNull { live ->
-                if (node.viewId != null) live.viewId == node.viewId
-                else live.className == node.className && live.text == node.text
+                val identity = if (node.viewId != null) live.viewId == node.viewId
+                    else live.className == node.className && live.text == node.text
+                val bounds = node.bounds
+                identity && (bounds == null ||
+                    (live.className == node.className && live.text == node.text &&
+                        kotlin.math.abs(live.bounds.top - bounds.top) <= 4 &&
+                        kotlin.math.abs(live.bounds.left - bounds.left) <= 4))
             }
         }
         val fresh = observations.read(target) ?: return false
@@ -141,6 +164,10 @@ class AndroidRecipeSession(
 
     override suspend fun tapText(text: String): Boolean =
         tapNode({ it.text.equals(text, true) }, "text=$text")
+
+    override suspend fun tapTextAt(text: String, top: Int): Boolean =
+        tapNode({ it.text.equals(text, true) && it.bounds != null &&
+            kotlin.math.abs(it.bounds.top - top) <= 4 }, "text=$text top=$top")
 
     override suspend fun tapEditor(hintContains: String?): Boolean {
         val target = identity ?: return false
@@ -192,15 +219,6 @@ class AndroidRecipeSession(
         if (packageName !in RecipeFences.LAUNCHABLE_PACKAGES) return false
         return startOnOperatedDisplay(
             Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(packageName), packageName)
-    }
-
-    override suspend fun mediaPlayFromSearch(packageName: String, query: String): Boolean {
-        if (packageName != "com.spotify.music") return false
-        val intent = Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH")
-            .setPackage(packageName)
-            .putExtra("query", query)
-            .putExtra("android.intent.extra.focus", "vnd.android.cursor.item/*")
-        return startOnOperatedDisplay(intent, "Spotify")
     }
 
     // -- phone-local controls ------------------------------------------------
