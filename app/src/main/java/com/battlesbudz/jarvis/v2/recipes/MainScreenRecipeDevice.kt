@@ -276,7 +276,7 @@ class MainScreenRecipeDevice(
             // focused editor's IME action when available.
             val node = findLive { "editable" in it.flags && "focused" in it.flags }
             if (node == null) false else try {
-                node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             } finally { node.recycle() }
         }
     }

@@ -159,8 +159,7 @@ class AndroidRecipeSession(
             kotlin.math.abs(it.bounds.top - top) <= 4 }, "text=$text top=$top")
 
     override suspend fun tapEditor(hintContains: String?): Boolean {
-        val target = identity ?: return false
-        val observation = observations.read(target)?.toRecipeObservation() ?: return false
+        val observation = observe() ?: return false
         val editor = observation.editor(hintContains) ?: return false
         return tapNode(
             { node -> node.className == editor.className && node.text == editor.text && node.viewId == editor.viewId },
