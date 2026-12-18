@@ -30,7 +30,8 @@ import kotlin.concurrent.thread
  *                  "surface":"main","request_id":"test1"}
  *   -> {"result":"verified","recipe":"flashlight","request_id":"test1",
  *       "message":"...","evidence":[...]}
- *   GET /health   -> {"result":"ok","accessibility_connected":true,...}
+ *   GET /health   -> {"result":"ok","accessibility_connected":true,
+ *                     "accessibility_enabled":true,...}
  *   GET /recipes  -> {"result":"ok","recipes":[...]}
  * Auth: Authorization: Bearer <token> (or X-Recipe-Token). The door is
  * off until enabled in settings; the token is generated on first enable
@@ -68,6 +69,7 @@ object RecipeDoorSettings {
 interface RecipeDoorRunner {
     suspend fun run(recipe: String, slots: Map<String, String>, surface: String): RecipeRunResult
     fun accessibilityConnected(): Boolean
+    fun accessibilityEnabled(): Boolean = accessibilityConnected()
 }
 
 class RecipeDoorHandler(
@@ -86,6 +88,7 @@ class RecipeDoorHandler(
             method == "GET" && path == "/health" -> Reply(200, JSONObject()
                 .put("result", "ok")
                 .put("accessibility_connected", runner.accessibilityConnected())
+                .put("accessibility_enabled", runner.accessibilityEnabled())
                 .put("recipes", RecipeRegistry.offered.map { it.name })
                 .toString())
             method == "GET" && path == "/recipes" -> Reply(200, recipesJson())

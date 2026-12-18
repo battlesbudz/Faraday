@@ -611,6 +611,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
 
             override fun accessibilityConnected(): Boolean =
                 io.droidmcp.accessibility.AccessibilityServiceHolder.isConnected()
+
+            override fun accessibilityEnabled(): Boolean = recipeAccessibilityEnabled()
         }
         recipeDoorServer = com.battlesbudz.jarvis.v2.recipes.RecipeDoorServer(
             handler = com.battlesbudz.jarvis.v2.recipes.RecipeDoorHandler(
@@ -619,6 +621,22 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 diagnostics = diagnosticRecorder::recordImportant),
             diagnostics = diagnosticRecorder::recordImportant,
         ).also { it.start() }
+    }
+
+    private fun recipeAccessibilityEnabled(): Boolean {
+        val enabledServices = android.provider.Settings.Secure.getString(
+            applicationContext.contentResolver,
+            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val packageName = applicationContext.packageName
+        val fullClassName = "$packageName.recipes.RecipeAccessibilityService"
+        return enabledServices.split(':').any { service ->
+            val separator = service.indexOf('/')
+            if (separator < 0) return@any false
+            service.substring(0, separator).equals(packageName, ignoreCase = true) &&
+                (service.substring(separator + 1).equals(fullClassName, ignoreCase = true) ||
+                    service.substring(separator + 1).equals(
+                        ".recipes.RecipeAccessibilityService", ignoreCase = true))
+        }
     }
 
     // -- Sandbox Phase 2: the executor bridge behind run_in_sandbox --------
