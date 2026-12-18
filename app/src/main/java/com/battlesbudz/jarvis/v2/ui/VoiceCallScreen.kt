@@ -200,6 +200,7 @@ internal fun VoiceCallScreen(
     callEvidenceActions: CallEvidenceActions,
     // Code-and-export Unit 6: the settings door to the Code destination.
     onOpenCodeProjects: () -> Unit = {},
+    onRecipeDoorChanged: () -> Unit = {},
 ) {
     val runtime = com.battlesbudz.jarvis.v2.voice.VoiceSessionUi
     val runtimePhase by runtime.phase.collectAsState()
@@ -387,7 +388,10 @@ internal fun VoiceCallScreen(
         VisionServerSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         SandboxSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
-        RecipeDoorSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
+        RecipeDoorSettingsSection(
+            enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting,
+            onDoorChanged = onRecipeDoorChanged,
+        )
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         Text("Code projects", style = MaterialTheme.typography.titleMedium)
         Text(

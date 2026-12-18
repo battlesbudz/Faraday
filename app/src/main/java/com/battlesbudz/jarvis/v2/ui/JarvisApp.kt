@@ -76,6 +76,7 @@ fun JarvisApp(
     workflowSettings: kotlinx.coroutines.flow.StateFlow<com.battlesbudz.jarvis.v2.actions.WorkflowSettingsProjection?>? = null,
     onWorkflowSetEnabled: (String, Boolean) -> Unit = { _, _ -> },
     onConnectMcpServer: (String, String, String, (String) -> Unit) -> Unit = { _, _, _, done -> done("MCP setup is unavailable right now.") },
+    onRecipeDoorChanged: () -> Unit = {},
 ) {
     WithPipelineDiagnostics { benchmarkStore, callEvidence, codeAccess ->
         val setup = rememberModelSetupState(store, ModelSetupActions(
@@ -283,6 +284,7 @@ fun JarvisApp(
                                             onConnectMcpServer = onConnectMcpServer,
                                             callEvidenceActions = callEvidence,
                                             onOpenCodeProjects = { showingCodePicker = true },
+                                            onRecipeDoorChanged = onRecipeDoorChanged,
                                         )
                                     }
                                 }

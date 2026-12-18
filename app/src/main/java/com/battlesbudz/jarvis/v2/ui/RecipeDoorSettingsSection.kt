@@ -17,7 +17,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import com.battlesbudz.jarvis.v2.JarvisRuntime
 import com.battlesbudz.jarvis.v2.recipes.RecipeAccessibilityService
 import com.battlesbudz.jarvis.v2.recipes.RecipeDoorSettings
 import com.battlesbudz.jarvis.v2.recipes.RecipeImportStore
@@ -55,7 +54,7 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
             importMessage = if (result.imported) "Imported ${result.name} v${result.version}; it is available immediately."
                 else "Recipe rejected: ${result.errors.joinToString("; ")}"
             refresh++
-            JarvisRuntime.get(context.applicationContext).refreshRecipeDoor()
+            onDoorChanged()
         }
     }
     LaunchedEffect(Unit) {
@@ -97,7 +96,6 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
                 onCheckedChange = { checked ->
                     RecipeDoorSettings.setEnabled(context, checked)
                     refresh++
-                    JarvisRuntime.get(context.applicationContext).refreshRecipeDoor()
                     onDoorChanged()
                 },
                 modifier = androidx.compose.ui.Modifier.testTag("recipe-door-toggle"))

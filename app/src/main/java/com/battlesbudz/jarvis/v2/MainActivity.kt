@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
                 onWorkflowSetEnabled = runtime::setWorkflowEnabled,
                 // M3 guided MCP setup (D07): custom server URL from the settings dialog.
                 onConnectMcpServer = runtime::connectMcpServer,
+                onRecipeDoorChanged = { runtime.refreshRecipeDoor() },
                 callState = runtime.voiceSessionController.state,
                 onSendChat = runtime::sendChat,
                 onSelectConversation = runtime::selectConversation,
