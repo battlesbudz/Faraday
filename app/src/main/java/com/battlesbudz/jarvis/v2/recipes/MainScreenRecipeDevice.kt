@@ -1,0 +1,317 @@
+package com.battlesbudz.jarvis.v2.recipes
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+import io.droidmcp.accessibility.AccessibilityServiceHolder
+import io.droidmcp.accessibility.DroidMcpAccessibilityService
+import io.droidmcp.accessibility.GlobalActionTool
+import io.droidmcp.apps.LaunchAppTool
+import io.droidmcp.intent.OpenDeepLinkTool
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.security.MessageDigest
+import kotlin.coroutines.resume
+
+/**
+ * Faraday's main-screen recipe accessibility service: the vendored
+ * droid-mcp base class (Apache-2.0, vendor/droid-mcp/VENDOR.md), declared
+ * in the manifest with the module's shipped config. Battles enables it in
+ * Settings > Accessibility; until then main-screen recipes fail honestly
+ * (observe returns null) instead of claiming success.
+ */
+class RecipeAccessibilityService : DroidMcpAccessibilityService()
+
+/**
+ * Main/forefront-screen [RecipeDevice] — the first executor target
+ * (Battles 2026-12-17, superseding operated-display-first; the operated
+ * session remains for the later target). Primitives are the vendored
+ * droid-mcp SDK modules called in-process: launch_app, open_deep_link and
+ * global_action tools, plus the accessibility service holder for exact
+ * tree reads/taps. Generic droid-mcp tools are never exposed to Gemma or
+ * the local door; only this adapter calls them, behind the registry
+ * fences (allowlisted packages, exact text, no password nodes).
+ *
+ * Exact-match discipline: droid-mcp's find_and_tap matches substrings,
+ * which is too loose for recipe fences (click-text on a query matching
+ * the search field is the proven failure), so node selection here is
+ * exact text/contentDescription equality on the live tree, bounds-pinned
+ * when the executor selected a specific row.
+ */
+class MainScreenRecipeDevice(
+    private val context: Context,
+    private val diagnostics: (String) -> Unit = {},
+) : RecipeDevice, AutoCloseable {
+    private val phoneLocal = PhoneLocalControls(context)
+    private val launchApp = LaunchAppTool(context)
+    private val openDeepLink = OpenDeepLinkTool(context)
+    private val globalAction = GlobalActionTool(context)
+
+    private fun service(): DroidMcpAccessibilityService? = AccessibilityServiceHolder.service
+
+    override suspend fun launch(packageName: String): Boolean {
+        if (packageName !in RecipeFences.LAUNCHABLE_PACKAGES) {
+            diagnostics("Recipe main_launch_blocked package=$packageName reason=not_allowlisted")
+            return false
+        }
+        if (observe()?.foregroundPackage == packageName) return true
+        val result = launchApp.execute(mapOf("package_name" to packageName))
+        diagnostics("Recipe main_launch package=$packageName ok=${result.isSuccess}")
+        return result.isSuccess
+    }
+
+    override suspend fun observe(): RecipeObservation? {
+        val root = service()?.rootInActiveWindow ?: return null
+        return try {
+            val foreground = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return null
+            val nodes = mutableListOf<RecipeNode>()
+            var visited = 0
+            fun walk(node: AccessibilityNodeInfo, depth: Int) {
+                if (visited >= MAX_NODES || depth > MAX_DEPTH) return
+                visited++
+                val text = (node.text ?: node.contentDescription)?.toString()?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                val flags = buildSet {
+                    if (node.isClickable) add("clickable")
+                    if (node.isEditable) add("editable")
+                    if (node.isEnabled) add("enabled")
+                    if (node.isFocusable) add("focusable")
+                    if (node.isFocused) add("focused")
+                    if (node.isCheckable) add("checkable")
+                    if (node.isChecked) add("checked")
+                    if (node.isSelected) add("selected")
+                    if (node.isScrollable) add("scrollable")
+                    if (node.isPassword) add("password")
+                }
+                val bounds = Rect().also { node.getBoundsInScreen(it) }
+                if (text != null || node.viewIdResourceName != null || flags.isNotEmpty()) {
+                    nodes += RecipeNode(
+                        text = if ("password" in flags) null else text,
+                        viewId = node.viewIdResourceName,
+                        className = node.className?.toString().orEmpty(),
+                        flags = flags,
+                        bounds = if (bounds.width() > 0 && bounds.height() > 0)
+                            RecipeBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        else null)
+                }
+                for (index in 0 until node.childCount) {
+                    val child = try { node.getChild(index) } catch (_: RuntimeException) { null }
+                        ?: continue
+                    try { walk(child, depth + 1) } finally { child.recycle() }
+                }
+            }
+            walk(root, 0)
+            RecipeObservation(foreground, nodes, fingerprint(foreground, nodes))
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun fingerprint(foreground: String, nodes: List<RecipeNode>): String {
+        val material = buildString {
+            append(foreground)
+            nodes.forEach { node ->
+                append('\n').append(node.className).append('|')
+                    .append(node.viewId.orEmpty()).append('|')
+                    .append(node.text.orEmpty()).append('|')
+                    .append(node.flags.sorted().joinToString(","))
+            }
+        }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(material.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    /** Live node matching [match], exact selection on the current tree. */
+    private fun findLive(match: (RecipeNode) -> Boolean): AccessibilityNodeInfo? {
+        val root = service()?.rootInActiveWindow ?: return null
+        var found: AccessibilityNodeInfo? = null
+        var visited = 0
+        fun walk(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (visited >= MAX_NODES || depth > MAX_DEPTH) return false
+            visited++
+            val recipeNode = node.toRecipeNode()
+            if ("password" !in recipeNode.flags && match(recipeNode)) {
+                found = AccessibilityNodeInfo.obtain(node)
+                return true
+            }
+            for (index in 0 until node.childCount) {
+                val child = try { node.getChild(index) } catch (_: RuntimeException) { null }
+                    ?: continue
+                val hit = try { walk(child, depth + 1) } finally { child.recycle() }
+                if (hit) return true
+            }
+            return false
+        }
+        try { walk(root, 0) } finally { root.recycle() }
+        return found
+    }
+
+    private fun AccessibilityNodeInfo.toRecipeNode(): RecipeNode {
+        val text = (text ?: contentDescription)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val flags = buildSet {
+            if (isClickable) add("clickable")
+            if (isEditable) add("editable")
+            if (isEnabled) add("enabled")
+            if (isFocusable) add("focusable")
+            if (isFocused) add("focused")
+            if (isPassword) add("password")
+        }
+        val bounds = Rect().also { getBoundsInScreen(it) }
+        return RecipeNode(
+            text = if ("password" in flags) null else text,
+            viewId = viewIdResourceName,
+            className = className?.toString().orEmpty(),
+            flags = flags,
+            bounds = if (bounds.width() > 0 && bounds.height() > 0)
+                RecipeBounds(bounds.left, bounds.top, bounds.right, bounds.bottom) else null)
+    }
+
+    private suspend fun tapNode(match: (RecipeNode) -> Boolean, description: String): Boolean {
+        val node = findLive(match) ?: run {
+            diagnostics("Recipe main_tap_target_missing $description")
+            return false
+        }
+        try {
+            // Prefer the node's own click action (identity, not coordinates);
+            // walk to a clickable ancestor when the label node is not clickable.
+            var current: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (current != null && hops < 6) {
+                if (current.isClickable &&
+                    current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    diagnostics("Recipe main_tap $description via=action")
+                    return true
+                }
+                val parent = try { current.parent } catch (_: RuntimeException) { null }
+                if (current !== node) current.recycle()
+                current = parent
+                hops++
+            }
+            current?.let { if (it !== node) it.recycle() }
+            // Gesture fallback at the selected node's live center.
+            val bounds = Rect().also { node.getBoundsInScreen(it) }
+            if (bounds.width() <= 0 || bounds.height() <= 0) return false
+            val tapped = dispatchTap(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+            diagnostics("Recipe main_tap $description via=gesture ok=$tapped")
+            return tapped
+        } finally {
+            node.recycle()
+        }
+    }
+
+    private suspend fun dispatchTap(x: Float, y: Float): Boolean {
+        val svc = service() ?: return false
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        return suspendCancellableCoroutine { continuation ->
+            val dispatched = svc.dispatchGesture(gesture, object :
+                AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (continuation.isActive) continuation.resume(true)
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (continuation.isActive) continuation.resume(false)
+                }
+            }, null)
+            if (!dispatched && continuation.isActive) continuation.resume(false)
+        }
+    }
+
+    override suspend fun tapText(text: String): Boolean =
+        tapNode({ it.text.equals(text, true) }, "text=$text")
+
+    override suspend fun tapTextAt(text: String, top: Int): Boolean =
+        tapNode({ it.text.equals(text, true) && it.bounds != null &&
+            kotlin.math.abs(it.bounds.top - top) <= 4 }, "text=$text top=$top")
+
+    override suspend fun tapEditor(hintContains: String?): Boolean {
+        val observation = observe() ?: return false
+        val editor = observation.editor(hintContains) ?: return false
+        return tapNode(
+            { node -> node.className == editor.className && node.text == editor.text &&
+                node.viewId == editor.viewId &&
+                (editor.bounds == null || node.bounds?.top == editor.bounds.top) },
+            "editor hint=${hintContains ?: "any"}")
+    }
+
+    override suspend fun tapSend(): Boolean =
+        tapNode(
+            { it.text.equals("Send", true) || it.viewId.orEmpty().contains("send", true) },
+            "send")
+
+    override suspend fun type(text: String): Boolean {
+        // Set-text on the focused editor first (exact, no keyboard race);
+        // the executor readback-verifies the field afterwards either way.
+        val node = findLive { "editable" in it.flags && "focused" in it.flags }
+            ?: findLive { "editable" in it.flags }
+            ?: return false
+        try {
+            val arguments = Bundle().apply {
+                putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments))
+                return true
+            // Paste fallback through the clipboard primitive path.
+            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                ?: return false
+            clipboard.setPrimaryClip(
+                android.content.ClipData.newPlainText("faraday-recipe", text))
+            return node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } finally {
+            node.recycle()
+        }
+    }
+
+    override suspend fun key(key: RecipeKey): Boolean = when (key) {
+        RecipeKey.BACK -> globalAction.execute(mapOf("action" to "back")).isSuccess
+        RecipeKey.ENTER, RecipeKey.SEARCH -> {
+            // No global action for enter/search; dispatch the key to the
+            // focused editor's IME action when available.
+            val node = findLive { "editable" in it.flags && "focused" in it.flags }
+            if (node == null) false else try {
+                node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)
+            } finally { node.recycle() }
+        }
+    }
+
+    override suspend fun intentView(packageName: String, uri: String): Boolean {
+        if (packageName !in RecipeFences.LAUNCHABLE_PACKAGES) return false
+        val result = openDeepLink.execute(
+            mapOf("uri" to uri, "package_name" to packageName))
+        diagnostics("Recipe main_deep_link package=$packageName ok=${result.isSuccess}")
+        return result.isSuccess
+    }
+
+    // -- phone-local controls (shared readback implementation) ---------------
+
+    override fun torchState(): Boolean? = phoneLocal.torchState()
+    override fun torch(state: String): TorchResult = phoneLocal.torch(state)
+    override fun volumeLevel(): Int? = phoneLocal.volumeLevel()
+    override fun volumeMax(): Int? = phoneLocal.volumeMax()
+    override fun volumeStep(direction: String): Boolean = phoneLocal.volumeStep(direction)
+    override fun setBrightness(levelPercent: Int): BrightnessResult =
+        phoneLocal.setBrightness(levelPercent)
+    override fun media(command: String): Boolean = phoneLocal.media(command)
+    override fun goHome(): Boolean = phoneLocal.goHome()
+    override fun mainForegroundPackage(): String? = observeForeground()
+    override fun launcherPackage(): String? = phoneLocal.launcherPackage()
+
+    private fun observeForeground(): String? {
+        val root = service()?.rootInActiveWindow ?: return null
+        return try { root.packageName?.toString() } finally { root.recycle() }
+    }
+
+    override fun close() = phoneLocal.close()
+
+    private companion object {
+        const val MAX_NODES = 300
+        const val MAX_DEPTH = 32
+    }
+}

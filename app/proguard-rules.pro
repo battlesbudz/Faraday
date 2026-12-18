@@ -641,3 +641,6 @@
 # diagnostics boundaries as the operated-action types above.
 -keep class com.battlesbudz.jarvis.v2.recipes.** { *; }
 -keep interface com.battlesbudz.jarvis.v2.recipes.** { *; }
+# Vendored droid-mcp primitives + recipe door/accessibility service.
+-keep class io.droidmcp.** { *; }
+-keep interface io.droidmcp.** { *; }

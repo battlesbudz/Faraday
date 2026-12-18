@@ -219,6 +219,18 @@ dependencies {
     sherpaSdk("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.7@aar")
     implementation(files(sherpaDir.map { it.file("classes.jar") }).builtBy(extractSherpa))
     implementation(project(":phoneinference"))
+    // Vendored droid-mcp primitives (vendor/droid-mcp/VENDOR.md); only the
+    // recipe executor calls them, behind registry fences/class gates.
+    implementation(project(":vendor:droid-mcp:droid-mcp-core"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-accessibility"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-flashlight"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-settings"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-playback"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-clipboard"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-alarms"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-apps"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-intent"))
+    implementation(project(":vendor:droid-mcp:droid-mcp-notification-listener"))
     implementation("org.apache.commons:commons-compress:1.27.1")
     // Sandbox: pure-Java XZ decoder for the vendored rootfs installer
     // (org.tukaani:xz is public domain; see app/src/main/cpp/terminal/NOTICE.md).

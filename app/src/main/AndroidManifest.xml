@@ -96,6 +96,15 @@
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/screen_control_service" />
         </service>
+        <!-- Main-screen recipe executor (vendored droid-mcp base, Battles
+             2026-12-17 main-screen-first). Enabled by Battles in Settings >
+             Accessibility; recipes fail honestly until it is on. -->
+        <service android:name=".recipes.RecipeAccessibilityService" android:exported="true"
+            android:label="Faraday recipe control"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/droid_mcp_accessibility_config" />
+        </service>
         <service android:name=".perception.OperatedTreeAccessibilityService" android:exported="true"
             android:label="Faraday operated app observation"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">

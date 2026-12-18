@@ -1,0 +1,81 @@
+package com.battlesbudz.jarvis.v2.recipes
+
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecipeDoorTest {
+    private class FakeRunner : RecipeDoorRunner {
+        var lastRecipe: String? = null
+        var lastSlots: Map<String, String> = emptyMap()
+        var lastSurface: String? = null
+        override suspend fun run(
+            recipe: String, slots: Map<String, String>, surface: String,
+        ): RecipeRunResult {
+            lastRecipe = recipe; lastSlots = slots; lastSurface = surface
+            return RecipeRunResult(
+                RecipeOutcome.Verified("done"), listOf("run name=$recipe"))
+        }
+        override fun accessibilityConnected(): Boolean = true
+    }
+
+    private fun handler(runner: FakeRunner) = RecipeDoorHandler("secret-token", runner)
+    private val auth = mapOf("authorization" to "Bearer secret-token")
+
+    @Test fun unauthorizedIsRejectedAndNothingRuns() = runBlocking {
+        val runner = FakeRunner()
+        val reply = handler(runner).handle(
+            "POST", "/recipe", emptyMap(),
+            """{"recipe":"flashlight","slots":{"state":"on"}}""")
+        assertEquals(401, reply.status)
+        assertEquals(null, runner.lastRecipe)
+    }
+
+    @Test fun namedRecipeRunsWithTypedSlotsAndVerifiedJson() = runBlocking {
+        val runner = FakeRunner()
+        val reply = handler(runner).handle(
+            "POST", "/recipe", auth,
+            """{"recipe":"flashlight","slots":{"state":"on"},"request_id":"test1"}""")
+        assertEquals(200, reply.status)
+        val json = JSONObject(reply.json)
+        assertEquals("verified", json.getString("result"))
+        assertEquals("flashlight", json.getString("recipe"))
+        assertEquals("test1", json.getString("request_id"))
+        assertEquals("main", json.getString("surface"))
+        assertEquals("flashlight", runner.lastRecipe)
+        assertEquals(mapOf("state" to "on"), runner.lastSlots)
+        assertEquals("main", runner.lastSurface)
+    }
+
+    @Test fun unknownRecipeAndBadSlotsRejectedBeforeRunning() = runBlocking {
+        val runner = FakeRunner()
+        val unknown = handler(runner).handle(
+            "POST", "/recipe", auth, """{"recipe":"shell","slots":{}}""")
+        assertEquals(400, unknown.status)
+        assertEquals("rejected", JSONObject(unknown.json).getString("result"))
+        val badSlot = handler(runner).handle(
+            "POST", "/recipe", auth,
+            """{"recipe":"open-app","slots":{"app":"dialer"}}""")
+        assertEquals(400, badSlot.status)
+        val badSurface = handler(runner).handle(
+            "POST", "/recipe", auth,
+            """{"recipe":"ping","slots":{},"surface":"cloud"}""")
+        assertEquals(400, badSurface.status)
+        assertEquals(null, runner.lastRecipe)
+    }
+
+    @Test fun healthAndRecipesListOfferedOnly() = runBlocking {
+        val runner = FakeRunner()
+        val health = handler(runner).handle("GET", "/health", auth, "")
+        assertEquals(200, health.status)
+        assertTrue(JSONObject(health.json).getBoolean("accessibility_connected"))
+        val recipes = handler(runner).handle("GET", "/recipes", auth, "")
+        val names = JSONObject(recipes.json).getJSONArray("recipes")
+        assertEquals(9, names.length())
+        val send = (0 until names.length()).map { names.getJSONObject(it) }
+            .first { it.getString("name") == "send-message" }
+        assertEquals("C", send.getString("class"))
+    }
+}

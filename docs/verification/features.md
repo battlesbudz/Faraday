@@ -7887,3 +7887,22 @@ Device proof is still owed per recipe on Battles's Fold 6; MacroDroid
 proofs do not transfer. Publish is gated off for this branch in CI
 until build 2330 (app-control) clears Battles's device test, so no APK
 jumps the queue.
+
+Direction change (Battles confirmed 2026-12-17): main/forefront screen
+first, operated display later. droid-mcp SDK modules (Apache-2.0,
+stixez/droid-mcp @ 68ce8b88, v0.19.0) are vendored under
+vendor/droid-mcp/ as executor primitives (core stripped to tool types —
+no Ktor MCP transport, generic tools never exposed; accessibility,
+flashlight, settings, playback, clipboard, alarms, apps, intent,
+notification-listener full src/main, toolchain-adapted to AGP 8.7.3 /
+Kotlin 2.3.21 / compileSdk 35, permission-trimmed; see VENDOR.md).
+MainScreenRecipeDevice runs recipes on the main screen through those
+primitives behind the same registry fences/classes/class-C gate;
+run_recipe now defaults to the main screen, surface="operated" keeps
+the virtual-display session for the later target. A token-gated local
+recipe door (settings toggle, port 18771, POST /recipe named recipe +
+typed slots -> verified JSON, GET /health, GET /recipes) lets Scout
+push commands skipping Gemma; Gemma picks recipe+slots later through
+the same executor. play-music follows the proven v12 flow (deep-link
+search, first result row by bounds, "Play playlist" identity click, no
+trailing media Play).
