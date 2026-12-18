@@ -34,8 +34,13 @@ object OperatedTaskFormation {
         // "Open YouTube and search for lofi beats" — the multi-step app task
         // that must run the operated loop (launch -> observe -> tap search ->
         // type -> submit -> observe), never a single open_app tool call.
-        Regex("(?i)^(?:open|launch|start)\\s+(?:up\\s+)?(?:the\\s+)?(.+?)\\s*(?:,\\s*)?(?:and\\s+then\\s+|then\\s+|and\\s+)(?:search|look\\s+up|find)(?:\\s+for)?\\s+(.+)$"),
+        // "Open YouTube and play low-fi beats" (build 2330 turn 1) routes to
+        // the same operated search loop: it searches for the named thing in
+        // the app and reports what it saw; it never claims playback it did
+        // not verify.
+        Regex("(?i)^(?:open|launch|start)\\s+(?:up\\s+)?(?:the\\s+)?(.+?)\\s*(?:,\\s*)?(?:and\\s+then\\s+|then\\s+|and\\s+)(?:(?:search|look\\s+up|find)(?:\\s+for)?|play(?:\\s+me)?)\\s+(.+)$"),
         Regex("(?i)^(?:search|look\\s+up|find)\\s+(?:for\\s+)?(.+?)\\s+(?:in|on|inside)\\s+(?:the\\s+)?(.+)$"),
+        Regex("(?i)^play\\s+(?:me\\s+)?(.+?)\\s+(?:in|on|inside)\\s+(?:the\\s+)?(.+)$"),
     )
 
     fun form(text: String): OperatedTaskRequest? {

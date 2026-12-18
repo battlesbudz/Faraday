@@ -111,6 +111,27 @@ class OperatedTaskFormationTest {
         ).forEach { assertNull("$it", OperatedTaskFormation.form(it)?.takeIf { f -> f.kind == OperatedTaskRequest.Kind.APP_SEARCH }) }
     }
 
+    @Test fun formsOpenAndPlayAsOperatedSearch() {
+        // Build 2330 turn 1: "Open YouTube and play low-fi beats" was
+        // rejected by the single-action planner and never reached the loop.
+        val formed = OperatedTaskFormation.form("Open YouTube and play low-fi beats")!!
+        assertEquals(OperatedTaskRequest.Kind.APP_SEARCH, formed.kind)
+        assertEquals("YouTube", formed.appName)
+        assertEquals("low-fi beats", formed.query)
+        assertEquals("lofi beats", OperatedTaskFormation.form(
+            "play lofi beats on YouTube")?.query)
+        assertEquals("YouTube", OperatedTaskFormation.form(
+            "play lofi beats on YouTube")?.appName)
+        assertEquals("lofi beats", OperatedTaskFormation.form(
+            "open Spotify and play me lofi beats")?.query)
+        listOf(
+            "don't open YouTube and play lofi beats",
+            "should I open YouTube and play lofi beats?",
+            "open YouTube and play",
+            "I play lofi beats on YouTube every day",
+        ).forEach { assertNull("$it", OperatedTaskFormation.form(it)?.takeIf { f -> f.kind == OperatedTaskRequest.Kind.APP_SEARCH }) }
+    }
+
     private fun verdict(label: String, intended: Boolean) = FrontDoorVerdict(
         FrontDoorDecision(label, .8, .1, .1, toolsOffered = intended, actIntended = intended,
             discussionConfident = false, vetoConfident = false, windowUpgraded = false),
