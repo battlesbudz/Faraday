@@ -190,6 +190,42 @@ private class ShellContext(base: Context) : ContextWrapper(base) {
     }
 }
 
+/**
+ * Virtual-display flags for a shell-owned display that hosts another app.
+ * The hidden constants are defined locally the way scrcpy's shell server
+ * defines them. PUBLIC + OWN_CONTENT_ONLY alone leave the display
+ * untrusted: no own focus for the search field/IME, no system windows, and
+ * content that can migrate to the main display when the operated display is
+ * released at task end. TRUSTED/OWN_FOCUS and friends are what let the
+ * operated app actually run, take focus, and be destroyed with the display
+ * instead of landing on Battles's screen.
+ */
+internal object OperatedDisplayFlags {
+    // Hidden DisplayManager constants (values from AOSP DisplayManager.java).
+    const val SUPPORTS_TOUCH = 1 shl 6
+    const val ROTATES_WITH_CONTENT = 1 shl 7
+    const val DESTROY_CONTENT_ON_REMOVAL = 1 shl 8
+    const val SHOULD_SHOW_SYSTEM_DECORATIONS = 1 shl 9
+    const val TRUSTED = 1 shl 10
+    const val OWN_DISPLAY_GROUP = 1 shl 11
+    const val ALWAYS_UNLOCKED = 1 shl 12
+    const val TOUCH_FEEDBACK_DISABLED = 1 shl 13
+    const val OWN_FOCUS = 1 shl 14
+    const val DEVICE_DISPLAY_GROUP = 1 shl 15
+
+    fun forSdk(sdkInt: Int): Int {
+        var flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+            SUPPORTS_TOUCH or ROTATES_WITH_CONTENT or
+            DESTROY_CONTENT_ON_REMOVAL or SHOULD_SHOW_SYSTEM_DECORATIONS
+        if (sdkInt >= 33) flags = flags or TRUSTED or OWN_DISPLAY_GROUP or
+            ALWAYS_UNLOCKED or TOUCH_FEEDBACK_DISABLED
+        if (sdkInt >= 34) flags = flags or OWN_FOCUS or DEVICE_DISPLAY_GROUP
+        return flags
+    }
+}
+
 /** Shell-side enforcement duplicates the charter's closed AIDL and A7 symbolic permission set. */
 internal class ShellPrivilegeBackend(private val context: Context, private val appPackage: String, private val appUid: Int) {
     private val displays = ConcurrentHashMap<Int, android.hardware.display.VirtualDisplay>()
@@ -198,15 +234,39 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
     fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int): Int {
         require(name.isNotBlank() && width in 1..8192 && height in 1..8192 && densityDpi in 1..1000)
         // The display surface comes from an ImageReader retained for the display's
-        // lifetime (Mika's AgentDisplay route). VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH
-        // is a hidden constant (1 shl 6); Mika defines it locally the same way.
+        // lifetime (Mika's AgentDisplay route).
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-        val display = context.getSystemService(DisplayManager::class.java).createVirtualDisplay(name, width, height, densityDpi, reader.surface,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or (1 shl 6))
+        val display = try {
+            shellDisplayManager().createVirtualDisplay(name, width, height, densityDpi, reader.surface,
+                OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT))
+        } catch (failure: Throwable) {
+            reader.close()
+            System.err.println("faraday-helper stage=create-virtual-display-failed ${failure.javaClass.name}: ${failure.message}")
+            throw failure
+        }
         if (display == null) { reader.close(); return -1 }
         displays[display.display.displayId] = display
         displayReaders[display.display.displayId] = reader
+        System.err.println("faraday-helper stage=create-virtual-display-ok displayId=${display.display.displayId}")
         return display.display.displayId
+    }
+
+    /**
+     * DisplayManager must be bound to the shell-identity context itself.
+     * context.getSystemService(DisplayManager::class.java) delegates through
+     * ContextWrapper to the base system context, so the manager reports the
+     * "android" package (uid 1000) while this process runs as shell (uid
+     * 2000); DisplayManagerService then rejects creation with
+     * "packageName must match the owner uid" (build 2330 device evidence).
+     * Constructing DisplayManager directly with the wrapper makes it report
+     * com.android.shell, which matches the calling uid. This is the same
+     * construction scrcpy's shell server uses.
+     */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    private fun shellDisplayManager(): DisplayManager {
+        val constructor = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
+        constructor.isAccessible = true
+        return constructor.newInstance(context)
     }
     fun releaseVirtualDisplay(displayId: Int) {
         frameCache.invalidate(displayId)

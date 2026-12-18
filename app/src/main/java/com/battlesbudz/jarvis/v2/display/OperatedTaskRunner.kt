@@ -105,12 +105,20 @@ class OperatedTaskRunner(
         }
         checkpoint()
         val (width, height, dpi) = screenSize()
+        diagnostics("Operated task creating display app=${request.appName} package=$packageName")
         val identity = try { display.create(taskId, request.appName, width, height, dpi) }
-        catch (failure: IllegalStateException) { return OperatedTaskOutcome.Failed(failure.message ?: "The app-control helper is unavailable. The task stopped.") }
+        catch (failure: IllegalStateException) {
+            return OperatedTaskOutcome.Failed(failure.message ?: "The app-control helper is unavailable. The task stopped.")
+        } catch (failure: Exception) {
+            return OperatedTaskOutcome.Failed("Operated display creation failed: ${failure.message ?: failure.javaClass.simpleName}")
+        }
         if (identity.displayId <= 0) return OperatedTaskOutcome.Failed("The helper returned an invalid operated display.")
         OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
         checkpoint()
-        if (!launcher.launch(packageName, identity)) return OperatedTaskOutcome.Failed("The $packageName app did not launch on the operated display.")
+        val launched = try { launcher.launch(packageName, identity) } catch (failure: Exception) {
+            return OperatedTaskOutcome.Failed("Launch on the operated display failed: ${failure.message ?: failure.javaClass.simpleName}")
+        }
+        if (!launched) return OperatedTaskOutcome.Failed("The $packageName app did not launch on the operated display.")
         var observation = observe(identity) ?: return OperatedTaskOutcome.Failed("No focused app window was observed on the operated display.")
         if (observation.foregroundPackage != packageName)
             return OperatedTaskOutcome.Failed("The operated display showed ${observation.foregroundPackage}, not $packageName.")
@@ -225,15 +233,21 @@ class OperatedTaskRunner(
         }
         checkpoint()
         val (width, height, dpi) = screenSize()
+        diagnostics("Operated search creating display app=${request.appName} package=$packageName query=$query")
         val identity = try { display.create(activeTaskId.orEmpty(), request.appName, width, height, dpi) }
         catch (failure: IllegalStateException) {
             return OperatedTaskOutcome.Failed(failure.message ?: "The app-control helper is unavailable. The task stopped.")
+        } catch (failure: Exception) {
+            return OperatedTaskOutcome.Failed("Operated display creation failed: ${failure.message ?: failure.javaClass.simpleName}")
         }
         if (identity.displayId <= 0) return OperatedTaskOutcome.Failed("The helper returned an invalid operated display.")
         OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
         checkpoint()
         diagnostics("Operated search start app=${request.appName} package=$packageName query=$query display=${identity.displayId}")
-        if (!launcher.launch(packageName, identity))
+        val launched = try { launcher.launch(packageName, identity) } catch (failure: Exception) {
+            return OperatedTaskOutcome.Failed("Launch on the operated display failed: ${failure.message ?: failure.javaClass.simpleName}")
+        }
+        if (!launched)
             return OperatedTaskOutcome.Failed("The ${request.appName} app did not launch on the operated display.")
         var observation = observeUntilForeground(identity, packageName)
             ?: return OperatedTaskOutcome.Failed("No focused ${request.appName} window was observed on the operated display.")

@@ -13,14 +13,15 @@ fun interface OperatedAppLauncher {
 
 class AndroidOperatedAppLauncher(private val context: Context) : OperatedAppLauncher {
     override fun launch(packageName: String, identity: OperatedDisplayIdentity): Boolean {
-        return try {
-            require(identity.displayId > 0)
-            val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val options = ActivityOptions.makeBasic().setLaunchDisplayId(identity.displayId)
-            context.startActivity(intent, options.toBundle())
-            true
-        } catch (_: Exception) { false }
+        // Failures propagate with their real message: swallowing them here
+        // turned every launch rejection into an unexplained "did not launch"
+        // in diagnostics. The runner turns the exception into the outcome.
+        require(identity.displayId > 0)
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val options = ActivityOptions.makeBasic().setLaunchDisplayId(identity.displayId)
+        context.startActivity(intent, options.toBundle())
+        return true
     }
 }
 
