@@ -118,7 +118,7 @@ class RecipeEngineTest {
         assertTrue(RecipeValidator.validate(yt.copy(provenAgainst = null)).any { "proven_against" in it })
     }
 
-    @Test fun jsonImportParsesRegistryShapeAndRejectsUnknownFields() {
+    @Test fun jsonImportParsesRegistryShapeAndIgnoresUnknownFields() {
         val json = """
             {"name":"flashlight","version":2,"title":"Torch","class":"B","status":"draft",
              "idempotency":"safe_to_repeat","on_failure":"escalate",
@@ -131,9 +131,53 @@ class RecipeEngineTest {
         val parsed = RecipeJson.parse(json)
         assertTrue(parsed is RecipeJson.Result.Parsed)
         val withUnknown = json.replace("\"title\"", "\"bogus\":1,\"title\"")
-        assertTrue(RecipeJson.parse(withUnknown) is RecipeJson.Result.Rejected)
+        assertTrue(RecipeJson.parse(withUnknown) is RecipeJson.Result.Parsed)
         val classCNoApproval = json.replace("\"class\":\"B\"", "\"class\":\"C\"")
         assertTrue(RecipeJson.parse(classCNoApproval) is RecipeJson.Result.Rejected)
+    }
+
+    @Test fun importAcceptsPlayMusicShapeAndRejectsUnsafeSteps() {
+        val playMusic = """
+            {"name":"play-music-test","version":1,"title":"Play Spotify search result",
+             "class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate",
+             "approval":{"required":false,"per_action":false},
+             "inputs":{"query":{"type":"string","required":true,"max_length":100}},
+             "derived_inputs":{"query_urlencoded":{"from":"query","transform":"url_encode"}},
+             "steps":[{"launch_app":"spotify"},{"wait_seconds":8},{"press_back":{"surface":"com.spotify.music"}},
+               {"intent_view":{"package":"com.spotify.music","uri":"https://open.spotify.com/search/{query_urlencoded}"}},
+               {"ui_click":{"target":"spotify-first-result-row"}},
+               {"ui_click":{"target":"spotify-playlist-play-button"}}],
+             "verify":[{"manual":"Battles confirms playback"}]}
+        """.trimIndent()
+        assertTrue(RecipeImport.validate(playMusic) is RecipeImport.Validation.Accepted)
+        val classBMessage = playMusic.replace("\"steps\":[", "\"steps\":[{\"send_message\":true},")
+        assertTrue(RecipeImport.validate(classBMessage) is RecipeImport.Validation.Rejected)
+        val badTarget = playMusic.replace("spotify-first-result-row", "arbitrary-screen-node")
+        assertTrue(RecipeImport.validate(badTarget) is RecipeImport.Validation.Rejected)
+    }
+
+    @Test fun importedRecipeInterpreterRunsTorchAndWaitSteps() = runBlocking {
+        val json = """
+            {"name":"imported-torch","version":1,"title":"Imported torch",
+             "class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate",
+             "approval":{"required":false,"per_action":false},
+             "inputs":{"state":{"type":"string","required":true,"max_length":6,"enum":["on","off"]}},
+             "steps":[{"torch":"{state}"},{"wait_seconds":0}],
+             "verify":[{"manual":"Torch readback"}]}
+        """.trimIndent()
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice()
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe))
+            .run(recipe.name, mapOf("state" to "on"))
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertTrue(device.torch)
+        assertTrue(result.evidence.any { "imported_step=0" in it })
+    }
+
+    @Test fun importVersionAllowsEqualOrHigherAndRejectsDowngrade() {
+        assertEquals(null, recipeImportVersionError("x", 4, 4, 3))
+        assertEquals(null, recipeImportVersionError("x", 5, 4, 4))
+        assertTrue(recipeImportVersionError("x", 3, 4, 2)!!.contains("below active version 4"))
     }
 
     @Test fun inputValidationRejectsUnknownMissingEnumAndControlChars() {

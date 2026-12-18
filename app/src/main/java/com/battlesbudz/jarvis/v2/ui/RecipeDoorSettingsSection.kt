@@ -10,13 +10,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import com.battlesbudz.jarvis.v2.JarvisRuntime
 import com.battlesbudz.jarvis.v2.recipes.RecipeAccessibilityService
 import com.battlesbudz.jarvis.v2.recipes.RecipeDoorSettings
+import com.battlesbudz.jarvis.v2.recipes.RecipeImportStore
+import com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry
 import io.droidmcp.accessibility.AccessibilityServiceHolder
 import kotlinx.coroutines.delay
 
@@ -31,6 +36,28 @@ import kotlinx.coroutines.delay
 internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Unit = {}) {
     val context = LocalContext.current
     var refresh by remember { mutableIntStateOf(0) }
+    var importMessage by remember { mutableStateOf("") }
+    val recipeImportStore = remember(context) { RecipeImportStore(context.applicationContext) }
+    val importedRecipes = remember(refresh) {
+        mergedRecipeRegistry(recipeImportStore.loadAll()).filter { it.source == "imported" }
+    }
+    val recipeFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val result = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Could not read selected file")
+            }.fold(
+                onSuccess = recipeImportStore::importRecipe,
+                onFailure = { com.battlesbudz.jarvis.v2.recipes.RecipeImportResult(errors = listOf(it.message ?: "Could not read file")) },
+            )
+            importMessage = if (result.imported) "Imported ${result.name} v${result.version}; it is available immediately."
+                else "Recipe rejected: ${result.errors.joinToString("; ")}"
+            refresh++
+            JarvisRuntime.get(context.applicationContext).refreshRecipeDoor()
+        }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             delay(2_000)
@@ -80,6 +107,16 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
                 "Token: ${RecipeDoorSettings.token(context)}",
                 style = MaterialTheme.typography.bodySmall)
         }
+        Text("Imported recipes hot-load without an APK rebuild or restart. Class C still needs exact approval.",
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(enabled = enabled, onClick = { recipeFilePicker.launch(arrayOf("application/json", "text/plain")) }) {
+            Text("Import recipe file")
+        }
+        if (importedRecipes.isNotEmpty()) {
+            Text("Imported: ${importedRecipes.joinToString { "${it.name} v${it.version}" }}",
+                style = MaterialTheme.typography.bodySmall)
+        }
+        if (importMessage.isNotBlank()) Text(importMessage, style = MaterialTheme.typography.bodySmall)
         Text(
             when {
                 accessibilityConnected -> "Faraday recipe control accessibility: on (connected)"

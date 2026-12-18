@@ -75,7 +75,7 @@ class PhoneLocalControls(private val context: Context) : AutoCloseable {
         val manager = audio() ?: return false
         val adjustment = if (direction == "up") AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
         return runCatching {
-            manager.adjustStreamVolume(AudioManager.STREAM_MUSIC, adjustment, 0); true
+            manager.adjustVolume(adjustment, 0); true
         }.getOrDefault(false)
     }
 

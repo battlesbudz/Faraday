@@ -1,0 +1,154 @@
+package com.battlesbudz.jarvis.v2.recipes
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+
+/** Validated import boundary for portable registry JSON recipe files. */
+object RecipeImport {
+    data class Imported(val recipe: Recipe)
+    data class Rejected(val errors: List<String>)
+
+    private val executableSteps = setOf(
+        "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
+        "click_text", "torch", "volume_step", "brightness", "go_home",
+        "media_control", "write_audit", "open_thread", "focus_field",
+        "type_text", "send_message",
+    )
+    private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
+
+    fun parse(json: String): Imported? = when (val result = validate(json)) {
+        is Validation.Accepted -> result.recipe.let(::Imported)
+        is Validation.Rejected -> null
+    }
+
+    sealed interface Validation {
+        data class Accepted(val recipe: Recipe) : Validation
+        data class Rejected(val errors: List<String>) : Validation
+    }
+
+    fun validate(json: String): Validation {
+        val parsed = when (val result = RecipeJson.parse(json)) {
+            is RecipeJson.Result.Parsed -> result.recipe
+            is RecipeJson.Result.Rejected -> return Validation.Rejected(result.errors)
+        }
+        val errors = mutableListOf<String>()
+        parsed.steps.forEachIndexed { index, step ->
+            if (step.type !in executableSteps) errors += "step $index: '${step.type}' is not supported by the import interpreter"
+            when (step.type) {
+                "ui_click" -> if (step.fields["target"] !in uiTargets)
+                    errors += "step $index: ui_click target must be one of ${uiTargets.sorted()}"
+                "wait_seconds" -> {
+                    val seconds = (step.fields["value"] ?: step.fields["seconds"])?.toDoubleOrNull()
+                    if (seconds == null || seconds < 0 || seconds > 30)
+                        errors += "step $index: wait_seconds must be between 0 and 30"
+                }
+                "intent_view" -> {
+                    val packageName = step.fields["package"].orEmpty()
+                    if (!allowedPackageValue(parsed, packageName, RecipeFences.LAUNCHABLE_PACKAGES))
+                        errors += "step $index: intent_view package is not allowlisted"
+                    if (step.fields["uri"].isNullOrBlank()) errors += "step $index: intent_view needs uri"
+                }
+                "launch_app" -> {
+                    val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
+                    val launchValues = RecipeFences.LAUNCHABLE_PACKAGES + RecipeFences.APP_PACKAGES.keys
+                    if (!allowedPackageValue(parsed, value, launchValues))
+                        errors += "step $index: launch_app value is not allowlisted"
+                }
+                "press_back" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], RecipeFences.PRESS_BACK_SURFACES))
+                    errors += "step $index: press_back surface is not allowlisted"
+                "click_text" -> {
+                    val surface = step.fields["surface"]
+                    if (!allowedSurfaceValue(parsed, surface, RecipeFences.CLICK_TEXT_SURFACES))
+                        errors += "step $index: click_text surface is not allowlisted"
+                    val text = step.fields["text"]
+                    if (text != null && !text.startsWith("{") &&
+                        !(surface == "com.spotify.music" && text in RecipeFences.SPOTIFY_CLICK_TEXTS))
+                        errors += "step $index: click_text must use an allowlisted exact text"
+                }
+                "open_thread", "focus_field", "send_message" -> if (!allowedSurfaceValue(
+                    parsed, step.fields["surface"], RecipeFences.SEND_SURFACES))
+                    errors += "step $index: ${step.type} surface is not allowlisted"
+                "type_text" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], RecipeFences.TYPE_SURFACES))
+                    errors += "step $index: type_text surface is not allowlisted"
+            }
+            if (step.type == "send_message" && (parsed.recipeClass != RecipeClass.C ||
+                    !parsed.approvalRequired || !parsed.approvalPerAction))
+                errors += "step $index: send_message requires class C and required per-action approval"
+        }
+        if (parsed.steps.any { it.type == "send_message" } && parsed.recipeClass != RecipeClass.C)
+            errors += "send_message recipes must be class C with required per-action approval"
+        if (parsed.steps.any { it.type == "send_message" }) {
+            val requiredSendInputs = setOf("surface", "recipient", "text", "dedupe_key")
+            val missing = requiredSendInputs - parsed.inputs.map { it.name }.toSet()
+            if (missing.isNotEmpty()) errors += "send_message recipe is missing required inputs: ${missing.sorted()}"
+        }
+        return if (errors.isEmpty()) Validation.Accepted(parsed) else Validation.Rejected(errors.distinct())
+    }
+
+    private fun allowedPackageValue(recipe: Recipe, value: String, allowed: Set<String>): Boolean {
+        return if (value.startsWith("{") && value.endsWith("}")) {
+            val inputName = value.substring(1, value.length - 1)
+            val enum = recipe.input(inputName)?.enumValues ?: recipe.derivedInputs
+                .firstOrNull { it.name == inputName && it.transform == "app_package" }
+                ?.let { derived -> recipe.input(derived.from)?.enumValues?.mapNotNull(RecipeFences.APP_PACKAGES::get) }
+                ?: return false
+            enum.isNotEmpty() && enum.all { it in allowed }
+        } else value in allowed
+    }
+
+    private fun allowedSurfaceValue(recipe: Recipe, value: String?, allowed: Set<String>): Boolean =
+        value != null && allowedPackageValue(recipe, value, allowed)
+}
+
+data class RecipeImportResult(val name: String? = null, val version: Int? = null, val errors: List<String> = emptyList()) {
+    val imported: Boolean get() = name != null && errors.isEmpty()
+}
+
+fun recipeImportVersionError(name: String, version: Int, bundledVersion: Int, importedVersion: Int): String? {
+    val active = maxOf(bundledVersion, importedVersion)
+    return if (version < active) "version $version is below active version $active for $name" else null
+}
+
+/** Filesystem-backed imports survive APK updates and are visible on the next registry read. */
+class RecipeImportStore(context: Context) {
+    private val directory = File(context.filesDir, "recipes-imported")
+
+    @Synchronized fun loadAll(): List<Recipe> = directory.listFiles()
+        .orEmpty().filter { it.isFile && it.extension.equals("json", true) }
+        .mapNotNull { file -> runCatching { RecipeImport.parse(file.readText())?.recipe }.getOrNull() }
+        .sortedWith(compareBy<Recipe> { it.name }.thenBy { it.version })
+
+    @Synchronized fun importRecipe(jsonText: String): RecipeImportResult {
+        val recipe = when (val result = RecipeImport.validate(jsonText)) {
+            is RecipeImport.Validation.Accepted -> result.recipe
+            is RecipeImport.Validation.Rejected -> return RecipeImportResult(errors = result.errors)
+        }
+        val bundledVersion = RecipeRegistry.all.firstOrNull { it.name == recipe.name }?.version ?: 0
+        val importedVersion = loadAll().filter { it.name == recipe.name }.maxOfOrNull { it.version } ?: 0
+        recipeImportVersionError(recipe.name, recipe.version, bundledVersion, importedVersion)?.let {
+            return RecipeImportResult(errors = listOf(it))
+        }
+        if (!directory.exists() && !directory.mkdirs())
+            return RecipeImportResult(errors = listOf("could not create imported recipes directory"))
+        val target = File(directory, "${recipe.name}-v${recipe.version}.json")
+        val temp = File(directory, target.name + ".tmp")
+        return try {
+            temp.writeText(jsonText)
+            if (!temp.renameTo(target)) { temp.copyTo(target, overwrite = true); temp.delete() }
+            RecipeImportResult(recipe.name, recipe.version)
+        } catch (failure: Exception) {
+            temp.delete()
+            RecipeImportResult(errors = listOf("could not store recipe: ${failure.message ?: "I/O error"}"))
+        }
+    }
+}
+
+fun mergedRecipeRegistry(imported: List<Recipe>): List<Recipe> {
+    val bundledByName = RecipeRegistry.all.associateBy { it.name }
+    val importsByName = imported.filter { it.status != RecipeStatus.BROKEN }.groupBy { it.name }
+        .mapValues { (_, versions) -> versions.maxBy { it.version } }
+        .filter { (name, recipe) -> recipe.version >= (bundledByName[name]?.version ?: 0) }
+    return (RecipeRegistry.all.filter { it.name !in importsByName } + importsByName.values)
+        .sortedBy { it.name }
+}

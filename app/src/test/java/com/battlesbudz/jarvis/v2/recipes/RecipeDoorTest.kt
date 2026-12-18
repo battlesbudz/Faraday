@@ -19,6 +19,7 @@ class RecipeDoorTest {
                 RecipeOutcome.Verified("done"), listOf("run name=$recipe"))
         }
         override fun accessibilityConnected(): Boolean = true
+        override suspend fun importRecipe(jsonText: String) = RecipeImportResult("imported-demo", 2)
     }
 
     private fun handler(runner: FakeRunner) = RecipeDoorHandler("secret-token", runner)
@@ -78,5 +79,15 @@ class RecipeDoorTest {
         val send = (0 until names.length()).map { names.getJSONObject(it) }
             .first { it.getString("name") == "send-message" }
         assertEquals("C", send.getString("class"))
+        assertEquals("bundled", send.getString("source"))
+        assertTrue(send.has("version"))
+    }
+
+    @Test fun importEndpointAcceptsRecipeObject() = runBlocking {
+        val reply = handler(FakeRunner()).handle("POST", "/recipes/import", auth,
+            """{"recipe":{"name":"ignored by fake"}}""")
+        assertEquals(200, reply.status)
+        assertEquals("imported", JSONObject(reply.json).getString("result"))
+        assertEquals("imported-demo", JSONObject(reply.json).getString("name"))
     }
 }

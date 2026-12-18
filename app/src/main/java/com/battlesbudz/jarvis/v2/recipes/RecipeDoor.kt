@@ -70,6 +70,9 @@ interface RecipeDoorRunner {
     suspend fun run(recipe: String, slots: Map<String, String>, surface: String): RecipeRunResult
     fun accessibilityConnected(): Boolean
     fun accessibilityEnabled(): Boolean = accessibilityConnected()
+    fun listRecipes(): List<Recipe> = RecipeRegistry.offered
+    suspend fun importRecipe(jsonText: String): RecipeImportResult =
+        RecipeImportResult(errors = listOf("recipe import is unavailable"))
 }
 
 class RecipeDoorHandler(
@@ -89,11 +92,13 @@ class RecipeDoorHandler(
                 .put("result", "ok")
                 .put("accessibility_connected", runner.accessibilityConnected())
                 .put("accessibility_enabled", runner.accessibilityEnabled())
-                .put("recipes", RecipeRegistry.offered.map { it.name })
+                .put("recipes", runner.listRecipes().filter { it.status != RecipeStatus.BROKEN }.map { it.name })
+                .put("recipe_entries", recipeEntries())
                 .toString())
             method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
+            method == "POST" && path == "/recipes/import" -> importRecipe(body)
             method == "POST" && path == "/recipe" -> runRecipe(body)
-            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, or POST /recipe."))
+            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
         }
     }
 
@@ -117,10 +122,10 @@ class RecipeDoorHandler(
         if (surface !in setOf("main", "operated"))
             return Reply(400, rejectedJson(recipeName, requestId,
                 "Surface must be \"main\" or \"operated\"."))
-        val recipe = RecipeRegistry.find(recipeName)
+        val recipe = runner.listRecipes().firstOrNull { it.name == recipeName }
             ?: return Reply(400, rejectedJson(recipeName, requestId,
                 "Unknown recipe '$recipeName'. Known recipes: " +
-                    RecipeRegistry.offered.joinToString { it.name } + "."))
+                    runner.listRecipes().joinToString { it.name } + "."))
         if (recipe.status == RecipeStatus.BROKEN)
             return Reply(400, rejectedJson(recipeName, requestId,
                 "Recipe $recipeName is marked broken and is not offered."))
@@ -163,8 +168,13 @@ class RecipeDoorHandler(
     }
 
     private fun recipesJson(): String {
+        val recipes = recipeEntries()
+        return JSONObject().put("result", "ok").put("recipes", recipes).toString()
+    }
+
+    private fun recipeEntries(): JSONArray {
         val recipes = JSONArray()
-        RecipeRegistry.offered.forEach { recipe ->
+        runner.listRecipes().filter { it.status != RecipeStatus.BROKEN }.forEach { recipe ->
             val slots = JSONArray()
             recipe.inputs.forEach { input ->
                 slots.put(JSONObject()
@@ -176,12 +186,28 @@ class RecipeDoorHandler(
             recipes.put(JSONObject()
                 .put("name", recipe.name)
                 .put("version", recipe.version)
+                .put("source", recipe.source)
                 .put("title", recipe.title)
                 .put("class", recipe.recipeClass.name)
                 .put("status", recipe.status.name.lowercase())
                 .put("slots", slots))
         }
-        return JSONObject().put("result", "ok").put("recipes", recipes).toString()
+        return recipes
+    }
+
+    private suspend fun importRecipe(body: String): Reply {
+        val text = try {
+            val root = JSONObject(body)
+            (root.optJSONObject("recipe") ?: root).toString()
+        } catch (_: Exception) {
+            return Reply(400, JSONObject().put("result", "rejected")
+                .put("errors", JSONArray().put("body must be a recipe JSON object")).toString())
+        }
+        val result = runner.importRecipe(text)
+        return if (result.imported) Reply(200, JSONObject().put("result", "imported")
+            .put("name", result.name).put("version", result.version).toString())
+        else Reply(400, JSONObject().put("result", "rejected")
+            .put("errors", JSONArray(result.errors)).toString())
     }
 
     private fun rejectedJson(recipe: String, requestId: String, message: String): String =

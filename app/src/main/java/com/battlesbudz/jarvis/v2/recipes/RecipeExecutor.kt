@@ -146,7 +146,8 @@ class RecipeExecutor(
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
         val outcome = try {
-            when (recipe.name) {
+            if (recipe.source == "imported") executeImported(recipe, values, validated.derived)
+            else when (recipe.name) {
                 "open-app" -> openApp(values, validated.derived)
                 "youtube-search" -> youtubeSearch(values, validated.derived)
                 "flashlight" -> flashlight(values)
@@ -169,6 +170,132 @@ class RecipeExecutor(
     private fun finish(outcome: RecipeOutcome): RecipeRunResult {
         log("outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
         return RecipeRunResult(outcome, evidence.toList())
+    }
+
+    /** Imported recipes are data interpreted through the same narrow device API.
+     * A class-C send delegates the complete proven composite so approval,
+     * dedupe and post-approval re-verification stay one indivisible path. */
+    private suspend fun executeImported(
+        recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
+    ): RecipeOutcome {
+        if (recipe.steps.any { it.type == "send_message" })
+            return sendMessage(recipe, values + derived)
+        var readbackVerified = false
+        val slots = values + derived
+        fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
+            .replace(value) { slots[it.groupValues[1]] ?: "" }
+        for ((index, step) in recipe.steps.withIndex()) {
+            val fields = step.fields.mapValues { expand(it.value) }
+            val outcome = when (step.type) {
+                "launch_app" -> {
+                    val raw = fields["value"] ?: fields["app"] ?: fields["package"].orEmpty()
+                    val packageName = RecipeFences.APP_PACKAGES[raw.lowercase()] ?: raw
+                    val label = RecipeFences.APP_LABELS[raw.lowercase()] ?: raw
+                    val failure = launchVerified(packageName, label)
+                    if (failure == null) { readbackVerified = true; RecipeOutcome.Verified("Opened $label and verified it in the foreground.") }
+                    else failure
+                }
+                "wait_seconds" -> {
+                    val seconds = (fields["value"] ?: fields["seconds"])?.toDoubleOrNull()
+                        ?: return RecipeOutcome.Failed("Imported step $index has invalid wait_seconds.")
+                    if (seconds !in 0.0..30.0) return RecipeOutcome.Failed("Imported step $index wait_seconds is outside 0..30.")
+                    sleeper((seconds * 1000).toLong())
+                    RecipeOutcome.DispatchedUnverified("Waited ${seconds}s.")
+                }
+                "press_back" -> {
+                    val surface = fields["surface"].orEmpty()
+                    if (surface !in RecipeFences.PRESS_BACK_SURFACES)
+                        return RecipeOutcome.Blocked("Imported press_back surface is not allowlisted.")
+                    val foreground = device.observe()?.foregroundPackage
+                    if (foreground != surface && foreground != device.launcherPackage())
+                        return RecipeOutcome.Failed("Press-back surface changed to $foreground; stopped.")
+                    val sent = device.key(RecipeKey.BACK)
+                    val normalizedExit = foreground == device.launcherPackage() ||
+                        (!sent && device.observe()?.foregroundPackage == device.launcherPackage())
+                    log("imported_step=$index press_back accepted=$sent")
+                    if (!sent && !normalizedExit) RecipeOutcome.Failed("Back was not accepted.")
+                    else RecipeOutcome.DispatchedUnverified("Pressed back; an exited surface is normalized.")
+                }
+                "intent_view" -> {
+                    val pkg = fields["package"].orEmpty()
+                    if (pkg !in RecipeFences.LAUNCHABLE_PACKAGES)
+                        return RecipeOutcome.Blocked("Imported intent package is not allowlisted.")
+                    val uri = fields["uri"].orEmpty()
+                    if (uri.isBlank() || !device.intentView(pkg, uri)) RecipeOutcome.Failed("VIEW intent was not accepted.")
+                    else if (device.observe()?.foregroundPackage == pkg) { readbackVerified = true; RecipeOutcome.Verified("Intent target foreground verified.") }
+                    else RecipeOutcome.Failed("Intent target did not reach the foreground.")
+                }
+                "ui_click" -> {
+                    val observation = device.observe() ?: return RecipeOutcome.Failed("UI tree unavailable at imported step $index.")
+                    if (observation.foregroundPackage != "com.spotify.music")
+                        return RecipeOutcome.Failed("Spotify is not foreground for imported UI selection.")
+                    val target = fields["target"]
+                    val node = when (target) {
+                        "spotify-first-result-row" -> firstResultRow(observation, values["query"].orEmpty())
+                        "spotify-playlist-play-button" -> playlistPlayButton(observation)
+                        else -> return RecipeOutcome.Blocked("Imported ui_click target is not allowlisted.")
+                    } ?: return RecipeOutcome.Failed("Imported UI target '$target' was not readable.")
+                    val ok = node.bounds?.top?.let { top -> device.tapTextAt(node.text ?: "Play playlist", top) } ?: false
+                    log("imported_step=$index ui_click target=$target tapped=$ok")
+                    if (ok) RecipeOutcome.DispatchedUnverified("Tapped imported UI target once.") else RecipeOutcome.Failed("Imported UI target tap failed.")
+                }
+                "click_text" -> {
+                    val surface = fields["surface"].orEmpty(); val text = fields["text"].orEmpty()
+                    if (surface !in RecipeFences.CLICK_TEXT_SURFACES) return RecipeOutcome.Blocked("click_text surface is not allowlisted.")
+                    if (surface == "com.spotify.music" && text !in RecipeFences.SPOTIFY_CLICK_TEXTS) return RecipeOutcome.Blocked("Spotify click text is not allowlisted.")
+                    val observation = device.observe()
+                    if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("click_text surface is not foreground.")
+                    if (observation.nodes.none { (it.text == text || it.viewId == text) && "clickable" in it.flags }) return RecipeOutcome.Failed("Exact clickable text '$text' was not readable.")
+                    if (device.tapText(text)) RecipeOutcome.DispatchedUnverified("Tapped '$text' once.") else RecipeOutcome.Failed("Tap '$text' failed.")
+                }
+                "torch" -> flashlight(mapOf("state" to (fields["state"] ?: fields["value"]).orEmpty()))
+                "volume_step" -> volumeStep(mapOf("direction" to (fields["direction"] ?: fields["value"]).orEmpty()))
+                "brightness" -> brightness(mapOf("level" to (fields["level"] ?: fields["value"]).orEmpty()))
+                "media_control" -> mediaControl(mapOf("command" to fields["command"].orEmpty().ifBlank { fields["value"].orEmpty() }))
+                "go_home" -> goHome()
+                "write_audit" -> { log("imported_step=$index audit=${fields["value"].orEmpty()}"); RecipeOutcome.DispatchedUnverified("Recorded audit evidence.") }
+                "open_thread" -> {
+                    val surface = fields["surface"].orEmpty(); val recipient = fields["recipient"].orEmpty()
+                    if (surface !in RecipeFences.SEND_SURFACES) return RecipeOutcome.Blocked("open_thread surface is not allowlisted.")
+                    val observation = device.observe()
+                    if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("Messaging surface is not foreground.")
+                    if (observation.nodes.none { it.text == recipient && "clickable" in it.flags && "editable" !in it.flags })
+                        return RecipeOutcome.Failed("Exact clickable recipient '$recipient' was not readable.")
+                    if (device.tapText(recipient)) RecipeOutcome.DispatchedUnverified("Tapped recipient once.") else RecipeOutcome.Failed("Recipient tap failed.")
+                }
+                "focus_field" -> {
+                    val surface = fields["surface"].orEmpty()
+                    if (surface !in RecipeFences.SEND_SURFACES) return RecipeOutcome.Blocked("focus_field surface is not allowlisted.")
+                    if (device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("focus_field surface is not foreground.")
+                    if (!device.tapEditor("message")) RecipeOutcome.Failed("Field could not be focused.")
+                    else RecipeOutcome.DispatchedUnverified("Focused field.")
+                }
+                "type_text" -> {
+                    val surface = fields["surface"].orEmpty()
+                    if (surface !in RecipeFences.TYPE_SURFACES) return RecipeOutcome.Blocked("type_text surface is not allowlisted.")
+                    if (device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("type_text surface is not foreground.")
+                    val text = fields["value"] ?: fields["text"].orEmpty()
+                    if (!device.type(text)) RecipeOutcome.Failed("Text was not accepted.") else {
+                        val observed = device.observe()
+                        val editor = observed?.editor(fields["field"] ?: "message")
+                        if (editor != null && editor.text == text) { readbackVerified = true; RecipeOutcome.Verified("Typed text read back exactly.") }
+                        else RecipeOutcome.DispatchedUnverified("Typed text; exact editor readback was unavailable.")
+                    }
+                }
+                "send_message" -> sendMessage(recipe, values + derived)
+                else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
+            }
+            if (outcome is RecipeOutcome.Verified) readbackVerified = true
+            log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
+            if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
+        }
+        val foregroundCheck = recipe.verify.firstOrNull { it.type == "foreground_package" }
+        if (foregroundCheck != null && device.observe()?.foregroundPackage == expand(foregroundCheck.value)) {
+            log("imported_verify foreground_package=passed")
+            return RecipeOutcome.Verified("Imported recipe ${recipe.name} completed and foreground verification passed.")
+        }
+        return if (readbackVerified) RecipeOutcome.Verified("Imported recipe ${recipe.name} completed with device readback.")
+        else RecipeOutcome.DispatchedUnverified("Imported recipe ${recipe.name} steps were dispatched; no final device readback proves the requested result.")
     }
 
     private suspend fun observeUntil(
@@ -197,6 +324,16 @@ class RecipeExecutor(
         }
         log("launch_verified package=$packageName")
         return null
+    }
+
+    private suspend fun launchVerifiedWithRetries(packageName: String, label: String): RecipeOutcome? {
+        var result: RecipeOutcome? = null
+        repeat(2) { attempt ->
+            result = launchVerified(packageName, label)
+            if (result == null) return null
+            log("launch_retry package=$packageName attempt=${attempt + 1} failed")
+        }
+        return result
     }
 
     private suspend fun openApp(values: Map<String, String>, derived: Map<String, String>): RecipeOutcome {
@@ -339,21 +476,22 @@ class RecipeExecutor(
             log("play_music launch_attempt=$attempt failed")
         }
         launched?.let { return it }
-        sleeper(1500)
+        sleeper(5000)
         // Back past the upsell. If no upsell is up this may exit Spotify;
         // stopped state is already cleared, so the deep link still lands.
         val backAccepted = device.key(RecipeKey.BACK)
-        log("play_music press_back accepted=$backAccepted")
-        sleeper(600)
+        log("play_music press_back accepted=$backAccepted (exit/fence rejection normalized)")
+        sleeper(2000)
         val encoded = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
         if (!device.intentView(spotify, "https://open.spotify.com/search/$encoded"))
             return RecipeOutcome.Failed("Spotify did not accept the search for \"$query\", so nothing was played.")
-        // Results load slowly (v25 proof: click fired into a loading screen);
-        // wait until a real first result row is readable below the search
-        // field instead of firing on a fixed timer.
-        val results = observeUntil(16) { observation ->
-            observation.foregroundPackage == spotify && firstResultRow(observation, query) != null
-        }
+        val searchSurface = device.observe()
+        if (searchSurface?.foregroundPackage != spotify)
+            return RecipeOutcome.Failed("Spotify did not reach the foreground for the search; nothing was played.")
+        sleeper(8000)
+        // The proven flow uses a fixed settle. Only a short, bounded re-read
+        // follows it; never keep polling a screen that did not render a row.
+        val results = observeUntil(5) { it.foregroundPackage == spotify && firstResultRow(it, query) != null }
         if (results == null) {
             log("play_music results_not_readable")
             return RecipeOutcome.Failed(
@@ -371,18 +509,19 @@ class RecipeExecutor(
                 "Spotify search for \"$query\" opened, but the first result could not be tapped; nothing was played.")
         }
         log("play_music result_clicked_once")
-        val playlist = observeUntil(12) { observation ->
-            observation.foregroundPackage == spotify &&
-                observation.nodes.any { it.text.equals("Play playlist", true) && "clickable" in it.flags }
+        sleeper(6000)
+        val playlist = device.observe()?.takeIf { observation ->
+            observation.foregroundPackage == spotify && playlistPlayButton(observation) != null
         }
-        if (playlist == null) {
+        val playNode = playlist?.let(::playlistPlayButton)
+        if (playNode == null) {
             log("play_music play_playlist_not_found")
             return RecipeOutcome.DispatchedUnverified(
                 "Opened the first Spotify result for \"$query\", but no \"Play playlist\" control appeared, " +
                     "and I did not send a media Play (that could resume the old queue). " +
                     "If it is not playing, say so and I will look again.")
         }
-        val playClicked = device.tapText("Play playlist")
+        val playClicked = device.tapTextAt("Play playlist", playNode.bounds!!.top)
         log("play_music click_play_playlist tapped=$playClicked")
         if (!playClicked)
             return RecipeOutcome.Failed(
@@ -399,7 +538,15 @@ class RecipeExecutor(
      * is unknowable -- the observation order is alphabetical, not visual).
      */
     private fun firstResultRow(observation: RecipeObservation, query: String): RecipeNode? {
-        val editorBottom = observation.editor()?.bounds?.bottom
+        val editorBottom = observation.editor()?.bounds?.bottom ?: return null
+        val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: return null
+        val nowPlaying = { node: RecipeNode ->
+            val marker = "${node.text.orEmpty()} ${node.viewId.orEmpty()}".lowercase()
+            marker.contains("now playing") || marker.contains("now_playing") ||
+                marker.contains("now-playing") || marker.contains("nowplaying") ||
+                marker.contains("mini-player") || marker.contains("mini player") || marker.contains("mini_player") ||
+                marker.contains("miniplayer")
+        }
         return observation.nodes
             .filter { node ->
                 val text = node.text?.trim().orEmpty()
@@ -407,9 +554,24 @@ class RecipeExecutor(
                 "clickable" in node.flags && "editable" !in node.flags && "password" !in node.flags &&
                     text.isNotBlank() && !text.equals(query, true) &&
                     text.lowercase() !in SPOTIFY_CHROME_TEXTS &&
-                    bounds != null && (editorBottom == null || bounds.top >= editorBottom)
+                    bounds != null && bounds.top.toDouble() < screenBottom * 0.85 && !nowPlaying(node) &&
+                    bounds.top >= editorBottom
             }
             .minWithOrNull(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
+    }
+
+    private fun playlistPlayButton(observation: RecipeObservation): RecipeNode? {
+        val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: return null
+        return observation.nodes.firstOrNull { node ->
+            val marker = "${node.text.orEmpty()} ${node.viewId.orEmpty()}".lowercase()
+            val bounds = node.bounds
+            "clickable" in node.flags && bounds != null && bounds.top.toDouble() < screenBottom * 0.85 &&
+                !marker.contains("now playing") && !marker.contains("now_playing") &&
+                !marker.contains("now-playing") && !marker.contains("nowplaying") &&
+                !marker.contains("mini-player") && !marker.contains("mini player") && !marker.contains("mini_player") &&
+                !marker.contains("miniplayer") &&
+                (node.text == "Play playlist" || node.viewId == "Play playlist")
+        }
     }
 
     /**
@@ -430,7 +592,22 @@ class RecipeExecutor(
             return RecipeOutcome.Blocked("Message text exceeds ${RecipeFences.TEXT_MAX} characters; nothing was sent.")
         if (dedupe.contains(dedupeKey))
             return RecipeOutcome.Blocked("This send (dedupe key already seen) was already run; it will not be sent twice.")
-        launchVerified(surface, surface)?.let { return it }
+        // Exact v16 send_flow.py normalization: launch verified -> back ->
+        // back -> relaunch verified, with a 2s settle after each step.
+        // Messenger treats back fence rejection/exit as normalized state.
+        if (surface == "com.facebook.orca") {
+            launchVerifiedWithRetries(surface, surface)?.let { return it }
+            sleeper(2000)
+            repeat(2) { index ->
+                val accepted = device.key(RecipeKey.BACK)
+                log("send_message v16 normalize_back index=$index accepted=$accepted")
+                sleeper(2000)
+            }
+            launchVerifiedWithRetries(surface, surface)?.let { return it }
+            sleeper(2000)
+        } else {
+            launchVerified(surface, surface)?.let { return it }
+        }
 
         var inThread = false
         for (attempt in 0 until 8) {

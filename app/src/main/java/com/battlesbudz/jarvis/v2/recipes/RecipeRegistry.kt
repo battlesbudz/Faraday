@@ -133,7 +133,7 @@ object RecipeRegistry {
         ),
         Recipe(
             name = "media-control", version = 1, title = "Media play/pause/next/previous",
-            recipeClass = RecipeClass.B, status = RecipeStatus.DRAFT, idempotency = RecipeIdempotency.SAFE_TO_REPEAT, onFailure = RecipeOnFailure.ESCALATE,
+            recipeClass = RecipeClass.B, status = RecipeStatus.PROVEN, idempotency = RecipeIdempotency.SAFE_TO_REPEAT, onFailure = RecipeOnFailure.ESCALATE,
             approvalRequired = false,
             approvalPerAction = false,
             inputs = listOf(
@@ -147,6 +147,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Battles hears/sees playback change as asked"),
             ),
+            provenAgainst = "Battles confirmed pause then resume 2026-12-17 evening, router v29, dispatched_unverified replies",
             notes = "v17: ControlMediaAction m_option literal branches, sendMediaPlayerCommands=true, simulateMediaButton=false (ruby-macrodroid 0.9.21 evidenced). Reply dispatched_unverified/media_unverified; foreground does not prove playback.",
         ),
         Recipe(

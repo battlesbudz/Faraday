@@ -531,7 +531,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             device = device,
             approvals = recipeApprovalGate(),
             dedupe = recipeDedupeStore,
-            evidenceSink = diagnosticRecorder::recordImportant)
+            evidenceSink = diagnosticRecorder::recordImportant,
+            registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()))
         return try {
             kotlinx.coroutines.runBlocking { executor.run(recipeName, slots) }
         } finally {
@@ -592,6 +593,9 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
 
     /** run_once dedupe survives across recipe runs for the process lifetime. */
     private val recipeDedupeStore = com.battlesbudz.jarvis.v2.recipes.RecipeDedupeStore()
+    private val recipeImportStore by lazy {
+        com.battlesbudz.jarvis.v2.recipes.RecipeImportStore(applicationContext)
+    }
 
     // -- Local recipe door: Scout pushes named recipes, skipping Gemma ------
     private var recipeDoorServer: com.battlesbudz.jarvis.v2.recipes.RecipeDoorServer? = null
@@ -608,6 +612,11 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             override suspend fun run(
                 recipe: String, slots: Map<String, String>, surface: String,
             ) = runRecipeBlocking(recipe, slots, surface)
+
+            override fun listRecipes() =
+                com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll())
+
+            override suspend fun importRecipe(jsonText: String) = recipeImportStore.importRecipe(jsonText)
 
             override fun accessibilityConnected(): Boolean =
                 io.droidmcp.accessibility.AccessibilityServiceHolder.isConnected()

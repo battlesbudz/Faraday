@@ -70,6 +70,7 @@ data class Recipe(
     val provenAgainst: String? = null,
     val notes: String? = null,
     val stateMachine: RecipeStateMachine? = null,
+    val source: String = "bundled",
 ) {
     fun input(name: String): RecipeInput? = inputs.firstOrNull { it.name == name }
 }
@@ -362,10 +363,9 @@ object RecipeInputs {
 }
 
 /**
- * Strict JSON import of a registry recipe file. Unknown fields, wrong types
- * and missing required fields are rejected, then the same validator that
- * gates the bundled registry runs. This is the import path for registry
- * JSON; the bundled recipes are the same data compiled in.
+ * JSON import of a registry recipe file. Unknown fields are ignored for
+ * forward compatibility; wrong interpreted types and missing required
+ * fields are rejected, then the bundled registry validator runs.
  */
 object RecipeJson {
     private val REQUIRED = setOf(
@@ -386,13 +386,15 @@ object RecipeJson {
         val errors = mutableListOf<String>()
         val keys = root.keys().asSequence().toSet()
         (REQUIRED - keys).sorted().forEach { errors += "missing required field: $it" }
-        (keys - REQUIRED - OPTIONAL).sorted().forEach { errors += "unknown field: $it" }
+        // Registry files evolve independently. Unknown fields are ignored;
+        // required fields and every field we interpret remain type checked.
         if (errors.isNotEmpty()) return Result.Rejected(errors)
 
         fun string(field: String): String? =
             (root.opt(field) as? String).also { if (it == null) errors += "$field must be a string" }
         val name = string("name").orEmpty()
-        val version = (root.opt("version") as? Number)?.toInt()
+        val rawVersion = root.opt("version") as? Number
+        val version = rawVersion?.toInt()?.takeIf { rawVersion.toDouble() == it.toDouble() }
             .also { if (it == null) errors += "version must be an integer >= 1" } ?: 0
         val recipeClass = when (string("class")) {
             "A" -> RecipeClass.A; "B" -> RecipeClass.B; "C" -> RecipeClass.C
@@ -414,8 +416,8 @@ object RecipeJson {
             else -> { errors += "on_failure must be one of retry_once, escalate, ask_battles"; RecipeOnFailure.ESCALATE }
         }
         val approval = root.optJSONObject("approval")
-        if (approval == null || approval.keys().asSequence().toSet() != setOf("required", "per_action"))
-            errors += "approval must be an object with exactly required and per_action"
+        if (approval == null || approval.opt("required") !is Boolean || approval.opt("per_action") !is Boolean)
+            errors += "approval must contain boolean required and per_action fields"
 
         val inputs = mutableListOf<RecipeInput>()
         val inputsJson = root.optJSONObject("inputs")
@@ -524,6 +526,7 @@ object RecipeJson {
             provenAgainst = root.opt("proven_against") as? String,
             notes = root.opt("notes") as? String,
             stateMachine = stateMachine,
+            source = "imported",
         )
         errors += RecipeValidator.validate(recipe)
         return if (errors.isEmpty()) Result.Parsed(recipe) else Result.Rejected(errors)
