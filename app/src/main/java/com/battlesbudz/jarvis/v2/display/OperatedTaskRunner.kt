@@ -107,7 +107,9 @@ class OperatedTaskRunner(
         val (width, height, dpi) = screenSize()
         diagnostics("Operated task creating display app=${request.appName} package=$packageName")
         val identity = try { display.create(taskId, request.appName, width, height, dpi) }
-        catch (failure: Exception) {
+        catch (failure: IllegalStateException) {
+            return OperatedTaskOutcome.Failed(failure.message ?: "The app-control helper is unavailable. The task stopped.")
+        } catch (failure: Exception) {
             return OperatedTaskOutcome.Failed("Operated display creation failed: ${failure.message ?: failure.javaClass.simpleName}")
         }
         if (identity.displayId <= 0) return OperatedTaskOutcome.Failed("The helper returned an invalid operated display.")
@@ -233,7 +235,9 @@ class OperatedTaskRunner(
         val (width, height, dpi) = screenSize()
         diagnostics("Operated search creating display app=${request.appName} package=$packageName query=$query")
         val identity = try { display.create(activeTaskId.orEmpty(), request.appName, width, height, dpi) }
-        catch (failure: Exception) {
+        catch (failure: IllegalStateException) {
+            return OperatedTaskOutcome.Failed(failure.message ?: "The app-control helper is unavailable. The task stopped.")
+        } catch (failure: Exception) {
             return OperatedTaskOutcome.Failed("Operated display creation failed: ${failure.message ?: failure.javaClass.simpleName}")
         }
         if (identity.displayId <= 0) return OperatedTaskOutcome.Failed("The helper returned an invalid operated display.")
