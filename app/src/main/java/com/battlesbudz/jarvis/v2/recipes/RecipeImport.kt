@@ -115,15 +115,30 @@ class RecipeImportStore(context: Context) {
     private val directory = File(context.filesDir, "recipes-imported")
 
     @Synchronized fun loadAll(): List<Recipe> = directory.listFiles()
-        .orEmpty().filter { it.isFile && it.extension.equals("json", true) }
-        .mapNotNull { file -> runCatching { RecipeImport.parse(file.readText())?.recipe }.getOrNull() }
+        .orEmpty().filter { it.isFile && (it.extension.equals("json", true) || it.extension.equals("macro", true)) }
+        .mapNotNull { file -> runCatching {
+            val text = file.readText()
+            if (file.extension.equals("macro", true)) (MacroDroidMacro.parse(text) as? MacroDroidMacro.Result.Accepted)?.recipe
+            else RecipeImport.parse(text)?.recipe
+        }.getOrNull() }
         .sortedWith(compareBy<Recipe> { it.name }.thenBy { it.version })
 
     @Synchronized fun importRecipe(jsonText: String): RecipeImportResult {
+        if (MacroDroidMacro.isMacroText(jsonText)) {
+            val parsed = when (val result = MacroDroidMacro.parse(jsonText)) {
+                is MacroDroidMacro.Result.Accepted -> result.recipe
+                is MacroDroidMacro.Result.Rejected -> return RecipeImportResult(errors = result.errors)
+            }
+            return storeText(parsed, jsonText, "macro")
+        }
         val recipe = when (val result = RecipeImport.validate(jsonText)) {
             is RecipeImport.Validation.Accepted -> result.recipe
             is RecipeImport.Validation.Rejected -> return RecipeImportResult(errors = result.errors)
         }
+        return storeText(recipe, jsonText, "json")
+    }
+
+    private fun storeText(recipe: Recipe, text: String, extension: String): RecipeImportResult {
         val bundledVersion = RecipeRegistry.all.firstOrNull { it.name == recipe.name }?.version ?: 0
         val importedVersion = loadAll().filter { it.name == recipe.name }.maxOfOrNull { it.version } ?: 0
         recipeImportVersionError(recipe.name, recipe.version, bundledVersion, importedVersion)?.let {
@@ -131,10 +146,10 @@ class RecipeImportStore(context: Context) {
         }
         if (!directory.exists() && !directory.mkdirs())
             return RecipeImportResult(errors = listOf("could not create imported recipes directory"))
-        val target = File(directory, "${recipe.name}-v${recipe.version}.json")
+        val target = File(directory, "${recipe.name}-v${recipe.version}.$extension")
         val temp = File(directory, target.name + ".tmp")
         return try {
-            temp.writeText(jsonText)
+            temp.writeText(text)
             if (!temp.renameTo(target)) { temp.copyTo(target, overwrite = true); temp.delete() }
             RecipeImportResult(recipe.name, recipe.version)
         } catch (failure: Exception) {

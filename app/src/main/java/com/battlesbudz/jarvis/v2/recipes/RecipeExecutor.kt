@@ -53,6 +53,13 @@ interface RecipeDevice {
     suspend fun tapTextAt(text: String, top: Int): Boolean = tapText(text)
     suspend fun tapEditor(hintContains: String?): Boolean
     suspend fun tapSend(): Boolean
+    suspend fun toast(message: String): Boolean = false
+    suspend fun clipboardWrite(text: String): Boolean = false
+    suspend fun pasteFromClipboard(): Boolean = false
+    suspend fun longPressText(text: String): Boolean = false
+    suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean = false
+    suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean = false
+    suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean = false
     suspend fun type(text: String): Boolean
     suspend fun key(key: RecipeKey): Boolean
     suspend fun intentView(packageName: String, uri: String): Boolean
@@ -116,7 +123,7 @@ class RecipeExecutor(
             "play", "pause", "play playlist", "home", "search", "your library",
             "premium", "create", "all", "songs", "playlists", "artists",
             "albums", "podcasts & shows", "profiles", "genres & moods",
-            "recent searches", "see all", "more options", "top result",
+            "recent searches", "see all", "more options", "top result", "episodes",
             "cancel", "clear", "back", "close", "not now", "maybe later")
     }
 
@@ -146,7 +153,9 @@ class RecipeExecutor(
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
         val outcome = try {
-            if (recipe.source == "imported") executeImported(recipe, values, validated.derived)
+            if (recipe.source == "macro" && recipe.macroText != null)
+                MacroDroidMacro.execute(recipe, values, device, sleeper, ::log)
+            else if (recipe.source == "imported") executeImported(recipe, values, validated.derived)
             else when (recipe.name) {
                 "open-app" -> openApp(values, validated.derived)
                 "youtube-search" -> youtubeSearch(values, validated.derived)
@@ -222,13 +231,13 @@ class RecipeExecutor(
                         return RecipeOutcome.Blocked("Imported intent package is not allowlisted.")
                     val uri = fields["uri"].orEmpty()
                     if (uri.isBlank() || !device.intentView(pkg, uri)) RecipeOutcome.Failed("VIEW intent was not accepted.")
-                    else if (device.observe()?.foregroundPackage == pkg) { readbackVerified = true; RecipeOutcome.Verified("Intent target foreground verified.") }
-                    else RecipeOutcome.Failed("Intent target did not reach the foreground.")
+                    else if (observeUntil(5) { it.foregroundPackage == pkg } != null) { readbackVerified = true; RecipeOutcome.Verified("Intent target foreground verified.") }
+                    else { val seen=device.observe()?.foregroundPackage; log("imported_verify intent_view expected=$pkg foreground=${seen ?: "none"}"); RecipeOutcome.Failed("Intent target did not reach the foreground; saw ${seen ?: "no focused app"}.") }
                 }
                 "ui_click" -> {
-                    val observation = device.observe() ?: return RecipeOutcome.Failed("UI tree unavailable at imported step $index.")
-                    if (observation.foregroundPackage != "com.spotify.music")
-                        return RecipeOutcome.Failed("Spotify is not foreground for imported UI selection.")
+                    val expected = "com.spotify.music"
+                    val observation = observeUntil(5) { it.foregroundPackage == expected }
+                    if (observation == null) { val seen=device.observe()?.foregroundPackage; log("imported_verify ui_click expected=$expected foreground=${seen ?: "none"}"); return RecipeOutcome.Failed("Spotify is not foreground for imported UI selection; saw ${seen ?: "no focused app"}.") }
                     val target = fields["target"]
                     val node = when (target) {
                         "spotify-first-result-row" -> firstResultRow(
@@ -596,7 +605,10 @@ class RecipeExecutor(
                     (node.viewId.orEmpty().contains("connect", true) && node.viewId.orEmpty().contains("device", true)) -> "player_bar"
                 excludeTextPrefixes.any { prefix -> text.startsWith(prefix, true) } -> "excluded_prefix"
                 nowPlaying(node) -> "player_bar"
-                bounds.top.toDouble() >= screenBottom * 0.85 -> "below_results_region"
+                text.equals("Item added", true) || text.equals("Added", true) || text.startsWith("Item added", true) ||
+                    listOf("add_to_", "add-to-", "library_add", "checkmark").any { it in "${text} ${node.viewId.orEmpty()}".lowercase() } ||
+                    Regex("(^|[/_.-])check([/_.-]|$)").containsMatchIn(node.viewId.orEmpty().lowercase()) -> "library_control"
+                bounds.top.toDouble() >= screenBottom * 0.78 -> "below_results_region"
                 bounds.top < anchorBottom -> "above_anchor"
                 else -> null
             }

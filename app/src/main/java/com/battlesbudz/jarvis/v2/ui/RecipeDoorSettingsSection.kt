@@ -38,7 +38,7 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
     var importMessage by remember { mutableStateOf("") }
     val recipeImportStore = remember(context) { RecipeImportStore(context.applicationContext) }
     val importedRecipes = remember(refresh) {
-        mergedRecipeRegistry(recipeImportStore.loadAll()).filter { it.source == "imported" }
+        mergedRecipeRegistry(recipeImportStore.loadAll()).filter { it.source == "imported" || it.source == "macro" }
     }
     val recipeFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -105,10 +105,10 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
                 "Token: ${RecipeDoorSettings.token(context)}",
                 style = MaterialTheme.typography.bodySmall)
         }
-        Text("Imported recipes hot-load without an APK rebuild or restart. Class C still needs exact approval.",
+        Text("Imported recipes hot-load without an APK rebuild or restart. MacroDroid .macro files import as-is. Class C still needs exact approval.",
             style = MaterialTheme.typography.bodySmall)
-        TextButton(enabled = enabled, onClick = { recipeFilePicker.launch(arrayOf("application/json", "text/plain")) }) {
-            Text("Import recipe file")
+        TextButton(enabled = enabled, onClick = { recipeFilePicker.launch(arrayOf("*/*")) }) {
+            Text("Import recipe / .macro file")
         }
         if (importedRecipes.isNotEmpty()) {
             Text("Imported: ${importedRecipes.joinToString { "${it.name} v${it.version}" }}",

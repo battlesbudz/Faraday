@@ -11,6 +11,7 @@ class RecipeDoorTest {
         var lastRecipe: String? = null
         var lastSlots: Map<String, String> = emptyMap()
         var lastSurface: String? = null
+        var importedText: String? = null
         override suspend fun run(
             recipe: String, slots: Map<String, String>, surface: String,
         ): RecipeRunResult {
@@ -19,7 +20,7 @@ class RecipeDoorTest {
                 RecipeOutcome.Verified("done"), listOf("run name=$recipe"))
         }
         override fun accessibilityConnected(): Boolean = true
-        override suspend fun importRecipe(jsonText: String) = RecipeImportResult("imported-demo", 2)
+        override suspend fun importRecipe(jsonText: String): RecipeImportResult { importedText=jsonText; return RecipeImportResult("imported-demo", 2) }
     }
 
     private fun handler(runner: FakeRunner) = RecipeDoorHandler("secret-token", runner)
@@ -89,5 +90,11 @@ class RecipeDoorTest {
         assertEquals(200, reply.status)
         assertEquals("imported", JSONObject(reply.json).getString("result"))
         assertEquals("imported-demo", JSONObject(reply.json).getString("name"))
+    }
+
+    @Test fun importEndpointPassesRawMacroBodyVerbatim() = runBlocking {
+        val runner=FakeRunner();val raw="""{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[],"m_triggerList":[],"m_actionList":[{"m_classType":"SetVariableAction"}]}}"""
+        val reply=handler(runner).handle("POST","/recipes/import",auth,raw)
+        assertEquals(200,reply.status);assertEquals(raw,runner.importedText)
     }
 }

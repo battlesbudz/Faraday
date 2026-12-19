@@ -20,6 +20,12 @@ private class FakeDevice : RecipeDevice {
     var keys = mutableListOf<RecipeKey>()
     var intentViewResult = true
     val intentUris = mutableListOf<String>()
+    val intents = mutableListOf<Triple<String,String?,String?>>()
+    val percentTaps = mutableListOf<Pair<Double,Double>>()
+    val longPressed = mutableListOf<String>()
+    val toasts = mutableListOf<String>()
+    val clipboard = mutableListOf<String>()
+    var pasteClipboard = 0
     var onIntentView: ((String, String) -> Unit)? = null
     var tapTextResult = true
     var torch = false
@@ -34,6 +40,7 @@ private class FakeDevice : RecipeDevice {
     var onType: (() -> Unit)? = null
     var observeCount = 0
     var onObserve: (() -> Unit)? = null
+    var observationForegrounds: List<String> = emptyList()
 
     override suspend fun launch(packageName: String): Boolean {
         launched += packageName; foreground = packageName; return true
@@ -41,11 +48,18 @@ private class FakeDevice : RecipeDevice {
     override suspend fun observe(): RecipeObservation? {
         observeCount++
         onObserve?.invoke()
-        return if (foreground.isBlank()) null else RecipeObservation(foreground, nodes, fingerprint)
+        val observed=observationForegrounds.getOrNull(observeCount-1) ?: foreground
+        return if (observed.isBlank()) null else RecipeObservation(observed, nodes, fingerprint)
     }
     override suspend fun tapText(text: String): Boolean {
         tappedTexts += text; onTapText?.invoke(text); return tapTextResult
     }
+    override suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean { percentTaps += xPercent to yPercent; return true }
+    override suspend fun longPressText(text: String): Boolean { longPressed += text; return true }
+    override suspend fun toast(message: String): Boolean { toasts += message; return true }
+    override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
+    override suspend fun pasteFromClipboard(): Boolean { pasteClipboard++; return true }
+    override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); return true }
     override suspend fun tapEditor(hintContains: String?): Boolean = true
     override suspend fun tapSend(): Boolean { sendTaps++; onSend?.invoke(); return true }
     override suspend fun type(text: String): Boolean {
@@ -90,6 +104,109 @@ class RecipeEngineTest {
         approvals: RecipeApprovalGate? = null,
         dedupe: RecipeDedupeStore = RecipeDedupeStore(),
     ) = RecipeExecutor(device, approvals, dedupe, sleeper = {})
+
+    private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
+        """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
+
+    @Test fun macroImportPreservesTextAndMapsInputs() {
+        val text=macroFixture()
+        val parsed=MacroDroidMacro.parse(text) as MacroDroidMacro.Result.Accepted
+        assertEquals("pre-router",parsed.recipe.name);assertEquals(28,parsed.recipe.version)
+        assertEquals("macro",parsed.recipe.source);assertEquals(text,parsed.recipe.macroText)
+        assertTrue(parsed.recipe.inputs.map{it.name}.containsAll(listOf("pre_cmd","pre_op","pre_query")))
+    }
+
+    @Test fun macroRejectsUnsupportedAndUnbalancedControlFlow() {
+        val unsupported=MacroDroidMacro.parse(macroFixture("""{"m_classType":"ShellScriptAction"}""")) as MacroDroidMacro.Result.Rejected
+        assertTrue(unsupported.errors.any{it.contains("ShellScriptAction")})
+        val unbalanced=MacroDroidMacro.parse(macroFixture("""{"m_classType":"IfConditionAction","m_constraintList":[]}""")) as MacroDroidMacro.Result.Rejected
+        assertTrue(unbalanced.errors.any{it.contains("unbalanced If")})
+    }
+
+    @Test fun macroRunsActionsAndReportsItsOwnResult() = runBlocking {
+        val text=macroFixture();val recipe=(MacroDroidMacro.parse(text) as MacroDroidMacro.Result.Accepted).recipe
+        val device=FakeDevice();val logs=mutableListOf<String>()
+        val result=RecipeExecutor(device, sleeper={}, registry=listOf(recipe)).run(recipe.name,mapOf("pre_cmd" to "ping"))
+        assertTrue(result.outcome is RecipeOutcome.Verified);assertTrue(result.evidence.any{it.startsWith("macro_final pre_result=ok")})
+    }
+
+    @Test fun macroSpotifyLaunchIntentAndUiBranchesDispatchOnce() = runBlocking {
+        fun cond(value:String)= """{"m_classType":"MacroDroidVariableConstraint","m_variable":{"m_name":"pre_op"},"m_stringValue":"$value","m_stringEqual":true,"checkCase":true,"enableRegex":false,"m_stringComparisonType":0}"""
+        fun branch(kind:String, op:String)= """{"m_classType":"$kind","m_constraintList":[${cond(op)}]}"""
+        fun setResult()= """{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"dispatched_unverified"}"""
+        val actions="""${branch("IfConditionAction","launch")},{"m_classType":"LaunchActivityAction","m_packageToLaunch":"com.spotify.music"},${setResult()},${branch("ElseIfConditionAction","intent")},{"m_classType":"SendIntentAction","m_action":"android.intent.action.VIEW","m_data":"https://open.spotify.com/search/{lv=pre_query_urlencoded}","m_packageName":"com.spotify.music","m_flags":268435456},${setResult()},${branch("ElseIfConditionAction","ui-click")},{"m_classType":"UIInteractionAction","action":0,"uiInteractionConfiguration":{"type":"Click","clickOption":2,"xyPercentages":true,"xyPoint":{"x":40,"y":19}}},{"m_classType":"UIInteractionAction","action":0,"uiInteractionConfiguration":{"type":"Click","clickOption":3,"contentDescription":"Play playlist","textContent":""}},{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"dispatched_unverified"},{"m_classType":"EndIfAction"},{"m_classType":"HttpServerResponseAction","text":"{\"result\":\"{lv=pre_result}\",\"error\":\"{lv=pre_error}\"}"}"""
+        val text=macroFixture(actions);val recipe=(MacroDroidMacro.parse(text) as MacroDroidMacro.Result.Accepted).recipe
+        suspend fun run(op:String):Pair<FakeDevice,RecipeRunResult>{val d=FakeDevice().apply{foreground="com.spotify.music"};return d to RecipeExecutor(d,sleeper={},registry=listOf(recipe)).run(recipe.name,mapOf("pre_op" to op,"pre_query_urlencoded" to "lofi%20beats"))}
+        val (launch,lr)=run("launch");assertEquals(listOf("com.spotify.music"),launch.launched);assertTrue(launch.intents.isEmpty());assertTrue(launch.percentTaps.isEmpty());assertTrue(lr.outcome is RecipeOutcome.DispatchedUnverified)
+        val (intent,ir)=run("intent");assertEquals("https://open.spotify.com/search/lofi%20beats",intent.intents.single().second);assertTrue(intent.launched.isEmpty());assertTrue(intent.percentTaps.isEmpty());assertTrue(ir.outcome is RecipeOutcome.DispatchedUnverified)
+        val (ui,ur)=run("ui-click");assertEquals(listOf(40.0 to 19.0),ui.percentTaps);assertEquals(listOf("Play playlist"),ui.tappedTexts);assertTrue(ui.launched.isEmpty());assertTrue(ui.intents.isEmpty());assertTrue(ur.outcome is RecipeOutcome.DispatchedUnverified);assertTrue(ur.evidence.any{"macro_response=" in it})
+    }
+
+    @Test fun macroActiveApplicationConstraintSelectsOnlyMatchingBranch() = runBlocking {
+        val actions="""{"m_classType":"IfConditionAction","m_constraintList":[{"m_classType":"ActiveApplicationConstraint","m_packageNameList":["com.spotify.music"],"m_active":true,"m_foreground":true}]},{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"},{"m_classType":"ElseAction"},{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"rejected"},{"m_classType":"EndIfAction"}"""
+        val recipe=(MacroDroidMacro.parse(macroFixture(actions)) as MacroDroidMacro.Result.Accepted).recipe
+        for((fg,expected) in listOf("com.spotify.music" to "Verified","com.facebook.orca" to "Failed")){
+            val d=FakeDevice().apply{foreground=fg};val result=RecipeExecutor(d,sleeper={},registry=listOf(recipe)).run(recipe.name,emptyMap())
+            assertEquals(expected,result.outcome.javaClass.simpleName)
+        }
+    }
+
+    @Test fun macroPasteExpandsConfiguredTextOrUsesClipboard() = runBlocking {
+        suspend fun run(useClipboard: Boolean): FakeDevice {
+            val action = """{"m_classType":"UIInteractionAction","action":4,"uiInteractionConfiguration":{"type":"Paste","text":"{lv=pre_query}","useClipboard":$useClipboard}}"""
+            val recipe = (MacroDroidMacro.parse(macroFixture(action)) as MacroDroidMacro.Result.Accepted).recipe
+            val device = FakeDevice().apply { foreground = "com.spotify.music" }
+            RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, mapOf("pre_query" to "expanded slot"))
+            return device
+        }
+        val typed = run(false)
+        assertEquals("expanded slot", typed.typedText)
+        assertEquals(0, typed.pasteClipboard)
+        val pasted = run(true)
+        assertEquals(null, pasted.typedText)
+        assertEquals(1, pasted.pasteClipboard)
+    }
+
+    @Test fun macroParseRejectsNamesOutsideRecipeValidatorLimits() {
+        val shortName = MacroDroidMacro.parse(macroFixture().replace("PRE Router", "A")) as MacroDroidMacro.Result.Rejected
+        assertTrue(shortName.errors.any { "2..64 characters" in it })
+        val tooLongInput = "a" + "x".repeat(32)
+        val badInput = MacroDroidMacro.parse(macroFixture().replace("pre_query", tooLongInput)) as MacroDroidMacro.Result.Rejected
+        assertTrue(badInput.errors.any { "1..32 characters" in it && tooLongInput in it })
+    }
+
+    @Test fun macroUnknownCommandRunsElseAndReportsFailure() = runBlocking {
+        fun condition(command: String) = """{"m_classType":"MacroDroidVariableConstraint","m_variable":{"m_name":"pre_cmd"},"m_stringValue":"$command","m_stringEqual":true,"checkCase":true,"enableRegex":false,"m_stringComparisonType":0}"""
+        val actions = """{"m_classType":"IfConditionAction","m_constraintList":[${condition("ping")}]},{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"},{"m_classType":"ElseAction"},{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"rejected"},{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_error","m_type":2},"m_newStringValue":"unknown_command"},{"m_classType":"EndIfAction"},{"m_classType":"HttpServerResponseAction","text":"{\"result\":\"{lv=pre_result}\",\"error\":\"{lv=pre_error}\"}"}"""
+        val recipe = (MacroDroidMacro.parse(macroFixture(actions)) as MacroDroidMacro.Result.Accepted).recipe
+        val ping = RecipeExecutor(FakeDevice(), sleeper = {}, registry = listOf(recipe)).run(recipe.name, mapOf("pre_cmd" to "ping"))
+        assertTrue(ping.outcome is RecipeOutcome.Verified)
+        val bogus = RecipeExecutor(FakeDevice(), sleeper = {}, registry = listOf(recipe)).run(recipe.name, mapOf("pre_cmd" to "bogus"))
+        assertTrue(bogus.outcome is RecipeOutcome.Failed)
+        assertTrue(bogus.outcome.message.contains("unknown_command"))
+    }
+
+    @Test fun macroLaunchAndSendFencesBlockOrRequireApprovalToken() = runBlocking {
+        val launchRecipe=(MacroDroidMacro.parse(macroFixture("""{"m_classType":"LaunchActivityAction","m_packageToLaunch":"com.android.settings.secret"}""")) as MacroDroidMacro.Result.Accepted).recipe
+        val blockedLaunch=FakeDevice().let{d->d to RecipeExecutor(d,sleeper={},registry=listOf(launchRecipe)).run(launchRecipe.name,emptyMap())}
+        assertTrue(blockedLaunch.second.outcome is RecipeOutcome.Blocked);assertTrue(blockedLaunch.first.launched.isEmpty())
+        val send="""{"m_classType":"UIInteractionAction","action":0,"uiInteractionConfiguration":{"type":"Click","clickOption":1,"textContent":"Send"}}"""
+        val sendRecipe=(MacroDroidMacro.parse(macroFixture(send)) as MacroDroidMacro.Result.Accepted).recipe
+        val noToken=FakeDevice().apply{foreground="com.facebook.orca"}
+        assertTrue(RecipeExecutor(noToken,sleeper={},registry=listOf(sendRecipe)).run(sendRecipe.name,emptyMap()).outcome is RecipeOutcome.Blocked)
+        assertTrue(noToken.tappedTexts.isEmpty())
+        val withToken=FakeDevice().apply{foreground="com.facebook.orca"}
+        val sent=RecipeExecutor(withToken,sleeper={},registry=listOf(sendRecipe)).run(sendRecipe.name,mapOf("pre_approval_token" to "approved"))
+        assertTrue(sent.outcome is RecipeOutcome.DispatchedUnverified);assertEquals(listOf("Send"),withToken.tappedTexts)
+    }
+
+    @Test fun macroFileAndPhotoActionsAreVisibleUnsupportedEvidence() = runBlocking {
+        val actions="""{"m_classType":"WriteToFileAction"},{"m_classType":"TakePictureAction"},{"m_classType":"SetVariableAction","m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""
+        val recipe=(MacroDroidMacro.parse(macroFixture(actions)) as MacroDroidMacro.Result.Accepted).recipe
+        val result=RecipeExecutor(FakeDevice(),sleeper={},registry=listOf(recipe)).run(recipe.name,emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(2,result.evidence.count{"unsupported_in_faraday" in it})
+    }
 
     // -- registry + schema validation ---------------------------------------
 
@@ -159,6 +276,33 @@ class RecipeEngineTest {
         assertTrue(RecipeImport.validate(classBMessage) is RecipeImport.Validation.Rejected)
         val badTarget = playMusic.replace("spotify-first-result-row", "arbitrary-screen-node")
         assertTrue(RecipeImport.validate(badTarget) is RecipeImport.Validation.Rejected)
+    }
+
+    @Test fun spotifyChipClickNamesRemainImportAllowlisted() {
+        val json="""{"name":"spotify-chip","version":1,"title":"Spotify chip","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_text":{"surface":"com.spotify.music","text":"Episodes"}}],"verify":[{"manual":"read result"}]}"""
+        assertTrue(RecipeImport.validate(json) is RecipeImport.Validation.Accepted)
+    }
+
+    @Test fun importedUiClickPollsPastTransientForeground() = runBlocking {
+        val json="""{"name":"spotify-poll","version":1,"title":"Spotify poll","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click":{"target":"spotify-playlist-play-button"}}],"verify":[{"manual":"read result"}]}"""
+        val recipe=(RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val d=FakeDevice().apply{foreground="com.spotify.music";observationForegrounds=listOf("com.android.systemui","com.spotify.music");nodes=listOf(node("Play playlist",flags=setOf("clickable"),bounds=RecipeBounds(700,500,900,700)))}
+        val result=RecipeExecutor(d,sleeper={},registry=listOf(recipe)).run(recipe.name,emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified);assertEquals(2,d.observeCount);assertTrue(d.tappedTexts.contains("Play playlist"))
+    }
+
+    @Test fun importedUiClickFailsWhenForegroundNeverLeavesSystemUi() = runBlocking {
+        val json="""{"name":"spotify-poll-fail","version":1,"title":"Spotify poll failure","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click":{"target":"spotify-playlist-play-button"}}],"verify":[{"manual":"read result"}]}"""
+        val recipe=(RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val d=FakeDevice().apply {
+            foreground="com.android.systemui"
+            observationForegrounds=List(6) { "com.android.systemui" }
+            nodes=listOf(node("Play playlist",flags=setOf("clickable"),bounds=RecipeBounds(700,500,900,700)))
+        }
+        val result=RecipeExecutor(d,sleeper={},registry=listOf(recipe)).run(recipe.name,emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(result.outcome.message.contains("com.android.systemui"))
+        assertTrue(d.tappedTexts.isEmpty())
     }
 
     @Test fun importedRecipeInterpreterRunsTorchAndWaitSteps() = runBlocking {
@@ -299,6 +443,9 @@ class RecipeEngineTest {
                     cls = "android.widget.EditText", bounds = RecipeBounds(0, 100, 900, 200)),
                 node("All", flags = setOf("clickable"), bounds = RecipeBounds(0, 220, 200, 300)),
                 node("Songs", flags = setOf("clickable"), bounds = RecipeBounds(220, 220, 420, 300)),
+                node("Playlists", flags = setOf("clickable"), bounds = RecipeBounds(420, 220, 620, 300)),
+                node("Item added", flags = setOf("clickable"), viewId = "com.spotify:id/add_to_button",
+                    bounds = RecipeBounds(620, 850, 820, 930)),
                 node("lofi beats radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 340, 900, 460)),
                 node("another playlist", flags = setOf("clickable"), bounds = RecipeBounds(0, 480, 900, 600)),
             )
@@ -317,6 +464,8 @@ class RecipeEngineTest {
         assertEquals(listOf(RecipeKey.BACK), device.keys)
         assertEquals(listOf("https://open.spotify.com/search/lofi%20beats"), device.intentUris)
         assertEquals(listOf("lofi beats radio", "Play playlist"), device.tappedTexts)
+        assertTrue(result.evidence.any { "text=Item added" in it && "rejected:library_control" in it })
+        assertTrue(result.evidence.any { "text=Playlists" in it && "rejected:chrome" in it })
         // No trailing media Play: it would resume the old queue on a miss.
         assertTrue(device.mediaCommands.isEmpty())
     }

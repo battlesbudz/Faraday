@@ -71,6 +71,7 @@ data class Recipe(
     val notes: String? = null,
     val stateMachine: RecipeStateMachine? = null,
     val source: String = "bundled",
+    val macroText: String? = null,
 ) {
     fun input(name: String): RecipeInput? = inputs.firstOrNull { it.name == name }
 }
@@ -123,7 +124,7 @@ object RecipeFences {
     /** Spotify click-text is an enum, never free text: the captured
      *  playlist play identity only (v28 proof, 2026-12-17). Result rows are
      *  selected by bounds below the search field, never by query text. */
-    val SPOTIFY_CLICK_TEXTS = setOf("Play playlist")
+    val SPOTIFY_CLICK_TEXTS = setOf("Play playlist", "Playlists", "Songs", "Artists", "Albums", "Podcasts & Shows", "Episodes", "Genres & Moods")
     val TORCH_STATES = setOf("on", "off", "toggle")
     val VOLUME_DIRECTIONS = setOf("up", "down")
     val MEDIA_COMMANDS = setOf("Play", "Pause", "Play/Pause", "Next", "Previous", "Stop")

@@ -3,9 +3,13 @@ package com.battlesbudz.jarvis.v2.recipes
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
 import io.droidmcp.accessibility.AccessibilityServiceHolder
 import io.droidmcp.accessibility.DroidMcpAccessibilityService
@@ -64,7 +68,24 @@ class MainScreenRecipeDevice(
     }
 
     override suspend fun observe(): RecipeObservation? {
-        val root = service()?.rootInActiveWindow ?: return null
+        val svc = service() ?: return null
+        var root = svc.rootInActiveWindow ?: return null
+        val activePackage = root.packageName?.toString().orEmpty()
+        if (isTransientWindowPackage(activePackage)) {
+            val activeRoot = root
+            val appRoot = try {
+                svc.windows.orEmpty().asSequence()
+                    .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                    .sortedByDescending { if (it.isFocused) 2 else if (it.isActive) 1 else 0 }
+                    .mapNotNull { window ->
+                        val candidate = try { window.root } catch (_: RuntimeException) { null } ?: return@mapNotNull null
+                        val pkg = candidate.packageName?.toString().orEmpty()
+                        if (pkg.isNotBlank() && !isTransientWindowPackage(pkg) && (window.isFocused || window.isActive)) candidate
+                        else { candidate.recycle(); null }
+                    }.firstOrNull()
+            } catch (_: RuntimeException) { null }
+            if (appRoot != null) { activeRoot.recycle(); root = appRoot; diagnostics("Recipe main_observe_fallback active=$activePackage chosen=${appRoot.packageName}") }
+        }
         return try {
             val foreground = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return null
             val nodes = mutableListOf<RecipeNode>()
@@ -108,6 +129,11 @@ class MainScreenRecipeDevice(
         } finally {
             root.recycle()
         }
+    }
+
+    private fun isTransientWindowPackage(packageName: String): Boolean {
+        val value=packageName.lowercase()
+        return value=="android" || value=="com.android.systemui" || "inputmethod" in value || "keyboard" in value || "honeyboard" in value || "swiftkey" in value || value.endsWith(".ime")
     }
 
     private fun fingerprint(foreground: String, nodes: List<RecipeNode>): String {
@@ -267,6 +293,44 @@ class MainScreenRecipeDevice(
         } finally {
             node.recycle()
         }
+    }
+
+    override suspend fun toast(message: String): Boolean {
+        Handler(Looper.getMainLooper()).post { android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show() }
+        return true
+    }
+    override suspend fun clipboardWrite(text: String): Boolean {
+        val clipboard=context.getSystemService(android.content.ClipboardManager::class.java) ?: return false
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("faraday-macro",text)); return true
+    }
+    override suspend fun pasteFromClipboard(): Boolean {
+        val node=findLive { "editable" in it.flags && "focused" in it.flags } ?: findLive { "editable" in it.flags } ?: return false
+        return try { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) } finally { node.recycle() }
+    }
+    override suspend fun longPressText(text: String): Boolean = longPressNode({it.text.equals(text,true)}, "text=$text")
+    private suspend fun longPressNode(match:(RecipeNode)->Boolean, description:String):Boolean {
+        val node=findLive(match)?:return false
+        try {
+            var current:AccessibilityNodeInfo?=node;var hops=0
+            while(current!=null&&hops<6){if(current.isClickable&&current.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)){diagnostics("Recipe main_long_press $description via=action");return true};val parent=try{current.parent}catch(_:RuntimeException){null};if(current!==node)current.recycle();current=parent;hops++}
+            current?.let{if(it!==node)it.recycle()};val b=Rect().also{node.getBoundsInScreen(it)};if(b.width()<=0||b.height()<=0)return false
+            return dispatchLongPress(b.centerX().toFloat(),b.centerY().toFloat())
+        } finally { node.recycle() }
+    }
+    private suspend fun dispatchLongPress(x:Float,y:Float):Boolean {
+        val svc=service()?:return false;val path=Path().apply{moveTo(x,y)};val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path,0,600)).build()
+        return suspendCancellableCoroutine{c->val sent=svc.dispatchGesture(g,object:AccessibilityService.GestureResultCallback(){override fun onCompleted(gestureDescription:GestureDescription?){if(c.isActive)c.resume(true)};override fun onCancelled(gestureDescription:GestureDescription?){if(c.isActive)c.resume(false)}},null);if(!sent&&c.isActive)c.resume(false)}
+    }
+    override suspend fun tapPercent(xPercent:Double,yPercent:Double):Boolean { val m=context.resources.displayMetrics;diagnostics("Recipe main_tap_percent x=$xPercent y=$yPercent");return dispatchTap((m.widthPixels*xPercent/100).toFloat(),(m.heightPixels*yPercent/100).toFloat()) }
+    override suspend fun swipePercent(startX:Double,startY:Double,endX:Double,endY:Double,durationMs:Long):Boolean {
+        val svc=service()?:return false;val m=context.resources.displayMetrics;val p=Path().apply{moveTo((m.widthPixels*startX/100).toFloat(),(m.heightPixels*startY/100).toFloat());lineTo((m.widthPixels*endX/100).toFloat(),(m.heightPixels*endY/100).toFloat())};val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p,0,durationMs.coerceIn(50,2000))).build()
+        return suspendCancellableCoroutine{c->val sent=svc.dispatchGesture(g,object:AccessibilityService.GestureResultCallback(){override fun onCompleted(gestureDescription:GestureDescription?){if(c.isActive)c.resume(true)};override fun onCancelled(gestureDescription:GestureDescription?){if(c.isActive)c.resume(false)}},null);if(!sent&&c.isActive)c.resume(false)}
+    }
+    override suspend fun sendIntent(action:String,data:String?,packageName:String?,extras:Map<String,String>,flags:Int):Boolean {
+        if(action !in RecipeFences.INTENT_ACTIONS)return false
+        return try { val intent=Intent(action);if(!data.isNullOrBlank())intent.data=Uri.parse(data);if(!packageName.isNullOrBlank())intent.setPackage(packageName);intent.addFlags(flags or Intent.FLAG_ACTIVITY_NEW_TASK)
+            extras.forEach{(name,encoded)->val split=encoded.indexOf(':');val kind=if(encoded.startsWith("\u0001")&&split>0)encoded.substring(1,split) else "1";val value=if(kind!="1")encoded.substring(split+1) else encoded;when(kind){"2"->intent.putExtra(name,value.toBoolean());"3"->intent.putExtra(name,value.toIntOrNull()?:0);"4"->intent.putExtra(name,value.toLongOrNull()?:0L);"5"->intent.putExtra(name,value.toFloatOrNull()?:0f);"6"->intent.putExtra(name,value.toDoubleOrNull()?:0.0);else->intent.putExtra(name,value)}};context.startActivity(intent);true
+        }catch(e:Exception){diagnostics("Recipe main_intent_failed action=$action error=${e.javaClass.simpleName}");false}
     }
 
     override suspend fun key(key: RecipeKey): Boolean = when (key) {

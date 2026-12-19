@@ -196,12 +196,18 @@ class RecipeDoorHandler(
     }
 
     private suspend fun importRecipe(body: String): Reply {
+        if (MacroDroidMacro.isMacroText(body)) {
+            val result = runner.importRecipe(body)
+            return if (result.imported) Reply(200, JSONObject().put("result", "imported")
+                .put("name", result.name).put("version", result.version).toString())
+            else Reply(400, JSONObject().put("result", "rejected").put("errors", JSONArray(result.errors)).toString())
+        }
         val text = try {
             val root = JSONObject(body)
             (root.optJSONObject("recipe") ?: root).toString()
         } catch (_: Exception) {
             return Reply(400, JSONObject().put("result", "rejected")
-                .put("errors", JSONArray().put("body must be a recipe JSON object")).toString())
+                .put("errors", JSONArray().put("body must be recipe JSON or a raw MacroDroid .macro object")).toString())
         }
         val result = runner.importRecipe(text)
         return if (result.imported) Reply(200, JSONObject().put("result", "imported")
@@ -314,5 +320,7 @@ class RecipeDoorServer(
         404 -> "Not Found"; 413 -> "Payload Too Large"; else -> "Error"
     }
 
-    private companion object { const val MAX_BODY_BYTES = 65_536 }
+    private companion object { // PRE-Router-v28.macro is about 913 KB; imports need room up to 2 MiB.
+        const val MAX_BODY_BYTES = 2_097_152
+    }
 }
