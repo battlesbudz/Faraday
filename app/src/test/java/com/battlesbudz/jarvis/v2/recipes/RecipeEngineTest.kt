@@ -32,12 +32,17 @@ private class FakeDevice : RecipeDevice {
     var onTapText: ((String) -> Unit)? = null
     var onSend: (() -> Unit)? = null
     var onType: (() -> Unit)? = null
+    var observeCount = 0
+    var onObserve: (() -> Unit)? = null
 
     override suspend fun launch(packageName: String): Boolean {
         launched += packageName; foreground = packageName; return true
     }
-    override suspend fun observe(): RecipeObservation? =
-        if (foreground.isBlank()) null else RecipeObservation(foreground, nodes, fingerprint)
+    override suspend fun observe(): RecipeObservation? {
+        observeCount++
+        onObserve?.invoke()
+        return if (foreground.isBlank()) null else RecipeObservation(foreground, nodes, fingerprint)
+    }
     override suspend fun tapText(text: String): Boolean {
         tappedTexts += text; onTapText?.invoke(text); return tapTextResult
     }
@@ -226,6 +231,26 @@ class RecipeEngineTest {
         assertTrue(result.outcome is RecipeOutcome.Verified)
     }
 
+    @Test fun youtubeSearchWaitsForResultsAfterForeground() = runBlocking {
+        val device = FakeDevice()
+        device.nodes = listOf(node("Loading"))
+        device.onObserve = {
+            if (device.observeCount >= 4) device.nodes = listOf(node("lofi beats official video"))
+        }
+        val result = executor(device).run("youtube-search", mapOf("query" to "lofi beats"))
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(1, device.intentUris.size)
+        assertTrue(result.evidence.any { "youtube_search foreground_verified=true results_visible=true" in it })
+    }
+
+    @Test fun youtubeSearchForegroundWithoutReadableResultsIsUnverified() = runBlocking {
+        val device = FakeDevice().apply { nodes = listOf(node("Loading")) }
+        val result = executor(device).run("youtube-search", mapOf("query" to "lofi beats"))
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(1, device.intentUris.size)
+        assertTrue(result.evidence.any { "youtube_search foreground_verified=true results_visible=false" in it })
+    }
+
     @Test fun flashlightReadbackVerifiesAndUnverifiedIsHonest() = runBlocking {
         val device = FakeDevice()
         val on = executor(device).run("flashlight", mapOf("state" to "on"))
@@ -294,6 +319,82 @@ class RecipeEngineTest {
         assertEquals(listOf("lofi beats radio", "Play playlist"), device.tappedTexts)
         // No trailing media Play: it would resume the old queue on a miss.
         assertTrue(device.mediaCommands.isEmpty())
+    }
+
+    @Test fun playMusicWithoutEditorUsesQueryAnchorAndRejectsPlayerBar() = runBlocking {
+        val device = FakeDevice()
+        device.onIntentView = { _, _ ->
+            device.nodes = listOf(
+                node("lofi beats", bounds = RecipeBounds(0, 80, 900, 150)),
+                node("All", flags = setOf("clickable"), bounds = RecipeBounds(0, 170, 200, 230)),
+                node("Songs", flags = setOf("clickable"), bounds = RecipeBounds(220, 170, 420, 230)),
+                node("lofi beats radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 300, 900, 420)),
+                node("Connect to a device", flags = setOf("clickable"), bounds = RecipeBounds(0, 900, 900, 1000)),
+                node("Now playing", flags = setOf("clickable"), viewId = "mini_player",
+                    bounds = RecipeBounds(0, 820, 900, 890)),
+            )
+        }
+        device.onTapText = { text ->
+            if (text == "lofi beats radio") device.nodes = listOf(
+                node("Play playlist", flags = setOf("clickable"), bounds = RecipeBounds(700, 500, 900, 700)),
+            )
+        }
+        val result = executor(device).run("play-music", mapOf("query" to "lofi beats"))
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf("lofi beats radio", "Play playlist"), device.tappedTexts)
+        assertFalse("Connect to a device" in device.tappedTexts)
+        assertTrue(result.evidence.any { "anchor=query" in it && "chosen=lofi beats radio" in it })
+        assertTrue(result.evidence.any { "text=Connect to a device" in it && "rejected:player_bar" in it })
+    }
+
+    @Test fun playMusicWithoutEditorOrQueryAnchorStillFindsResult() = runBlocking {
+        val device = FakeDevice()
+        device.onIntentView = { _, _ ->
+            device.nodes = listOf(
+                node("Search", flags = setOf("clickable"), bounds = RecipeBounds(0, 50, 900, 110)),
+                node("All", flags = setOf("clickable"), bounds = RecipeBounds(0, 150, 200, 210)),
+                node("Connect to a device", flags = setOf("clickable"), bounds = RecipeBounds(0, 900, 900, 1000)),
+                node("lofi mix", flags = setOf("clickable"), bounds = RecipeBounds(0, 300, 900, 420)),
+            )
+        }
+        val result = executor(device).run("play-music", mapOf("query" to "lofi"))
+        assertEquals(listOf("lofi mix"), device.tappedTexts)
+        assertTrue(result.evidence.any { "anchor=none" in it })
+    }
+
+    @Test fun importedPlayMusicShapeClicksResultAndPlaylistOnceWithoutEditor() = runBlocking {
+        val json = """
+            {"name":"play-music-shape","version":1,"title":"Imported Spotify search",
+             "class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate",
+             "approval":{"required":false,"per_action":false},
+             "inputs":{"query":{"type":"string","required":true,"max_length":100}},
+             "derived_inputs":{"query_urlencoded":{"from":"query","transform":"url_encode"}},
+             "steps":[{"launch_app":"spotify"},
+               {"intent_view":{"package":"com.spotify.music","uri":"https://open.spotify.com/search/{query_urlencoded}"}},
+               {"ui_click":{"target":"spotify-first-result-row","exclude_text_prefixes":"Sponsored"}},
+               {"ui_click":{"target":"spotify-playlist-play-button"}}],
+             "verify":[{"manual":"Battles confirms playback"}]}
+        """.trimIndent()
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice()
+        device.onIntentView = { _, _ ->
+            device.nodes = listOf(
+                node("lofi beats", bounds = RecipeBounds(0, 80, 900, 150)),
+                node("Sponsored track", flags = setOf("clickable"), bounds = RecipeBounds(0, 220, 900, 280)),
+                node("lofi beats radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 320, 900, 440)),
+            )
+        }
+        device.onTapText = { text ->
+            if (text == "lofi beats radio") device.nodes = listOf(
+                node("Play playlist", flags = setOf("clickable"), bounds = RecipeBounds(700, 500, 900, 700)),
+            )
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe))
+            .run(recipe.name, mapOf("query" to "lofi beats"))
+        assertEquals(listOf("lofi beats radio", "Play playlist"), device.tappedTexts)
+        assertTrue(result.evidence.any { "anchor=query" in it })
+        assertEquals(1, device.tappedTexts.count { it == "lofi beats radio" })
+        assertEquals(1, device.tappedTexts.count { it == "Play playlist" })
     }
 
     @Test fun playMusicFailsBeforePlayWhenResultsNeverReadable() = runBlocking {

@@ -236,6 +236,7 @@ class RecipeExecutor(
                             values["query"].orEmpty(),
                             fields["exclude_text_prefixes"].orEmpty()
                                 .split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                            logCandidates = true,
                         )
                         "spotify-playlist-play-button" -> playlistPlayButton(observation)
                         else -> return RecipeOutcome.Blocked("Imported ui_click target is not allowlisted.")
@@ -305,10 +306,12 @@ class RecipeExecutor(
 
     private suspend fun observeUntil(
         attempts: Int,
+        onObservation: (RecipeObservation?) -> Unit = {},
         predicate: (RecipeObservation) -> Boolean,
     ): RecipeObservation? {
         repeat(attempts) { attempt ->
             val observation = device.observe()
+            onObservation(observation)
             if (observation != null && predicate(observation)) return observation
             if (attempt < attempts - 1) sleeper(500)
         }
@@ -357,20 +360,37 @@ class RecipeExecutor(
         val uri = "https://www.youtube.com/results?search_query=$encoded"
         if (!device.intentView("com.google.android.youtube", uri))
             return RecipeOutcome.Failed("YouTube did not accept the search intent, so I did not search for \"$query\".")
-        val observation = observeUntil(12) { it.foregroundPackage == "com.google.android.youtube" }
-            ?: return RecipeOutcome.Failed(
-                "YouTube never came to the foreground on the operated display, so I cannot confirm the search for \"$query\".")
+        var lastObservation: RecipeObservation? = null
+        var attemptsUsed = 0
+        var foregroundSeen = false
+        val observation = observeUntil(24, onObservation = { current ->
+            attemptsUsed++
+            if (current?.foregroundPackage == "com.google.android.youtube") foregroundSeen = true
+            if (current != null) lastObservation = current
+        }) { current ->
+            current.foregroundPackage == "com.google.android.youtube" && youtubeResultsVisible(current, query)
+        }
+        val finalObservation = observation ?: lastObservation
+        val foregroundVerified = foregroundSeen || finalObservation?.foregroundPackage == "com.google.android.youtube"
+        val resultsVisible = finalObservation?.let {
+            it.foregroundPackage == "com.google.android.youtube" && youtubeResultsVisible(it, query)
+        } == true
+        log("youtube_search foreground_verified=$foregroundVerified results_visible=$resultsVisible attempts=$attemptsUsed")
+        return if (resultsVisible)
+            RecipeOutcome.Verified("Opened YouTube on the operated display and searched for \"$query\"; matching results are visible.")
+        else if (foregroundVerified)
+            RecipeOutcome.DispatchedUnverified(
+                "Opened YouTube search for \"$query\" and verified YouTube in the foreground, but no matching result text was readable yet.")
+        else RecipeOutcome.Failed(
+            "YouTube never came to the foreground on the operated display, so I cannot confirm the search for \"$query\".")
+    }
+
+    private fun youtubeResultsVisible(observation: RecipeObservation, query: String): Boolean {
         val tokens = query.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
-        val resultsVisible = observation.nodes.any { node ->
+        return observation.nodes.any { node ->
             val text = node.text.orEmpty().lowercase()
             text.isNotBlank() && !text.equals(query, true) && tokens.any { it in text }
         }
-        log("youtube_search foreground_verified=true results_visible=$resultsVisible")
-        return if (resultsVisible)
-            RecipeOutcome.Verified("Opened YouTube on the operated display and searched for \"$query\"; matching results are visible.")
-        else
-            RecipeOutcome.DispatchedUnverified(
-                "Opened YouTube search for \"$query\" and verified YouTube in the foreground, but no matching result text was readable yet.")
     }
 
     private fun flashlight(values: Map<String, String>): RecipeOutcome {
@@ -498,11 +518,12 @@ class RecipeExecutor(
         // follows it; never keep polling a screen that did not render a row.
         val results = observeUntil(5) { it.foregroundPackage == spotify && firstResultRow(it, query) != null }
         if (results == null) {
+            device.observe()?.let { firstResultRow(it, query, logCandidates = true) }
             log("play_music results_not_readable")
             return RecipeOutcome.Failed(
                 "Spotify search for \"$query\" never showed a readable first result, so I did not press play.")
         }
-        val row = firstResultRow(results, query)!!
+        val row = firstResultRow(results, query, logCandidates = true)!!
         log("play_music first_result text=${row.text} top=${row.bounds?.top}")
         // Result click: exactly once, never blind-retried. Bounds pin the
         // tap to this row; click-text on the query itself is forbidden
@@ -546,9 +567,15 @@ class RecipeExecutor(
         observation: RecipeObservation,
         query: String,
         excludeTextPrefixes: List<String> = emptyList(),
+        logCandidates: Boolean = false,
     ): RecipeNode? {
-        val editorBottom = observation.editor()?.bounds?.bottom ?: return null
-        val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: return null
+        val editor = observation.editor()
+        val queryAnchor = if (editor?.bounds == null) observation.nodes
+            .filter { it.text?.trim() == query.trim() && it.bounds != null }
+            .minByOrNull { it.bounds!!.top } else null
+        val anchorKind = if (editor?.bounds != null) "editor" else if (queryAnchor != null) "query" else "none"
+        val anchorBottom = editor?.bounds?.bottom ?: queryAnchor?.bounds?.bottom ?: 0
+        val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: 0
         val nowPlaying = { node: RecipeNode ->
             val marker = "${node.text.orEmpty()} ${node.viewId.orEmpty()}".lowercase()
             marker.contains("now playing") || marker.contains("now_playing") ||
@@ -556,20 +583,45 @@ class RecipeExecutor(
                 marker.contains("mini-player") || marker.contains("mini player") || marker.contains("mini_player") ||
                 marker.contains("miniplayer")
         }
-        return observation.nodes
-            .filter { node ->
-                val text = node.text?.trim().orEmpty()
-                val bounds = node.bounds
-                "clickable" in node.flags && "editable" !in node.flags && "password" !in node.flags &&
-                    text.isNotBlank() && !text.equals(query, true) &&
-                    text.lowercase() !in SPOTIFY_CHROME_TEXTS &&
-                    !text.startsWith("Add ", true) && !text.startsWith("Remove ", true) &&
-                    !text.contains("to My Library", true) && !text.contains("More options", true) &&
-                    excludeTextPrefixes.none { prefix -> text.startsWith(prefix, true) } &&
-                    bounds != null && bounds.top.toDouble() < screenBottom * 0.85 && !nowPlaying(node) &&
-                    bounds.top >= editorBottom
+        fun rejectionReason(node: RecipeNode): String? {
+            val text = node.text?.trim().orEmpty()
+            val bounds = node.bounds ?: return "below_results_region"
+            return when {
+                "editable" in node.flags || "password" in node.flags -> "editable"
+                text.equals(query, true) -> "query"
+                text.lowercase() in SPOTIFY_CHROME_TEXTS -> "chrome"
+                text.startsWith("Add ", true) || text.startsWith("Remove ", true) ||
+                    text.contains("to My Library", true) || text.contains("More options", true) -> "action_row"
+                text.lowercase().startsWith("connect to a device") || text.lowercase().startsWith("connect a device") ||
+                    (node.viewId.orEmpty().contains("connect", true) && node.viewId.orEmpty().contains("device", true)) -> "player_bar"
+                excludeTextPrefixes.any { prefix -> text.startsWith(prefix, true) } -> "excluded_prefix"
+                nowPlaying(node) -> "player_bar"
+                bounds.top.toDouble() >= screenBottom * 0.85 -> "below_results_region"
+                bounds.top < anchorBottom -> "above_anchor"
+                else -> null
             }
-            .minWithOrNull(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
+        }
+        val ordered = observation.nodes.filter {
+            "clickable" in it.flags && !it.text.isNullOrBlank() && it.bounds != null
+        }.sortedWith(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
+        val eligible = ordered.filter { rejectionReason(it) == null }
+        val chosen = eligible.firstOrNull()
+        if (logCandidates) {
+            fun sanitize(value: String, limit: Int): String = value
+                .replace(Regex("[\\p{Cntrl}\\r\\n]+"), " ").take(limit)
+            log("first_result_row anchor=$anchorKind anchor_bottom=$anchorBottom screen_bottom=$screenBottom " +
+                "candidate_count=${ordered.size} eligible_count=${eligible.size} " +
+                "chosen=${chosen?.text?.let { sanitize(it.trim(), 80) } ?: "none"} " +
+                "top=${chosen?.bounds?.top ?: "none"}")
+            ordered.take(16).forEachIndexed { rank, node ->
+                val reason = rejectionReason(node)
+                val verdict = if (node === chosen) "chosen" else if (reason == null) "eligible" else "rejected:$reason"
+                log("first_result_candidate rank=${rank + 1} text=${sanitize(node.text.orEmpty().trim(), 80)} " +
+                    "top=${node.bounds!!.top} bottom=${node.bounds.bottom} left=${node.bounds.left} " +
+                    "view_id=${sanitize(node.viewId.orEmpty(), 80)} verdict=$verdict")
+            }
+        }
+        return chosen
     }
 
     private fun playlistPlayButton(observation: RecipeObservation): RecipeNode? {
