@@ -231,12 +231,17 @@ class RecipeExecutor(
                         return RecipeOutcome.Failed("Spotify is not foreground for imported UI selection.")
                     val target = fields["target"]
                     val node = when (target) {
-                        "spotify-first-result-row" -> firstResultRow(observation, values["query"].orEmpty())
+                        "spotify-first-result-row" -> firstResultRow(
+                            observation,
+                            values["query"].orEmpty(),
+                            fields["exclude_text_prefixes"].orEmpty()
+                                .split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                        )
                         "spotify-playlist-play-button" -> playlistPlayButton(observation)
                         else -> return RecipeOutcome.Blocked("Imported ui_click target is not allowlisted.")
                     } ?: return RecipeOutcome.Failed("Imported UI target '$target' was not readable.")
                     val ok = node.bounds?.top?.let { top -> device.tapTextAt(node.text ?: "Play playlist", top) } ?: false
-                    log("imported_step=$index ui_click target=$target tapped=$ok")
+                    log("imported_step=$index ui_click target=$target text=${node.text} bounds_top=${node.bounds?.top} tapped=$ok")
                     if (ok) RecipeOutcome.DispatchedUnverified("Tapped imported UI target once.") else RecipeOutcome.Failed("Imported UI target tap failed.")
                 }
                 "click_text" -> {
@@ -537,7 +542,11 @@ class RecipeExecutor(
      * Spotify chrome/chips, and with live bounds (without bounds "first"
      * is unknowable -- the observation order is alphabetical, not visual).
      */
-    private fun firstResultRow(observation: RecipeObservation, query: String): RecipeNode? {
+    private fun firstResultRow(
+        observation: RecipeObservation,
+        query: String,
+        excludeTextPrefixes: List<String> = emptyList(),
+    ): RecipeNode? {
         val editorBottom = observation.editor()?.bounds?.bottom ?: return null
         val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: return null
         val nowPlaying = { node: RecipeNode ->
@@ -554,6 +563,9 @@ class RecipeExecutor(
                 "clickable" in node.flags && "editable" !in node.flags && "password" !in node.flags &&
                     text.isNotBlank() && !text.equals(query, true) &&
                     text.lowercase() !in SPOTIFY_CHROME_TEXTS &&
+                    !text.startsWith("Add ", true) && !text.startsWith("Remove ", true) &&
+                    !text.contains("to My Library", true) && !text.contains("More options", true) &&
+                    excludeTextPrefixes.none { prefix -> text.startsWith(prefix, true) } &&
                     bounds != null && bounds.top.toDouble() < screenBottom * 0.85 && !nowPlaying(node) &&
                     bounds.top >= editorBottom
             }
