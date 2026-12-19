@@ -78,7 +78,7 @@ object MacroDroidMacro {
         var unknownLogged=false; var response:String?=null
         suspend fun expand(s:String):String {
             val foreground = if ("{fg_app_package}" in s) device.observe()?.foregroundPackage.orEmpty() else ""
-            return Regex("\\{([^{}]+)}").replace(s) { m -> val key=m.groupValues[1]; when {
+            return Regex("\\{([^{}]+)\\}").replace(s) { m -> val key=m.groupValues[1]; when {
             key.startsWith("lv=")->vars[key.removePrefix("lv=")].orEmpty()
             key=="fg_app_package"->foreground
             else->{if(!unknownLogged){log("macro_unknown_magic=$key");unknownLogged=true};""}

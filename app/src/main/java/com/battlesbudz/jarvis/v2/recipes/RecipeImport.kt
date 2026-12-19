@@ -13,7 +13,7 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message",
+        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 

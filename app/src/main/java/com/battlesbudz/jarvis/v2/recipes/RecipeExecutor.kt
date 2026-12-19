@@ -254,6 +254,18 @@ class RecipeExecutor(
                     log("imported_step=$index ui_click target=$target text=${node.text} bounds_top=${node.bounds?.top} tapped=$ok")
                     if (ok) RecipeOutcome.DispatchedUnverified("Tapped imported UI target once.") else RecipeOutcome.Failed("Imported UI target tap failed.")
                 }
+                "ui_click_xy_percent" -> {
+                    val x = fields["x_percent"]?.toDoubleOrNull(); val y = fields["y_percent"]?.toDoubleOrNull()
+                    if (x == null || y == null || x !in 0.0..100.0 || y !in 0.0..100.0) RecipeOutcome.Blocked("ui_click_xy_percent percents invalid.")
+                    else if (device.tapPercent(x, y)) RecipeOutcome.DispatchedUnverified("Tapped XY percent once.")
+                    else RecipeOutcome.Failed("XY percent tap failed.")
+                }
+                "ui_click_identity" -> {
+                    val desc = fields["content_description"].orEmpty()
+                    if (desc.isBlank()) RecipeOutcome.Blocked("ui_click_identity needs content_description.")
+                    else if (device.tapText(desc)) RecipeOutcome.DispatchedUnverified("Tapped identity once.")
+                    else RecipeOutcome.Failed("Identity tap failed.")
+                }
                 "click_text" -> {
                     val surface = fields["surface"].orEmpty(); val text = fields["text"].orEmpty()
                     if (surface !in RecipeFences.CLICK_TEXT_SURFACES) return RecipeOutcome.Blocked("click_text surface is not allowlisted.")
