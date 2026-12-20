@@ -19,7 +19,7 @@ object RecipeImport {
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "get_location",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -42,6 +42,8 @@ object RecipeImport {
         parsed.steps.forEachIndexed { index, step ->
             if (step.type !in executableSteps) errors += "step $index: '${step.type}' is not supported by the import interpreter"
             when (step.type) {
+                "get_location" -> if (step.fields["value"] != "true")
+                    errors += "step $index: get_location accepts only true"
                 "ui_click" -> if (step.fields["target"] !in uiTargets)
                     errors += "step $index: ui_click target must be one of ${uiTargets.sorted()}"
                 "wait_seconds" -> {
