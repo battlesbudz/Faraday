@@ -73,7 +73,7 @@ object FloatingCapsuleController {
         if (!FloatingCapsuleSettings.canDrawOverlays(context)) return false
 
         val appContext = context.applicationContext
-        try {
+        return try {
             val manager = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val density = appContext.resources.displayMetrics.density
             fun dp(value: Int) = (value * density).toInt()
