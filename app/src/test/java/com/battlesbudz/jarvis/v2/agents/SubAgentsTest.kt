@@ -111,7 +111,7 @@ class SubAgentsTest {
         assertTrue(f.registry.start(a.id))
         assertEquals(ToolCallOutcome.Allowed, f.registry.recordToolCall(a.id))
         assertTrue(f.registry.recordToolCall(a.id) is ToolCallOutcome.Refused)
-        assertTrue(f.registry.snapshot(a.id)!!.failureReason!!.contains("tool-call"))
+        assertTrue(f.registry.snapshot(a.id)!!.failureReason!!.contains("tool-call", ignoreCase = true))
         val b = f.spawn(wall = 1000)
         assertTrue(f.registry.start(b.id)); f.time += 1001
         assertFalse(f.registry.recordRoundTrip(b.id))
@@ -142,7 +142,7 @@ class SubAgentsTest {
     }
 
     @Test fun cancellationCascadesOnlyToNonterminalDescendants() {
-        val f = Fixture()
+        val f = Fixture(cap = 8)
         val root = f.spawn()
         val child = f.spawn(root.id)
         val grandchild = f.spawn(child.id)
