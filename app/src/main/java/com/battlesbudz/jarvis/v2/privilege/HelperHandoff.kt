@@ -118,6 +118,8 @@ class PrivilegeHandoffProvider : ContentProvider() {
         PrivilegeHandoffState.launchNonce.set(null)
         PrivilegeHandoffState.lastReject.set(null)
         PrivilegeHandoffState.onHelperAttached?.invoke()
+        // Decision 5: the helper brings the app back; resume supervision so the revived process does not sit idle.
+        runCatching { context?.let { PrivilegeSupervisor.get(it).start() } }
         return Bundle().apply {
             putBoolean(HelperHandoff.ACCEPTED, true)
             putBinder(HelperHandoff.TOKEN, token)

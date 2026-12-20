@@ -33,6 +33,11 @@
     <!-- M2 workflow scheduling: exact alarms are optional and checked honestly at schedule time. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Decision 4 boot auto-restore: granted by the paired helper (shell)
+         so Faraday can turn wireless debugging back on after reboot.
+         Battles approved 2026-12-19/20. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <application
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

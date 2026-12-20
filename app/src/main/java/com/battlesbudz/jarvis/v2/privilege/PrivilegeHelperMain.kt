@@ -44,6 +44,9 @@ object PrivilegeHelperMain {
             override fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int) = backend.createVirtualDisplay(name, width, height, densityDpi)
             override fun releaseVirtualDisplay(displayId: Int) = backend.releaseVirtualDisplay(displayId)
             override fun enableAccessibilityService(component: String) = backend.enableAccessibilityService(component)
+            override fun restartAccessibilityService(component: String) = backend.restartAccessibilityService(component)
+            override fun prepareBootRestore() = backend.prepareBootRestore()
+            override fun setAppRestoreWish(enabled: Boolean) = backend.setAppRestoreWish(enabled)
             override fun grantPermission(permissionName: String) = backend.grantPermission(permissionName)
             override fun getPrivilegeState() = backend.state()
             override fun injectInput(displayId: Int, event: Bundle) = backend.injectInput(displayId, event)
@@ -59,13 +62,13 @@ object PrivilegeHelperMain {
         }
         // Attach off the main thread (Mika's shape): the provider calls back
         // into this binder during handoff, and the main Looper must be free.
-        Thread({ attach(packageName, appUid, certPin, nonce, binder) }, "faraday-helper-handoff")
+        Thread({ attach(packageName, appUid, certPin, nonce, binder, backend) }, "faraday-helper-handoff")
             .apply { isDaemon = true; start() }
         Looper.loop()
     }
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "NewApi")
-    private fun attach(packageName: String, appUid: Int, certPin: String, nonce: String, binder: IBinder) {
+    private fun attach(packageName: String, appUid: Int, certPin: String, nonce: String, binder: IBinder, backend: ShellPrivilegeBackend) {
         try {
             val activityManager = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)!!
             val token = Binder()
@@ -103,8 +106,8 @@ object PrivilegeHelperMain {
                 // Reattach after app process death using the successor nonce.
                 appToken.linkToDeath({
                     ShellPrivilegeBackend.releaseAll()
-                    if (!isInstalled(packageName)) exitProcess(0)
-                    Thread { Thread.sleep(1_000); attach(packageName, appUid, certPin, next, binder) }.apply { isDaemon = true; start() }
+                    if (!shouldRelaunchApp(backend.appRestoreWish, isInstalled(packageName))) exitProcess(0)
+                    Thread { Thread.sleep(1_000); attach(packageName, appUid, certPin, next, binder, backend) }.apply { isDaemon = true; start() }
                 }, 0)
             } finally {
                 runCatching { activityManager.javaClass.getMethod("removeContentProviderExternalAsUser", String::class.java, IBinder::class.java, Int::class.javaPrimitiveType).invoke(activityManager, authority, token, userId) }
@@ -228,6 +231,8 @@ internal object OperatedDisplayFlags {
 
 /** Shell-side enforcement duplicates the charter's closed AIDL and A7 symbolic permission set. */
 internal class ShellPrivilegeBackend(private val context: Context, private val appPackage: String, private val appUid: Int) {
+    @Volatile var appRestoreWish: Boolean = true
+        private set
     private val displays = ConcurrentHashMap<Int, android.hardware.display.VirtualDisplay>()
     private val displayReaders = ConcurrentHashMap<Int, ImageReader>()
     private val frameCache = HelperFrameCache(System::currentTimeMillis)
@@ -303,6 +308,23 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         if (!runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services", merged)) return false
         return runCommandSucceeded("settings", "put", "secure", "accessibility_enabled", "1")
     }
+    fun restartAccessibilityService(component: String): Boolean {
+        require(component == ShellPrivilegePolicy.accessibilityComponent)
+        val original = shellOutput("settings", "get", "secure", "enabled_accessibility_services")
+            .trim().takeUnless { it == "null" }.orEmpty()
+        if (!runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services",
+                withoutComponent(original, component))) return false
+        runCatching { Thread.sleep(600) }
+        val restored = runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services",
+            withComponent(original, component))
+        val accessibilityOn = restored && runCommandSucceeded("settings", "put", "secure", "accessibility_enabled", "1")
+        if (!accessibilityOn) runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services", original)
+        return accessibilityOn
+    }
+    // The shell grants the app the one permission it needs to turn wireless debugging back on after reboot; the app verifies it holds it.
+    fun prepareBootRestore(): Boolean = runCommandSucceeded("pm", "grant", appPackage,
+        "android.permission.WRITE_SECURE_SETTINGS")
+    fun setAppRestoreWish(enabled: Boolean): Boolean { appRestoreWish = enabled; return true }
     fun grantPermission(name: String): Boolean {
         require(ShellPrivilegePolicy.acceptsPermission(name))
         // A7 supplies symbolic capabilities only; it defines no Android permission mapping.
