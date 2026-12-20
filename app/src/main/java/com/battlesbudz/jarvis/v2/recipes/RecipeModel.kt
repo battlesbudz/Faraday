@@ -475,7 +475,11 @@ object RecipeJson {
             return (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index)
                 val itemKeys = item?.keys()?.asSequence()?.toList().orEmpty()
-                if (item == null || itemKeys.size != 1) {
+                val timerWithLabel = field == "steps" && item != null &&
+                    itemKeys.size == 2 && "set_timer" in itemKeys && "label" in itemKeys
+                if (timerWithLabel) {
+                    "set_timer" to JSONObject().put("value", item!!.opt("set_timer")).put("label", item!!.opt("label"))
+                } else if (item == null || itemKeys.size != 1) {
                     errors += "$field $index: each entry must have exactly one key"; null
                 } else itemKeys.single() to item.opt(itemKeys.single())
             }

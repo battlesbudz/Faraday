@@ -614,8 +614,13 @@ class RecipeEngineTest {
     @Test fun importedTimerAndAlarmStepsDispatchTypedAlarmClockIntents() = runBlocking {
         val timerJson = """{"name":"import-timer","version":1,"title":"Timer","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{"seconds":{"type":"integer","required":true,"min":1,"max":86400},"label":{"type":"string","required":false}},"steps":[{"set_timer":"{seconds}","label":"{label}"}],"verify":[{"manual":"timer"}]}"""
         val alarmJson = """{"name":"import-alarm","version":1,"title":"Alarm","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{"hour":{"type":"integer","required":true,"min":0,"max":23},"minute":{"type":"integer","required":true,"min":0,"max":59}},"steps":[{"set_alarm":"{hour}:{minute}"}],"verify":[{"manual":"alarm"}]}"""
-        val timer = (RecipeImport.validate(timerJson) as RecipeImport.Validation.Accepted).recipe
-        val alarm = (RecipeImport.validate(alarmJson) as RecipeImport.Validation.Accepted).recipe
+        fun importedRecipe(json: String): Recipe {
+            val result = RecipeImport.validate(json)
+            assertTrue("recipe import rejected: ${(result as? RecipeImport.Validation.Rejected)?.errors}", result is RecipeImport.Validation.Accepted)
+            return (result as RecipeImport.Validation.Accepted).recipe
+        }
+        val timer = importedRecipe(timerJson)
+        val alarm = importedRecipe(alarmJson)
         val d = FakeDevice()
         val timerResult = RecipeExecutor(d, sleeper = {}, registry = listOf(timer)).run(timer.name, mapOf("seconds" to "90", "label" to "Tea"))
         assertTrue(timerResult.outcome is RecipeOutcome.DispatchedUnverified)
