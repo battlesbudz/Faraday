@@ -277,6 +277,10 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     internal val frontDoorClassifier = com.battlesbudz.jarvis.v2.conversation.FrontDoorClassifier(
         serviceProvider = { runCatching { com.battlesbudz.jarvis.v2.memory.AndroidMemoryEmbeddings.embeddingService(applicationContext) }.getOrNull() },
         assetOpener = { applicationContext.assets.open("frontdoor/head_v1.json") })
+    /** Decision 19: bounded sub-agent registry (spawn seam, intent gate, interjections, usage meter).
+     * Nothing spawns yet; the spawn verb lands on this seam. Events carry ids/counts only. */
+    internal val subAgents = com.battlesbudz.jarvis.v2.agents.SubAgentRegistry(
+        onEvent = { diagnosticRecorder.recordImportant(it) })
     /**
      * M1d explicit silent work (D21/T05). [com.battlesbudz.jarvis.v2.voice.ContinuousActionSession]
      * classifies final captures through this controller: ordinary speech is ignored while silent,
