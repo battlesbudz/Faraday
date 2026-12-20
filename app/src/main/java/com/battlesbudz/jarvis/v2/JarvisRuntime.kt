@@ -618,6 +618,12 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
 
             override suspend fun importRecipe(jsonText: String) = recipeImportStore.importRecipe(jsonText)
 
+            override suspend fun browserRead(url: String) =
+                com.battlesbudz.jarvis.v2.web.HiddenBrowser.read(applicationContext, url)
+                    .let { com.battlesbudz.jarvis.v2.recipes.BrowserReadResult(
+                        ok = it.ok, title = it.title, text = it.text,
+                        finalUrl = it.finalUrl, host = it.host, error = it.error) }
+
             override fun accessibilityConnected(): Boolean =
                 io.droidmcp.accessibility.AccessibilityServiceHolder.isConnected()
 

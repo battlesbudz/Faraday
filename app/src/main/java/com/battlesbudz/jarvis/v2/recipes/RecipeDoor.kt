@@ -33,11 +33,16 @@ import kotlin.concurrent.thread
  *   GET /health   -> {"result":"ok","accessibility_connected":true,
  *                     "accessibility_enabled":true,...}
  *   GET /recipes  -> {"result":"ok","recipes":[...]}
+ *   POST /browser/read {"url":"https://example.com/"}
+ *     -> {"result":"ok","title":"...","text":"...",
+ *         "final_url":"...","host":"virtual_display"}
  * Auth: Authorization: Bearer <token> (or X-Recipe-Token). The door is
  * off until enabled in settings; the token is generated on first enable
  * and shown in settings for Scout's client config. Bind is all
  * interfaces so the tailnet can reach it, like the MacroDroid door;
  * token + recipe fences are the gate, never the network alone.
+ * Browser reads are test infrastructure behind the same token gate and do
+ * not widen the door beyond Battles/Scout (decision 18a: no outside control relay).
  */
 object RecipeDoorSettings {
     const val PORT = 18771
@@ -73,7 +78,18 @@ interface RecipeDoorRunner {
     fun listRecipes(): List<Recipe> = RecipeRegistry.offered
     suspend fun importRecipe(jsonText: String): RecipeImportResult =
         RecipeImportResult(errors = listOf("recipe import is unavailable"))
+    suspend fun browserRead(url: String): BrowserReadResult =
+        BrowserReadResult(ok = false, error = "hidden browser is unavailable")
 }
+
+data class BrowserReadResult(
+    val ok: Boolean,
+    val title: String = "",
+    val text: String = "",
+    val finalUrl: String = "",
+    val host: String = "",
+    val error: String = "",
+)
 
 class RecipeDoorHandler(
     private val token: String,
@@ -97,8 +113,9 @@ class RecipeDoorHandler(
                 .toString())
             method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
             method == "POST" && path == "/recipes/import" -> importRecipe(body)
+            method == "POST" && path == "/browser/read" -> browserRead(body)
             method == "POST" && path == "/recipe" -> runRecipe(body)
-            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, POST /recipes/import, or POST /browser/read."))
         }
     }
 
@@ -216,6 +233,25 @@ class RecipeDoorHandler(
             .put("errors", JSONArray(result.errors)).toString())
     }
 
+    private suspend fun browserRead(body: String): Reply {
+        val request = try {
+            JSONObject(body)
+        } catch (_: Exception) {
+            return Reply(400, errorJson("bad_json", "Request body must be a JSON object."))
+        }
+        val url = request.optString("url").trim()
+        if (url.isBlank()) return Reply(400, errorJson("bad_request", "URL is required."))
+        val result = runner.browserRead(url)
+        return if (result.ok) Reply(200, JSONObject()
+            .put("result", "ok")
+            .put("title", result.title)
+            .put("text", result.text)
+            .put("final_url", result.finalUrl)
+            .put("host", result.host)
+            .toString())
+        else Reply(200, JSONObject().put("result", "error").put("error", result.error).toString())
+    }
+
     private fun rejectedJson(recipe: String, requestId: String, message: String): String =
         JSONObject()
             .put("result", "rejected")
@@ -232,7 +268,7 @@ class RecipeDoorHandler(
 /**
  * Minimal bounded HTTP/1.1 server for the door. One request per
  * connection, 64 KiB body cap, read timeout; no generic routing beyond
- * the handler's three paths.
+ * the handler's known routes.
  */
 class RecipeDoorServer(
     private val handler: RecipeDoorHandler,
