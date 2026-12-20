@@ -64,6 +64,25 @@ class MainScreenRecipeDevice(
 
     override fun spawnAgent(fields: Map<String, String>): FileVerbResult = SpawnAgentVerb.spawn(subAgents, fields)
 
+    override suspend fun webCapture(url: String): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        WebVerbs.modeRefusal(root, url)?.let { return FileVerbResult(false, it) }
+        val r = com.battlesbudz.jarvis.v2.web.HiddenBrowser.read(context, url)
+        return WebVerbs.captureMessage(WebVerbs.PageResult(r.ok, r.title, r.text, r.finalUrl, r.host, r.error))
+    }
+    override suspend fun webEvaluateJs(url: String, script: String): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        WebVerbs.modeRefusal(root, url)?.let { return FileVerbResult(false, it) }
+        val r = com.battlesbudz.jarvis.v2.web.HiddenBrowser.evaluate(context, url, script)
+        return WebVerbs.evaluateMessage(WebVerbs.PageResult(r.ok, r.title, r.text, r.finalUrl, r.host, r.error))
+    }
+    override fun webSiteMode(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        val host = fields["host"].orEmpty().lowercase()
+        return if (fields["action"] == "get") WebVerbs.getSiteMode(root, host)
+        else WebVerbs.setSiteMode(root, host, fields["mode"].orEmpty())
+    }
+
     private fun service(): DroidMcpAccessibilityService? = AccessibilityServiceHolder.service
 
     override suspend fun launch(packageName: String): Boolean {

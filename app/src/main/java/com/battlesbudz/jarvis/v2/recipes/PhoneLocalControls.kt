@@ -110,6 +110,8 @@ class PhoneLocalControls(private val context: Context) : AutoCloseable {
     // This mirrors SandboxStore.workspaceDir; it is the only root these verbs may touch.
     private fun workspaceRoot(): File = File(context.filesDir, "sandbox/workspace")
 
+    fun workspaceRootFile(): File = workspaceRoot().also { it.mkdirs() }
+
     fun readWorkspaceFile(path: String): FileVerbResult {
         val root = workspaceRoot(); root.mkdirs()
         return WorkspaceFiles.read(root, path)

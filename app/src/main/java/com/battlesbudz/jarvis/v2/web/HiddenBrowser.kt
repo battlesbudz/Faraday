@@ -56,7 +56,7 @@ object HiddenBrowser {
         validateUrl(url)?.let { return HiddenBrowserResult(ok = false, error = it) }
         return try {
             readMutex.withLock {
-                withContext(Dispatchers.Main) { readOnMain(context.applicationContext, url) }
+                withContext(Dispatchers.Main) { readOnMain(context.applicationContext, url, READ_SCRIPT, false) }
             }
         } catch (e: Exception) {
             HiddenBrowserResult(ok = false, error = e.message?.takeIf { it.isNotBlank() }
@@ -64,8 +64,24 @@ object HiddenBrowser {
         }
     }
 
+    suspend fun evaluate(context: Context, url: String, script: String): HiddenBrowserResult {
+        validateUrl(url)?.let { return HiddenBrowserResult(ok = false, error = it) }
+        if (script.isBlank() || script.length > 4000)
+            return HiddenBrowserResult(ok = false, error = "script must be 1..4000 characters")
+        val wrapped = """(function(){try{var r=eval(${
+            JSONObject.quote(script)
+        });return {ok:true,value:String(r).slice(0,4000),url:location.href};}catch(e){return {ok:false,error:String(e).slice(0,500),url:location.href};}})()"""
+        return try {
+            readMutex.withLock {
+                withContext(Dispatchers.Main) { readOnMain(context.applicationContext, url, wrapped, true) }
+            }
+        } catch (e: Exception) {
+            HiddenBrowserResult(ok = false, error = e.message?.takeIf { it.isNotBlank() } ?: "hidden browser failed")
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun readOnMain(context: Context, url: String): HiddenBrowserResult {
+    private suspend fun readOnMain(context: Context, url: String, pageScript: String, evaluating: Boolean): HiddenBrowserResult {
         var imageReader: ImageReader? = null
         var virtualDisplay: VirtualDisplay? = null
         var presentation: Presentation? = null
@@ -161,15 +177,18 @@ object HiddenBrowser {
 
                     override fun onPageFinished(view: WebView, finishedUrl: String) {
                         val pending = Runnable {
-                            if (!completed) view.evaluateJavascript(READ_SCRIPT) { raw ->
+                            if (!completed) view.evaluateJavascript(pageScript) { raw ->
                                 try {
                                     val root = JSONObject(raw ?: "{}")
-                                    finish(HiddenBrowserResult(
-                                        ok = true,
-                                        title = root.optString("title"),
-                                        text = root.optString("text"),
+                                    finish(if (evaluating) HiddenBrowserResult(
+                                        ok = root.optBoolean("ok", false),
+                                        text = root.optString("value"),
                                         finalUrl = root.optString("url", finishedUrl),
                                         host = host,
+                                        error = root.optString("error"),
+                                    ) else HiddenBrowserResult(
+                                        ok = true, title = root.optString("title"), text = root.optString("text"),
+                                        finalUrl = root.optString("url", finishedUrl), host = host,
                                     ))
                                 } catch (e: Exception) {
                                     finish(HiddenBrowserResult(ok = false,
