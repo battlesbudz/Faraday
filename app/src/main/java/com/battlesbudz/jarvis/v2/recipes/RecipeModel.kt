@@ -154,7 +154,7 @@ object RecipeValidator {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
-        "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode",
+        "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command",
         "ask_user", "handle_obstacle", "end_not_done",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
@@ -238,12 +238,16 @@ object RecipeValidator {
             val siteModeAction = step.fields["action"].orEmpty()
             val siteModeMayWrite = step.type == "web_site_mode" &&
                 (siteModeAction == "set" || Regex("^\\{[a-z][a-z0-9_]*}$").matches(siteModeAction))
-            if ((step.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent", "web_evaluate_js") || siteModeMayWrite) &&
+            val webScriptMayWrite = step.type == "web_script" && (siteModeAction in setOf("save", "run", "delete") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(siteModeAction))
+            val siteCommandMayWrite = step.type == "web_site_command" && (siteModeAction in setOf("add", "remove", "run") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(siteModeAction))
+            if ((step.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent", "web_evaluate_js") || siteModeMayWrite || webScriptMayWrite || siteCommandMayWrite) &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: ${step.type} requires class C per-action approval"
             if (step.type == "web_capture") WebVerbs.validateCapture(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "web_evaluate_js") WebVerbs.validateEvaluate(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "web_site_mode") WebVerbs.validateSiteMode(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "web_script") WebScripts.validateScript(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "web_site_command") WebScripts.validateSiteCommand(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "profile_edit") {
                 val field = step.fields["field"]
                 val value = step.fields["value"]

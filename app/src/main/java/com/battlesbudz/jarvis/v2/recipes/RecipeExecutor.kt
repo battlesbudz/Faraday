@@ -94,6 +94,11 @@ interface RecipeDevice {
     suspend fun webCapture(url: String): FileVerbResult = FileVerbResult(false, "Web capture is not available on this device route.")
     suspend fun webEvaluateJs(url: String, script: String): FileVerbResult = FileVerbResult(false, "JavaScript evaluation is not available on this device route.")
     fun webSiteMode(fields: Map<String, String>): FileVerbResult = FileVerbResult(false, "Site mode is not available on this device route.")
+    fun webScript(fields: Map<String, String>): FileVerbResult = FileVerbResult(false, "Saved scripts are not available on this device route.")
+    fun webScriptLoad(name: String): String? = null
+    fun webSiteCommand(fields: Map<String, String>): FileVerbResult = FileVerbResult(false, "Site commands are not available on this device route.")
+    fun webSiteCommandLookup(host: String, name: String): WebScripts.SiteCommand? = null
+    fun webModeRefusal(url: String): String? = null
     fun shareWorkspaceFile(path: String, packageName: String?): Boolean = false
     fun brightnessLevel(): Int? = null
     fun setVolumeLevel(level: Int): Boolean = false
@@ -155,7 +160,7 @@ class RecipeExecutor(
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
             "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
-            "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode",
+            "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command",
             "ask_user", "handle_obstacle", "end_not_done",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
@@ -190,6 +195,10 @@ class RecipeExecutor(
             return finish(RecipeOutcome.Blocked("web_evaluate_js requires class C per-action approval."))
         if (recipe.steps.any { it.type == "web_site_mode" && it.fields["action"] == "set" } && recipe.recipeClass != RecipeClass.C)
             return finish(RecipeOutcome.Blocked("web_site_mode requires class C per-action approval."))
+        if (recipe.steps.any { it.type == "web_script" && (it.fields["action"] in setOf("save", "run", "delete") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(it.fields["action"].orEmpty())) } && recipe.recipeClass != RecipeClass.C)
+            return finish(RecipeOutcome.Blocked("web_script requires class C per-action approval."))
+        if (recipe.steps.any { it.type == "web_site_command" && (it.fields["action"] in setOf("add", "remove", "run") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(it.fields["action"].orEmpty())) } && recipe.recipeClass != RecipeClass.C)
+            return finish(RecipeOutcome.Blocked("web_site_command requires class C per-action approval."))
         val recipeErrors = RecipeValidator.validate(recipe)
         val badAction = recipe.steps.firstOrNull { step ->
             (step.type == "node_action" && step.fields["action"] !in NODE_ACTIONS) ||
@@ -211,6 +220,8 @@ class RecipeExecutor(
                 "profile_edit" -> listOf("value")
                 "spawn_agent" -> listOf("title", "task")
                 "web_evaluate_js" -> listOf("script")
+                "web_script" -> listOf("script")
+                "web_site_command" -> listOf("target")
                 "run_bundled_script" -> listOf("input")
                 "ask_user" -> listOf("question", "options")
                 "handle_obstacle" -> listOf("obstacle")
@@ -220,7 +231,7 @@ class RecipeExecutor(
             fields.flatMap { key -> Regex("\\{([a-z][a-z0-9_]*)}").findAll(step.fields[key].orEmpty()).map { it.groupValues[1] }.toList() }
         }.toSet()
         val logValues = values.mapValues { (name, value) -> if (name in hiddenSlots) "[redacted]" else value }
-        if (recipe.steps.any { it.type in setOf("ask_user", "handle_obstacle", "end_not_done", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode") }) contentOutcome = true
+        if (recipe.steps.any { it.type in setOf("ask_user", "handle_obstacle", "end_not_done", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command") }) contentOutcome = true
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, logValues)}")
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
@@ -338,6 +349,93 @@ class RecipeExecutor(
                     val result = device.webSiteMode(fields)
                     log("imported_step=$index web_site_mode action=$action host=$host${if (action == "set") " mode=${fields["mode"]}" else ""} ok=${result.ok}")
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "web_script" -> {
+                    val errors = WebScripts.validateScript(fields)
+                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_script ${errors.joinToString()}")
+                    val action = fields["action"].orEmpty(); val name = fields["name"].orEmpty()
+                    if (action == "list") {
+                        val result = device.webScript(fields)
+                        log("imported_step=$index web_script action=list name=- ok=${result.ok} message_length=${result.message.length}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else {
+                        if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                            return RecipeOutcome.Blocked("web_script requires class C per-action approval.")
+                        val gate = approvals ?: return RecipeOutcome.Blocked("web_script needs an exact approval gate.")
+                        when (action) {
+                            "save" -> {
+                                val script = fields["script"].orEmpty()
+                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_script" to script)))
+                                    return RecipeOutcome.Declined("Battles declined web_script.")
+                                val result = device.webScript(fields)
+                                log("imported_step=$index web_script action=save name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
+                                if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                            }
+                            "delete" -> {
+                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name))) return RecipeOutcome.Declined("Battles declined web_script.")
+                                val result = device.webScript(fields)
+                                log("imported_step=$index web_script action=delete name=$name ok=${result.ok} message_length=${result.message.length}")
+                                if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                            }
+                            "run" -> {
+                                val url = fields["url"].orEmpty()
+                                val script = device.webScriptLoad(name) ?: return RecipeOutcome.Failed("No saved script named $name.")
+                                val refusal = device.webModeRefusal(url)
+                                if (refusal != null) return RecipeOutcome.Failed(refusal)
+                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_url" to url, "web_script" to script)))
+                                    return RecipeOutcome.Declined("Battles declined web_script.")
+                                val result = device.webEvaluateJs(url, script)
+                                log("imported_step=$index web_script action=run name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
+                                if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                            }
+                            else -> return RecipeOutcome.Blocked("web_script action is invalid.")
+                        }
+                    }
+                }
+                "web_site_command" -> {
+                    val errors = WebScripts.validateSiteCommand(fields)
+                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_site_command ${errors.joinToString()}")
+                    val action = fields["action"].orEmpty(); val host = fields["host"].orEmpty().lowercase(); val name = fields["name"].orEmpty()
+                    if (action == "list") {
+                        val result = device.webSiteCommand(fields)
+                        log("imported_step=$index web_site_command action=list host=${host.ifBlank { "all" }} name=- ok=${result.ok} message_length=${result.message.length}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else if (action == "add" || action == "remove") {
+                        if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                            return RecipeOutcome.Blocked("web_site_command requires class C per-action approval.")
+                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_command needs an exact approval gate.")
+                        val approvalValues = if (action == "add") slots + mapOf("site_host" to host, "site_command" to name,
+                            "site_command_kind" to fields["kind"].orEmpty(), "site_command_target" to fields["target"].orEmpty())
+                            else slots + mapOf("site_host" to host, "site_command" to name)
+                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("Battles declined web_site_command.")
+                        val result = device.webSiteCommand(fields)
+                        log("imported_step=$index web_site_command action=$action host=$host name=$name kind=${fields["kind"] ?: "-"} ok=${result.ok} message_length=${result.message.length}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else if (action == "run") {
+                        val command = device.webSiteCommandLookup(host, name) ?: return RecipeOutcome.Failed("No site command $name for $host.")
+                        val url: String
+                        val script: String?
+                        if (command.kind == "script") {
+                            url = fields["url"].orEmpty()
+                            if (url.isBlank() || WebVerbs.hostOf(url) != host) return RecipeOutcome.Blocked("web_site_command script run URL host must match $host.")
+                            script = device.webScriptLoad(command.target) ?: return RecipeOutcome.Failed("No saved script named ${command.target}.")
+                            device.webModeRefusal(url)?.let { return RecipeOutcome.Failed(it) }
+                        } else {
+                            url = command.target
+                            script = null
+                            device.webModeRefusal(url)?.let { return RecipeOutcome.Failed(it) }
+                        }
+                        if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                            return RecipeOutcome.Blocked("web_site_command requires class C per-action approval.")
+                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_command needs an exact approval gate.")
+                        val approvalValues = slots + mapOf("site_host" to host, "site_command" to name,
+                            "site_command_kind" to command.kind, "site_command_target" to command.target) +
+                            (if (script == null) emptyMap() else mapOf("web_url" to url, "web_script" to script))
+                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("Battles declined web_site_command.")
+                        val result = if (script == null) device.webCapture(url) else device.webEvaluateJs(url, script)
+                        log("imported_step=$index web_site_command action=run host=$host name=$name kind=${command.kind} ok=${result.ok} message_length=${result.message.length}${if (script == null) "" else " script_length=${script.length}"}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else return RecipeOutcome.Blocked("web_site_command action is invalid.")
                 }
                 "read_file" -> {
                     val path = fields["path"].orEmpty()
@@ -714,8 +812,8 @@ class RecipeExecutor(
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
             }
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
-            terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode") }
-            if (step.type in setOf("read_file", "search_files", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode"))
+            terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command") }
+            if (step.type in setOf("read_file", "search_files", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command"))
                 log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
             else log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome

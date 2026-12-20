@@ -21,7 +21,7 @@ object RecipeImport {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
-        "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode",
+        "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command",
         "ask_user", "handle_obstacle", "end_not_done",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
@@ -198,6 +198,8 @@ object RecipeImport {
                 "web_capture" -> WebVerbs.validateCapture(step.fields).forEach { errors += "step $index: $it" }
                 "web_evaluate_js" -> WebVerbs.validateEvaluate(step.fields).forEach { errors += "step $index: $it" }
                 "web_site_mode" -> WebVerbs.validateSiteMode(step.fields).forEach { errors += "step $index: $it" }
+                "web_script" -> WebScripts.validateScript(step.fields).forEach { errors += "step $index: $it" }
+                "web_site_command" -> WebScripts.validateSiteCommand(step.fields).forEach { errors += "step $index: $it" }
                 "run_bundled_script" -> {
                     val script = step.fields["script"]
                     if (script.isNullOrBlank()) errors += "step $index: run_bundled_script needs script"
@@ -222,7 +224,9 @@ object RecipeImport {
         val perAction = parsed.steps.filter { step ->
             val action = step.fields["action"].orEmpty()
             step.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent", "web_evaluate_js") ||
-                (step.type == "web_site_mode" && (action == "set" || Regex("^\\{[a-z][a-z0-9_]*}$").matches(action)))
+                (step.type == "web_site_mode" && (action == "set" || Regex("^\\{[a-z][a-z0-9_]*}$").matches(action))) ||
+                (step.type == "web_script" && (action in setOf("save", "run", "delete") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(action))) ||
+                (step.type == "web_site_command" && (action in setOf("add", "remove", "run") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(action)))
         }
         if (perAction.isNotEmpty() &&
             (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction))

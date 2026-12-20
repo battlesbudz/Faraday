@@ -82,6 +82,27 @@ class MainScreenRecipeDevice(
         return if (fields["action"] == "get") WebVerbs.getSiteMode(root, host)
         else WebVerbs.setSiteMode(root, host, fields["mode"].orEmpty())
     }
+    override fun webScript(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        return when (fields["action"]) {
+            "save" -> WebScripts.saveScript(root, fields["name"].orEmpty(), fields["script"].orEmpty())
+            "list" -> WebScripts.listScripts(root)
+            "delete" -> WebScripts.deleteScript(root, fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_script device action.")
+        }
+    }
+    override fun webScriptLoad(name: String): String? = WebScripts.loadScript(phoneLocal.workspaceRootFile(), name)
+    override fun webSiteCommand(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        return when (fields["action"]) {
+            "list" -> WebScripts.listSiteCommands(root, fields["host"])
+            "add" -> WebScripts.addSiteCommand(root, fields["host"].orEmpty().lowercase(), fields["name"].orEmpty(), fields["kind"].orEmpty(), fields["target"].orEmpty())
+            "remove" -> WebScripts.removeSiteCommand(root, fields["host"].orEmpty().lowercase(), fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_site_command device action.")
+        }
+    }
+    override fun webSiteCommandLookup(host: String, name: String): WebScripts.SiteCommand? = WebScripts.lookupSiteCommand(phoneLocal.workspaceRootFile(), host, name)
+    override fun webModeRefusal(url: String): String? = WebVerbs.modeRefusal(phoneLocal.workspaceRootFile(), url)
 
     private fun service(): DroidMcpAccessibilityService? = AccessibilityServiceHolder.service
 
