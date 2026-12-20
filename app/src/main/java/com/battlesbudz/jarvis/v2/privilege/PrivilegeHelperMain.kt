@@ -386,7 +386,7 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
                 Int::class.javaPrimitiveType, Int::class.javaObjectType -> 100
                 Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
                 else -> null
-            } }.toTypedArray()
+            } }.toTypedArray<Any?>()
             val tasks = getter.invoke(service, *args) as? List<*> ?: return false
             val taskId = tasks.firstNotNullOfOrNull<Any?, Int> { item ->
                 if (item == null) null else runCatching {
