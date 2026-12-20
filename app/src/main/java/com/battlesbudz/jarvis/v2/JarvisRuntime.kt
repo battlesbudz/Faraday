@@ -532,6 +532,9 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             approvals = recipeApprovalGate(),
             dedupe = recipeDedupeStore,
             evidenceSink = diagnosticRecorder::recordImportant,
+            isLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true },
+            // The item 6 unlock seam remains unimplemented; locked outward writes fail closed.
+            outwardPacer = com.battlesbudz.jarvis.v2.actions.OutwardPacer.shared,
             registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()))
         return try {
             kotlinx.coroutines.runBlocking { executor.run(recipeName, slots) }

@@ -14,13 +14,12 @@ package com.battlesbudz.jarvis.v2.actions
  */
 object CredentialBoundary {
     /** Non-reversible marker replacing a secret argument value in the journal. */
-    const val REDACTED = "••••••••"
+    const val REDACTED = SecretRedactor.MARKER
 
-    /** The journal-safe copy of [request] with [secretKeys] redacted. */
+    /** Journal-safe copy: named secrets are replaced and all other values receive the shared pattern scrub. */
     fun redactForJournal(request: ActionRequest, secretKeys: Set<String>): ActionRequest {
-        if (secretKeys.isEmpty()) return request
         return request.copy(arguments = request.arguments.mapValues { (key, value) ->
-            if (key in secretKeys) REDACTED else value
+            if (key in secretKeys) REDACTED else SecretRedactor.scrub(value)
         })
     }
 }

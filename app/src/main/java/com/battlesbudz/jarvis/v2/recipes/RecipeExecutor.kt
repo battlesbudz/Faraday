@@ -1,5 +1,10 @@
 package com.battlesbudz.jarvis.v2.recipes
 
+import com.battlesbudz.jarvis.v2.actions.IrreversibleActionDetector
+import com.battlesbudz.jarvis.v2.actions.LockScreenWriteGate
+import com.battlesbudz.jarvis.v2.actions.OutwardPacer
+import com.battlesbudz.jarvis.v2.actions.SecretRedactor
+import com.battlesbudz.jarvis.v2.actions.UnlockExceptionSeam
 import kotlinx.coroutines.delay
 
 private const val SYNTHETIC_ROW_BODY_TAP_FLAG = "synthetic_row_body_tap"
@@ -127,8 +132,12 @@ class RecipeExecutor(
     private val evidenceSink: (String) -> Unit = {},
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
     private val registry: List<Recipe> = RecipeRegistry.all,
+    isLocked: () -> Boolean = { false },
+    unlockSeam: UnlockExceptionSeam? = null,
+    private val outwardPacer: OutwardPacer? = null,
 ) {
     private val evidence = mutableListOf<String>()
+    private val lockScreenWriteGate = LockScreenWriteGate(isLocked, unlockSeam)
 
     internal companion object {
         /** Imported step dispatch cases; kept equal to the validator and import boundary sets. */
@@ -156,8 +165,9 @@ class RecipeExecutor(
     }
 
     private fun log(line: String) {
-        evidence += line
-        evidenceSink("Recipe $line")
+        val safe = SecretRedactor.scrub(line)
+        evidence += safe
+        evidenceSink("Recipe $safe")
     }
 
     private fun validGesture(paths:String, duration:Long):Boolean = duration in 50..5000 && paths.split(';').let { strokes -> strokes.size in 1..5 && strokes.all { s -> s.split('>').let { pts -> pts.size in 2..50 && pts.all { p -> p.split(',').let { xy -> xy.size==2 && xy.all { it.toDoubleOrNull()?.let { n -> n in 0.0..100.0 }==true } } } } } }
@@ -186,6 +196,9 @@ class RecipeExecutor(
         val values = validated.values
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, values)}")
+        lockScreenWriteGate.refusalFor(recipe.name, recipe.steps.map { it.type })?.let {
+            return finish(RecipeOutcome.Blocked(it))
+        }
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
@@ -232,6 +245,9 @@ class RecipeExecutor(
             .replace(value) { slots[it.groupValues[1]] ?: "" }
         for ((index, step) in recipe.steps.withIndex()) {
             val fields = step.fields.mapValues { expand(it.value) }
+            val irreversible = IrreversibleActionDetector.irreversibleReason(step.type, fields)
+            if (irreversible != null && !(recipe.recipeClass == RecipeClass.C && recipe.approvalRequired && recipe.approvalPerAction))
+                return RecipeOutcome.Blocked("This step could be irreversible (${irreversible}); it needs Battles's exact per-action approval. Nothing ran.")
             val outcome = when (step.type) {
                 "toast" -> {
                     val message = fields["toast"] ?: fields["message"] ?: fields["text"] ?: fields["value"].orEmpty()
@@ -496,7 +512,7 @@ class RecipeExecutor(
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
                 "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
                 "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
-                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface.") }; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
+                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface."); val wait=outwardPacer?.tryClaim() ?: 0; if(wait>0) return RecipeOutcome.Blocked("Outward writes are spaced out. Wait about ${((wait+999)/1000)} seconds; nothing was sent.") }; if(lockScreenWriteGate.isLockedNow()) return RecipeOutcome.Blocked("Your phone is locked, so nothing was sent. Unlock it and try again."); val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
                 "calendar_event" -> { val extras=linkedMapOf("title" to fields["title"].orEmpty(),"beginTime" to "\u00014:${fields["begin_ms"]}"); listOf("end_ms" to "endTime","location" to "eventLocation","description" to "description").forEach{(k,v)->fields[k]?.let{extras[v]=if(k=="end_ms")"\u00014:$it" else it}}; fields["all_day"]?.let{extras["allDay"]="\u00012:${it.toBoolean()}"}; val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Calendar event editor opened.") else RecipeOutcome.Failed("Calendar insert intent was rejected.") }
                 "show_alarms" -> if(device.sendIntent("android.intent.action.SHOW_ALARMS",null,null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Alarm list opened.") else RecipeOutcome.Failed("Show alarms intent rejected.")
                 "dial" -> if(device.sendIntent("android.intent.action.DIAL","tel:${fields["number"]}",null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Dialer opened with number; no call placed.") else RecipeOutcome.Failed("Dial intent rejected.")
@@ -913,6 +929,8 @@ class RecipeExecutor(
      * recipient click that used to open chat settings.
      */
     private suspend fun sendMessage(recipe: Recipe, values: Map<String, String>): RecipeOutcome {
+        if (lockScreenWriteGate.isLockedNow())
+            return RecipeOutcome.Blocked("Your phone is locked, so nothing was sent. Unlock it and try again.")
         val recipient = values.getValue("recipient")
         val text = values.getValue("text")
         val surface = values.getValue("surface")
@@ -1006,6 +1024,9 @@ class RecipeExecutor(
             return RecipeOutcome.Failed(
                 "The thread changed after approval, so I aborted before Send. Nothing was sent.")
         }
+        val wait = outwardPacer?.tryClaim() ?: 0
+        if (wait > 0)
+            return RecipeOutcome.Blocked("Outward writes are spaced out. Wait about ${((wait + 999) / 1000)} seconds; nothing was sent.")
         if (!dedupe.claim(dedupeKey))
             return RecipeOutcome.Blocked("This send was already run; it will not be sent twice.")
         if (!device.tapSend()) {
