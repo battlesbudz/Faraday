@@ -40,7 +40,7 @@ class VerbCatalogTest {
         }
         VerbCatalog.categories().forEach { summary ->
             assertEquals(summary.count, summary.verbs.size)
-            assertEquals(1, summary.verbs.sumOf { name -> VerbCatalog.entries.count { it.name == name } })
+            assertEquals(summary.count, summary.verbs.sumOf { name -> VerbCatalog.entries.count { it.name == name } })
         }
         assertTrue(VerbCatalog.entries.all { it.provider.isNotBlank() && it.note.isNotBlank() })
         assertTrue(VerbCatalog.entries.filter { it.status != VerbStatus.BUILT }.all { it.note.isNotBlank() })
