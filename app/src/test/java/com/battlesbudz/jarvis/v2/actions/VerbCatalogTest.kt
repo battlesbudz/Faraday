@@ -22,7 +22,7 @@ class VerbCatalogTest {
     private val expectedMissing = listOf(
         "PhoneEvent", "ViewPastScreens", "ViewUserScreen", "Describe", "FindVisually", "SetWheel",
         "EvaluateJs", "SiteCommand", "Tabs", "Downloads", "Upload", "SiteMode", "Script", "Capture",
-        "RunBundledScript", "AskUser", "HandleObstacle", "EndNotDone",
+        "RunBundledScript",
         "ProfileEdit", "SpawnAgent"
     )
 
@@ -30,8 +30,8 @@ class VerbCatalogTest {
         assertEquals(72, VerbCatalog.entries.size)
         assertEquals(expectedNames, VerbCatalog.entries.map { it.name })
         assertEquals(VerbCatalog.entries.size, VerbCatalog.entries.map { it.name }.toSet().size)
-        assertEquals(52, VerbCatalog.entries.count { it.status == VerbStatus.BUILT })
-        assertEquals(20, VerbCatalog.entries.count { it.status == VerbStatus.MISSING })
+        assertEquals(55, VerbCatalog.entries.count { it.status == VerbStatus.BUILT })
+        assertEquals(17, VerbCatalog.entries.count { it.status == VerbStatus.MISSING })
         assertEquals(0, VerbCatalog.entries.count { it.status == VerbStatus.CANNOT_WORK })
         assertEquals(8, VerbCatalog.categories().size)
         assertEquals(72, VerbCatalog.categories().sumOf { it.count })
@@ -58,8 +58,8 @@ class VerbCatalogTest {
         val summaryText = VerbCatalog.summaryJson()
         val summary = JSONObject(summaryText)
         assertEquals(72, summary.getInt("total"))
-        assertEquals(52, summary.getInt("built"))
-        assertEquals(20, summary.getInt("missing"))
+        assertEquals(55, summary.getInt("built"))
+        assertEquals(17, summary.getInt("missing"))
         assertEquals(0, summary.getInt("cannot_work"))
         assertEquals(8, summary.getJSONArray("categories").length())
         assertFalse(summaryText.contains("branch feature/"))

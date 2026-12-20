@@ -154,6 +154,7 @@ object RecipeValidator {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+        "ask_user", "handle_obstacle", "end_not_done",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
     val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
@@ -256,6 +257,14 @@ object RecipeValidator {
                 val setting = step.fields["setting"]
                 if (setting.isNullOrBlank() || (!setting.startsWith("{") && setting !in FaradaySettings.NAMES)) errors += "step $index: settings_set setting is not allowlisted"
                 if (step.fields["value"] == null) errors += "step $index: settings_set needs a value"
+            }
+            when (step.type) {
+                "ask_user" -> ControlVerbs.validateAskUser(step.fields["question"], step.fields["options"])
+                    .forEach { errors += "step $index: $it" }
+                "handle_obstacle" -> ControlVerbs.validateHandleObstacle(step.fields["obstacle"], step.fields["strategy"])
+                    .forEach { errors += "step $index: $it" }
+                "end_not_done" -> ControlVerbs.validateEndNotDone(step.fields["reason"])
+                    .forEach { errors += "step $index: $it" }
             }
             placeholders(step.fields.values).forEach { placeholder ->
                 if (placeholder !in declared)

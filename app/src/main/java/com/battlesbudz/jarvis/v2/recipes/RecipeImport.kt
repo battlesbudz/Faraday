@@ -21,6 +21,7 @@ object RecipeImport {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+        "ask_user", "handle_obstacle", "end_not_done",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -185,6 +186,12 @@ object RecipeImport {
                     if (setting.isNullOrBlank() || (!setting.startsWith("{") && setting !in FaradaySettings.NAMES)) errors += "step $index: settings_set setting is not allowlisted"
                     if (step.fields["value"] == null) errors += "step $index: settings_set needs a value"
                 }
+                "ask_user" -> ControlVerbs.validateAskUser(step.fields["question"], step.fields["options"])
+                    .forEach { errors += "step $index: $it" }
+                "handle_obstacle" -> ControlVerbs.validateHandleObstacle(step.fields["obstacle"], step.fields["strategy"])
+                    .forEach { errors += "step $index: $it" }
+                "end_not_done" -> ControlVerbs.validateEndNotDone(step.fields["reason"])
+                    .forEach { errors += "step $index: $it" }
                 "calendar_event" -> if(step.fields["title"].isNullOrBlank() || step.fields["begin_ms"]?.toLongOrNull()==null) errors += "step $index: calendar_event needs title and begin_ms"
                 "dial" -> if(step.fields["number"].isNullOrBlank() || !step.fields["number"].orEmpty().matches(Regex("[0-9+*#]+"))) errors += "step $index: dial number accepts only 0-9+*#"
                 "compose_email" -> if(listOf("to","subject","body").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: compose_email needs to, subject, or body"

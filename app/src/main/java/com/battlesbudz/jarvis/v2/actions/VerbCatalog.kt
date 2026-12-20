@@ -95,11 +95,11 @@ object VerbCatalog {
         VerbEntry("ShareFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "branch feature/file-settings-verbs: share_file step (class C approval, cache-copy share)", VerbStatus.BUILT, "Shares a workspace file copy through the Android share chooser, after exact approval."),
 
         VerbEntry("Wait", VerbCategory.INTERACTION, VerbAccess.CONTROL, "base: wait_seconds step", VerbStatus.BUILT, "Plain timed wait inside a recipe."),
-        VerbEntry("AskUser", VerbCategory.INTERACTION, VerbAccess.CONTROL, "none", VerbStatus.MISSING, "Chat can ask naturally; no ask-user verb or needs-you queue entry yet."),
+        VerbEntry("AskUser", VerbCategory.INTERACTION, VerbAccess.CONTROL, "branch feature/control-verbs: ask_user/handle_obstacle/end_not_done recipe steps", VerbStatus.BUILT, "Stops the run and surfaces the question in the outcome; no persistent needs-you queue or answer-and-resume yet."),
         VerbEntry("RequestConfirmation", VerbCategory.INTERACTION, VerbAccess.CONTROL, "base: class C per-action approval gate", VerbStatus.BUILT, "Approval is a gate, not yet a model verb."),
         VerbEntry("HandToUser", VerbCategory.INTERACTION, VerbAccess.CONTROL, "base: browse_handoff tool (browser runtime gate off), approval handoff", VerbStatus.BUILT, "Hands control back to Battles."),
-        VerbEntry("HandleObstacle", VerbCategory.INTERACTION, VerbAccess.CONTROL, "none", VerbStatus.MISSING, "No obstacle-handling verb; outcome classes exist but are not a verb."),
-        VerbEntry("EndNotDone", VerbCategory.INTERACTION, VerbAccess.CONTROL, "none", VerbStatus.MISSING, "No end-not-done verb; outcome classes exist but are not a verb."),
+        VerbEntry("HandleObstacle", VerbCategory.INTERACTION, VerbAccess.CONTROL, "branch feature/control-verbs: ask_user/handle_obstacle/end_not_done recipe steps", VerbStatus.BUILT, "Records the obstacle and stops per strategy; it does not clear the obstacle itself."),
+        VerbEntry("EndNotDone", VerbCategory.INTERACTION, VerbAccess.CONTROL, "branch feature/control-verbs: ask_user/handle_obstacle/end_not_done recipe steps", VerbStatus.BUILT, "Stops the run honestly as not done."),
 
         VerbEntry("KnowledgeSearch", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.READ, "branch feature/knowledge-packs: pack store index and findByPackage", VerbStatus.BUILT, "Index lookup, not full-text search; not on this base."),
         VerbEntry("KnowledgeRead", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.READ, "branch feature/knowledge-packs: pack store read", VerbStatus.BUILT, "Not on this base."),

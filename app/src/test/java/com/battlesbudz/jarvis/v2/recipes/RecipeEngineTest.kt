@@ -176,6 +176,9 @@ class RecipeEngineTest {
             "compose_email" to """{"compose_email":{"to":"a@example.com"}}""",
             "create_note" to """{"create_note":{"text":"note"}}""",
             "reminder" to """{"reminder":{"text":"call","due_ms":"1000"}}""",
+            "ask_user" to """{"ask_user":{"question":"Choose?"}}""",
+            "handle_obstacle" to """{"handle_obstacle":{"obstacle":"Blocked","strategy":"ask_user"}}""",
+            "end_not_done" to """{"end_not_done":{"reason":"Stopped"}}""",
         )
         assertEquals(RecipeValidator.STEP_TYPES, RecipeImport.executableSteps)
         assertEquals(RecipeValidator.STEP_TYPES, RecipeExecutor.HANDLED_STEP_TYPES)
@@ -190,7 +193,8 @@ class RecipeEngineTest {
                 nodes = listOf(node("Dismiss", flags=setOf("clickable")))
             }
             val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
-            assertFalse("$type returned blocked: ${result.outcome.message}", result.outcome is RecipeOutcome.Blocked)
+            if (type !in setOf("ask_user", "handle_obstacle", "end_not_done"))
+                assertFalse("$type returned blocked: ${result.outcome.message}", result.outcome is RecipeOutcome.Blocked)
             when (type) {
                 "toast" -> assertEquals(listOf("hello"), device.toasts)
                 "notification" -> assertEquals(listOf("Hi" to "There"), device.notifications)
@@ -358,6 +362,63 @@ class RecipeEngineTest {
         val searchRun = executor(device, registry=listOf(search)).run(search.name, emptyMap())
         assertTrue(searchRun.outcome.message.contains("notes.txt:1:"))
         assertFalse(searchRun.evidence.any { "needle found" in it })
+    }
+
+    @Test fun controlStepsStopImportedRecipesAndValidateExpandedFields() = runBlocking {
+        fun recipe(name: String, steps: List<RecipeStep>, inputs: List<RecipeInput> = emptyList()) = Recipe(
+            name=name, version=1, title="Control test", recipeClass=RecipeClass.B, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=false, approvalPerAction=false, inputs=inputs, source="imported", steps=steps,
+            verify=listOf(RecipeVerify("manual", "done")))
+        suspend fun assertStops(r: Recipe, expected: Class<out RecipeOutcome>, message: String) {
+            val device = FakeDevice()
+            val result = executor(device, registry=listOf(r)).run(r.name, emptyMap())
+            assertTrue("${r.name}: ${result.outcome}", expected.isInstance(result.outcome))
+            assertEquals(message, result.outcome.message)
+            assertTrue(device.toasts.isEmpty())
+        }
+        val toast = RecipeStep("toast", mapOf("text" to "must not run"))
+        assertStops(recipe("ask-test", listOf(RecipeStep("ask_user", mapOf("question" to "Which?", "options" to "A or B")), toast)),
+            RecipeOutcome.Blocked::class.java, "Needs Battles: Which?\nOptions: A or B")
+        assertStops(recipe("ask-no-options", listOf(RecipeStep("ask_user", mapOf("question" to "Choose?")), toast)),
+            RecipeOutcome.Blocked::class.java, "Needs Battles: Choose?")
+        assertStops(recipe("obstacle-ask", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "ask_user")), toast)),
+            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Needs Battles to decide how to handle it.")
+        assertStops(recipe("obstacle-hand", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "hand_to_user")), toast)),
+            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Handed to Battles to handle.")
+        assertStops(recipe("obstacle-end", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "end_not_done")), toast)),
+            RecipeOutcome.Failed::class.java, "Obstacle: No route. Ended not done.")
+        assertStops(recipe("end-test", listOf(RecipeStep("end_not_done", mapOf("reason" to "Could not finish")), toast)),
+            RecipeOutcome.Failed::class.java, "Ended not done: Could not finish")
+
+        val questionInput = RecipeInput("question", RecipeInputType.STRING, true, maxLength=100)
+        val placeholder = recipe("ask-placeholder", listOf(RecipeStep("ask_user", mapOf("question" to "{question}")), toast), listOf(questionInput))
+        val placeholderDevice = FakeDevice()
+        val expanded = executor(placeholderDevice, registry=listOf(placeholder)).run(placeholder.name, mapOf("question" to "Expanded question"))
+        assertTrue(expanded.outcome is RecipeOutcome.Blocked)
+        assertEquals("Needs Battles: Expanded question", expanded.outcome.message)
+        assertTrue(placeholderDevice.toasts.isEmpty())
+
+        val strategyInput = RecipeInput("strategy", RecipeInputType.STRING, true, maxLength=100)
+        val badStrategy = recipe("bad-strategy", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "{strategy}")), toast), listOf(strategyInput))
+        val badStrategyDevice = FakeDevice()
+        val blocked = executor(badStrategyDevice, registry=listOf(badStrategy)).run(badStrategy.name, mapOf("strategy" to "invented"))
+        assertTrue(blocked.outcome is RecipeOutcome.Blocked)
+        assertTrue(blocked.outcome.message.contains("strategy"))
+        assertTrue(badStrategyDevice.toasts.isEmpty())
+
+        fun importJson(step: String) = """{"name":"control-invalid","version":1,"title":"Control","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
+        listOf(
+            """{"ask_user":{"question":" "}}""",
+            """{"handle_obstacle":{"obstacle":"Blocked","strategy":"mystery"}}""",
+            """{"end_not_done":{}}""",
+        ).forEach { assertTrue(RecipeImport.validate(importJson(it)) is RecipeImport.Validation.Rejected) }
+        val invalidQuestion = recipe("invalid-question", listOf(RecipeStep("ask_user", mapOf("question" to " "))))
+        assertTrue(RecipeValidator.validate(invalidQuestion).any { "ask_user question" in it })
+        val invalidReason = recipe("invalid-reason", listOf(RecipeStep("end_not_done", emptyMap())))
+        assertTrue(RecipeValidator.validate(invalidReason).any { "end_not_done reason" in it })
+        val invalidStrategy = recipe("invalid-literal-strategy", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "Blocked", "strategy" to "mystery"))))
+        assertTrue(RecipeValidator.validate(invalidStrategy).any { "handle_obstacle strategy" in it })
     }
 
     @Test fun writeClassStepsRequireClassCAndExactApproval() = runBlocking {

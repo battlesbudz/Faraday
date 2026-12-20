@@ -150,6 +150,7 @@ class RecipeExecutor(
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
             "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+            "ask_user", "handle_obstacle", "end_not_done",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
         val SPOTIFY_CHROME_TEXTS = setOf(
@@ -194,10 +195,18 @@ class RecipeExecutor(
         }
         val values = validated.values
         val hiddenSlots = recipe.steps.flatMap { step ->
-            val field = when (step.type) { "write_file" -> "text"; "search_files" -> "query"; else -> null }
-            field?.let { key -> Regex("\\{([a-z][a-z0-9_]*)}").findAll(step.fields[key].orEmpty()).map { it.groupValues[1] }.toList() }.orEmpty()
+            val fields = when (step.type) {
+                "write_file" -> listOf("text")
+                "search_files" -> listOf("query")
+                "ask_user" -> listOf("question", "options")
+                "handle_obstacle" -> listOf("obstacle")
+                "end_not_done" -> listOf("reason")
+                else -> emptyList()
+            }
+            fields.flatMap { key -> Regex("\\{([a-z][a-z0-9_]*)}").findAll(step.fields[key].orEmpty()).map { it.groupValues[1] }.toList() }
         }.toSet()
         val logValues = values.mapValues { (name, value) -> if (name in hiddenSlots) "[redacted]" else value }
+        if (recipe.steps.any { it.type in setOf("ask_user", "handle_obstacle", "end_not_done") }) contentOutcome = true
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, logValues)}")
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
@@ -239,7 +248,8 @@ class RecipeExecutor(
     private suspend fun executeImported(
         recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
     ): RecipeOutcome {
-        if (recipe.steps.any { it.type == "send_message" })
+        if (recipe.steps.any { it.type == "send_message" } &&
+            recipe.steps.none { it.type in setOf("ask_user", "handle_obstacle", "end_not_done") })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
         var terminalFileOutcome: RecipeOutcome? = null
@@ -248,6 +258,36 @@ class RecipeExecutor(
             .replace(value) { slots[it.groupValues[1]] ?: "" }
         for ((index, step) in recipe.steps.withIndex()) {
             val fields = step.fields.mapValues { expand(it.value) }
+            when (step.type) {
+                "ask_user" -> {
+                    val question = fields["question"].orEmpty()
+                    val options = fields["options"]
+                    if (!ControlVerbs.validText(question))
+                        return RecipeOutcome.Blocked("ask_user question must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    if (options != null && !ControlVerbs.validText(options))
+                        return RecipeOutcome.Blocked("ask_user options must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    log("imported_step=$index ask_user question_length=${question.length}")
+                    return RecipeOutcome.Blocked(ControlVerbs.askUserMessage(question, options))
+                }
+                "handle_obstacle" -> {
+                    val obstacle = fields["obstacle"].orEmpty()
+                    val strategy = fields["strategy"].orEmpty()
+                    if (!ControlVerbs.validText(obstacle))
+                        return RecipeOutcome.Blocked("handle_obstacle obstacle must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    if (!ControlVerbs.validStrategy(strategy))
+                        return RecipeOutcome.Blocked("handle_obstacle strategy must be ask_user, hand_to_user, or end_not_done.")
+                    log("imported_step=$index handle_obstacle strategy=$strategy obstacle_length=${obstacle.length}")
+                    return if (strategy == "end_not_done") RecipeOutcome.Failed(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                    else RecipeOutcome.Blocked(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                }
+                "end_not_done" -> {
+                    val reason = fields["reason"].orEmpty()
+                    if (!ControlVerbs.validText(reason))
+                        return RecipeOutcome.Blocked("end_not_done reason must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    log("imported_step=$index end_not_done reason_length=${reason.length}")
+                    return RecipeOutcome.Failed(ControlVerbs.endNotDoneMessage(reason))
+                }
+            }
             val outcome = when (step.type) {
                 "read_file" -> {
                     val path = fields["path"].orEmpty()
