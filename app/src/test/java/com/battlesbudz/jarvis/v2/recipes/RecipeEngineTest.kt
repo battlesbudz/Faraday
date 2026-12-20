@@ -12,6 +12,10 @@ private class FakeDevice : RecipeDevice {
     var nodes: List<RecipeNode> = emptyList()
     var fingerprint: String = "fp1"
     val launched = mutableListOf<String>()
+    var users: List<RecipeUserInfo> = listOf(RecipeUserInfo(0, "Owner", true), RecipeUserInfo(10, "Secure Folder", false))
+    var packages: List<String> = listOf("com.example.app", "com.example.two")
+    val restarted = mutableListOf<Pair<String, Int>>()
+    val launchedInUser = mutableListOf<Pair<String, Int>>()
     val tappedTexts = mutableListOf<String>()
     var typedText: String? = null
     var editorText: String = ""
@@ -57,6 +61,10 @@ private class FakeDevice : RecipeDevice {
     override suspend fun launch(packageName: String): Boolean {
         launched += packageName; foreground = packageName; return true
     }
+    override fun listUsers(): List<RecipeUserInfo> = users
+    override fun listPackages(userId: Int): List<String> = packages
+    override suspend fun restartApp(packageName: String, userId: Int): Boolean { restarted += packageName to userId; foreground = packageName; return true }
+    override suspend fun launchInUser(packageName: String, userId: Int): Boolean { launchedInUser += packageName to userId; foreground = packageName; return true }
     override suspend fun observe(): RecipeObservation? {
         observeCount++
         onObserve?.invoke()
@@ -155,6 +163,9 @@ class RecipeEngineTest {
             "wait_for" to """{"wait_for":{"text":"Dismiss","timeout_ms":500}}""",
             "read_screen" to """{"read_screen":true}""",
             "list_apps" to """{"list_apps":true}""",
+            "list_users" to """{"list_users":true}""",
+            "list_packages" to """{"list_packages":{"user":"0"}}""",
+            "restart_app" to """{"restart_app":{"package":"com.example.app"}}""",
             "share_text" to """{"share_text":{"text":"hello"}}""",
             "calendar_event" to """{"calendar_event":{"title":"Meet","begin_ms":"1000"}}""",
             "show_alarms" to """{"show_alarms":true}""",
@@ -194,7 +205,8 @@ class RecipeEngineTest {
                 "global_action" -> assertEquals(listOf("back"), device.globalActions)
                 "gesture" -> assertEquals(listOf(2), device.gestures.map { it.first.split(';').size })
                 "press_key" -> assertEquals(listOf("enter"), device.pressedKeys)
-                "wait_for", "read_screen", "list_apps" -> assertTrue(result.outcome is RecipeOutcome.Verified)
+                "wait_for", "read_screen", "list_apps", "list_users", "list_packages" -> assertTrue(result.outcome is RecipeOutcome.Verified)
+                "restart_app" -> assertEquals(listOf("com.example.app" to 0), device.restarted)
                 "calendar_event" -> assertEquals(listOf("android.intent.action.INSERT"),device.intents.map { it.first })
                 "show_alarms" -> assertEquals(listOf("android.intent.action.SHOW_ALARMS"),device.intents.map { it.first })
                 "dial" -> assertEquals(listOf("android.intent.action.DIAL"),device.intents.map { it.first })
@@ -212,6 +224,9 @@ class RecipeEngineTest {
             """{"press_key":{"key":"power"}}""",
             """{"wait_for":{"text":"x","timeout_ms":30001}}""",
             """{"share_text":{"text":" "}}""",
+            """{"restart_app":{"package":"not a package"}}""",
+            """{"list_packages":{"user":"1000"}}""",
+            """{"launch_app":{"package":"com.example.app","user":"-1"}}""",
             """{"calendar_event":{"title":"","begin_ms":"no"}}""",
             """{"dial":{"number":"555abc"}}""",
             """{"compose_email":{}}""",
@@ -222,6 +237,24 @@ class RecipeEngineTest {
             val json = """{"name":"invalid-step","version":1,"title":"Invalid","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
             assertTrue("invalid step unexpectedly imported: $step", RecipeImport.validate(json) is RecipeImport.Validation.Rejected)
         }
+    }
+
+    @Test fun launchAppUserDispatchesToCloneProfileAndVerifies() = runBlocking {
+        val json = """{"name":"clone-launch","version":1,"title":"Clone launch","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"launch_app":{"package":"com.example.app","user":"10"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice()
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertEquals(listOf("com.example.app" to 10), device.launchedInUser)
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+    }
+
+    @Test fun shareTextSubjectAndTextReachIntentExtras() = runBlocking {
+        val json = """{"name":"share-subject","version":1,"title":"Share subject","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"share_text":{"text":"hello","subject":"Greeting"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice()
+        RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertEquals("hello", device.intentExtras.single()["android.intent.extra.TEXT"])
+        assertEquals("Greeting", device.intentExtras.single()["android.intent.extra.SUBJECT"])
     }
 
     @Test fun macroImportPreservesTextAndMapsInputs() {

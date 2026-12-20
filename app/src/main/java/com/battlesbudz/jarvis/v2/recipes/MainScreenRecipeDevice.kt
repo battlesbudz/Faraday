@@ -57,6 +57,7 @@ class MainScreenRecipeDevice(
     private val diagnostics: (String) -> Unit = {},
 ) : RecipeDevice, AutoCloseable {
     private val phoneLocal = PhoneLocalControls(context)
+    private val appUsers = AppUserControls(context, diagnostics)
     private val launchApp = LaunchAppTool(context)
     private val openDeepLink = OpenDeepLinkTool(context)
     private val globalAction = GlobalActionTool(context)
@@ -72,6 +73,22 @@ class MainScreenRecipeDevice(
         val result = launchApp.execute(mapOf("package_name" to packageName))
         diagnostics("Recipe main_launch package=$packageName ok=${result.isSuccess}")
         return result.isSuccess
+    }
+
+    override fun listUsers(): List<RecipeUserInfo> = appUsers.listUsers()
+    override fun listPackages(userId: Int): List<String> = appUsers.listPackages(userId)
+
+    override suspend fun launchInUser(packageName: String, userId: Int): Boolean {
+        if (!RecipeFences.validPackageName(packageName)) {
+            diagnostics("Recipe main_launch_blocked package=$packageName reason=invalid_package_syntax")
+            return false
+        }
+        return appUsers.launchInUser(packageName, userId, null)
+    }
+
+    override suspend fun restartApp(packageName: String, userId: Int): Boolean {
+        if (!appUsers.forceStop(packageName, userId)) return false
+        return if (userId == 0) launch(packageName) else launchInUser(packageName, userId)
     }
 
     override suspend fun observe(): RecipeObservation? {

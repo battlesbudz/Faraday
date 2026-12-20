@@ -73,6 +73,10 @@ interface RecipeDevice {
     suspend fun clearFocusedText(): Boolean = false
     suspend fun pressKey(key: String): Boolean = false
     fun listApps(): List<Pair<String, String>> = emptyList()
+    fun listUsers(): List<RecipeUserInfo> = emptyList()
+    fun listPackages(userId: Int): List<String> = emptyList()
+    suspend fun launchInUser(packageName: String, userId: Int): Boolean = false
+    suspend fun restartApp(packageName: String, userId: Int): Boolean = false
     suspend fun type(text: String): Boolean
     suspend fun key(key: RecipeKey): Boolean
     suspend fun intentView(packageName: String, uri: String): Boolean
@@ -140,7 +144,7 @@ class RecipeExecutor(
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
-            "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+            "press_key", "wait_for", "read_screen", "list_apps", "list_users", "list_packages", "restart_app", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
@@ -331,9 +335,20 @@ class RecipeExecutor(
                     val raw = fields["value"] ?: fields["app"] ?: fields["package"].orEmpty()
                     val packageName = RecipeFences.APP_PACKAGES[raw.lowercase()] ?: raw
                     val label = RecipeFences.APP_LABELS[raw.lowercase()] ?: raw
-                    val failure = launchVerified(packageName, label)
-                    if (failure == null) { readbackVerified = true; RecipeOutcome.Verified("Opened $label and verified it in the foreground.") }
-                    else failure
+                    val user = fields["user"]?.toIntOrNull()
+                    if (fields["user"] != null && (user == null || user !in 0..999))
+                        return RecipeOutcome.Blocked("launch_app user must be an integer from 0 to 999.")
+                    if (user == null) {
+                        val failure = launchVerified(packageName, label)
+                        if (failure == null) { readbackVerified = true; RecipeOutcome.Verified("Opened $label and verified it in the foreground.") }
+                        else failure
+                    } else {
+                        if (!RecipeFences.validPackageName(packageName)) return RecipeOutcome.Blocked("Package '$packageName' has invalid Android package syntax; nothing ran.")
+                        if (!device.launchInUser(packageName, user)) return RecipeOutcome.Failed("$label did not launch for user $user.")
+                        val observation = observeUntil(12) { it.foregroundPackage == packageName }
+                        if (observation != null) { readbackVerified = true; RecipeOutcome.Verified("Opened $label (user $user) and verified it in the foreground.") }
+                        else { val seen = device.observe()?.foregroundPackage; RecipeOutcome.Failed("The operated display showed ${seen ?: "no focused app"}, not $label for user $user, so I stopped.") }
+                    }
                 }
                 "wait_seconds" -> {
                     val seconds = (fields["value"] ?: fields["seconds"])?.toDoubleOrNull()
@@ -496,7 +511,10 @@ class RecipeExecutor(
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
                 "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
                 "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
-                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface.") }; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
+                "list_users" -> { val users=device.listUsers(); if(users.isEmpty()) RecipeOutcome.Failed("Could not list users; the shell helper may not be running.") else { log("list_users count=${users.size} items=${users.joinToString("|"){"${it.id}:${it.name}:${if(it.running) "running" else "stopped"}"}}"); RecipeOutcome.Verified("Listed ${users.size} user profile(s): ${users.joinToString(", "){"${it.id} ${it.name} (${if(it.running) "running" else "stopped"})"}}.") } }
+                "list_packages" -> { val user=fields["user"]?.toIntOrNull() ?: if(fields["user"]==null) 0 else return RecipeOutcome.Blocked("list_packages user must be an integer from 0 to 999."); if(user !in 0..999) return RecipeOutcome.Blocked("list_packages user must be an integer from 0 to 999."); val pkgs=device.listPackages(user); if(pkgs.isEmpty()) RecipeOutcome.Failed("Could not list packages; the shell helper may not be running, or user $user has no packages.") else { log("list_packages user=$user count=${pkgs.size} items=${pkgs.take(500).joinToString("|")}"); RecipeOutcome.Verified("Listed ${pkgs.size} packages for user $user.") } }
+                "restart_app" -> { val raw=fields["value"] ?: fields["app"] ?: fields["package"].orEmpty(); val packageName=RecipeFences.APP_PACKAGES[raw.lowercase()] ?: raw; val label=RecipeFences.APP_LABELS[raw.lowercase()] ?: raw; val user=fields["user"]?.toIntOrNull() ?: if(fields["user"]==null) 0 else return RecipeOutcome.Blocked("restart_app user must be an integer from 0 to 999."); if(user !in 0..999) return RecipeOutcome.Blocked("restart_app user must be an integer from 0 to 999."); if(!RecipeFences.validPackageName(packageName)) return RecipeOutcome.Blocked("restart_app package has invalid Android package syntax."); if(!device.restartApp(packageName,user)) RecipeOutcome.Failed("Could not restart $label (user $user); the shell helper may not be running.") else { val observation=observeUntil(12){it.foregroundPackage==packageName}; if(observation!=null){readbackVerified=true;RecipeOutcome.Verified("Restarted $label (user $user) and verified it in the foreground.")} else {val seen=device.observe()?.foregroundPackage;RecipeOutcome.Failed("The operated display showed ${seen ?: "no focused app"}, not $label after restart (user $user), so I stopped.")} } }
+                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface.") }; val extras=linkedMapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"); fields["subject"]?.takeIf{it.isNotBlank()}?.let{extras["android.intent.extra.SUBJECT"]=it}; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
                 "calendar_event" -> { val extras=linkedMapOf("title" to fields["title"].orEmpty(),"beginTime" to "\u00014:${fields["begin_ms"]}"); listOf("end_ms" to "endTime","location" to "eventLocation","description" to "description").forEach{(k,v)->fields[k]?.let{extras[v]=if(k=="end_ms")"\u00014:$it" else it}}; fields["all_day"]?.let{extras["allDay"]="\u00012:${it.toBoolean()}"}; val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Calendar event editor opened.") else RecipeOutcome.Failed("Calendar insert intent was rejected.") }
                 "show_alarms" -> if(device.sendIntent("android.intent.action.SHOW_ALARMS",null,null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Alarm list opened.") else RecipeOutcome.Failed("Show alarms intent rejected.")
                 "dial" -> if(device.sendIntent("android.intent.action.DIAL","tel:${fields["number"]}",null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Dialer opened with number; no call placed.") else RecipeOutcome.Failed("Dial intent rejected.")

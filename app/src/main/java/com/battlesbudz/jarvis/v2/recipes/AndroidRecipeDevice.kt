@@ -58,6 +58,7 @@ class AndroidRecipeSession(
     private var frameFeed: OperatedFrameFeed? = null
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val textEntry = OperatedTextEntry(injector, AndroidKeyEventMapper)
+    private val appUsers = AppUserControls(context, diagnostics)
 
     private fun ensureDisplay(appLabel: String): OperatedDisplayIdentity? {
         identity?.let { return it }
@@ -97,6 +98,29 @@ class AndroidRecipeSession(
         val label = RecipeFences.APP_LABELS.entries.firstOrNull { it.value == packageName }?.key ?: packageName
         val target = ensureDisplay(label) ?: return false
         return launcher.launch(packageName, target)
+    }
+
+    override fun listUsers(): List<RecipeUserInfo> = appUsers.listUsers()
+    override fun listPackages(userId: Int): List<String> = appUsers.listPackages(userId)
+
+    override suspend fun launchInUser(packageName: String, userId: Int): Boolean {
+        if (!RecipeFences.validPackageName(packageName)) {
+            diagnostics("Recipe launch_blocked package=$packageName reason=invalid_package_syntax")
+            return false
+        }
+        if (taskLocation.location(packageName) == TaskLocation.MAIN_DISPLAY) {
+            diagnostics("Recipe launch_blocked package=$packageName reason=open_on_main_screen")
+            return false
+        }
+        val label = RecipeFences.APP_LABELS.entries.firstOrNull { it.value == packageName }?.key ?: packageName
+        val target = ensureDisplay(label) ?: return false
+        val options = ActivityOptions.makeBasic().setLaunchDisplayId(target.displayId).toBundle()
+        return appUsers.launchInUser(packageName, userId, options)
+    }
+
+    override suspend fun restartApp(packageName: String, userId: Int): Boolean {
+        if (!appUsers.forceStop(packageName, userId)) return false
+        return if (userId == 0) launch(packageName) else launchInUser(packageName, userId)
     }
 
     override suspend fun observe(): RecipeObservation? {
@@ -236,7 +260,9 @@ class AndroidRecipeSession(
         val intent = try { Intent(action).apply {
             if (!data.isNullOrBlank()) this.data = Uri.parse(data)
             if (packageName != null) setPackage(packageName)
+            if (action == Intent.ACTION_SEND) type = extras["android.intent.extra.MIME_TYPE"] ?: "text/plain"
             extras.forEach { (key, encoded) ->
+                if (action == Intent.ACTION_SEND && key == "android.intent.extra.MIME_TYPE") return@forEach
                 val split = encoded.indexOf(':')
                 val kind = if (encoded.startsWith("\u0001") && split > 0) encoded.substring(1, split) else "1"
                 val value = if (kind != "1") encoded.substring(split + 1) else encoded
@@ -251,8 +277,10 @@ class AndroidRecipeSession(
             }
             addFlags(flags)
         } } catch (_: Exception) { return false }
+        val launchIntent = if (action == Intent.ACTION_SEND && packageName == null)
+            Intent.createChooser(intent, null) else intent
         // Intents are delivered on the operated display when one can be created.
-        return startOnOperatedDisplay(intent, packageName ?: "Recipe intent")
+        return startOnOperatedDisplay(launchIntent, packageName ?: "Recipe intent")
     }
 
     // -- phone-local controls (shared with the main-screen device) -----------

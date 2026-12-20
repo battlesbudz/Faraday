@@ -151,7 +151,7 @@ object RecipeValidator {
         "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
         "write_audit", "ui_click_xy_percent", "ui_click_identity",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
-        "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+        "press_key", "wait_for", "read_screen", "list_apps", "list_users", "list_packages", "restart_app", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")

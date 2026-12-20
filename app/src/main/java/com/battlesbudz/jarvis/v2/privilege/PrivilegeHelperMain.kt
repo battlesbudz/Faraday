@@ -51,6 +51,9 @@ object PrivilegeHelperMain {
             override fun getClipboardText() = backend.getClipboardText()
             override fun setClipboardText(text: String) = backend.setClipboardText(text)
             override fun readFrame(displayId: Int) = backend.readFrame(displayId)
+            override fun forceStopPackage(packageName: String, userId: Int) = backend.forceStopPackage(packageName, userId)
+            override fun listUsers() = backend.listUsers()
+            override fun listPackages(userId: Int) = backend.listPackages(userId)
             override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
                 if (code in IBinder.FIRST_CALL_TRANSACTION..IBinder.LAST_CALL_TRANSACTION && Binder.getCallingUid() != appUid)
                     throw SecurityException("helper accepts calls only from its paired app uid")
@@ -231,6 +234,16 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
     private val displays = ConcurrentHashMap<Int, android.hardware.display.VirtualDisplay>()
     private val displayReaders = ConcurrentHashMap<Int, ImageReader>()
     private val frameCache = HelperFrameCache(System::currentTimeMillis)
+    private val packageNamePattern = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+    fun forceStopPackage(packageName: String, userId: Int): Boolean {
+        if (!packageNamePattern.matches(packageName) || userId !in 0..999) return false
+        return runCommandSucceeded("am", "force-stop", "--user", userId.toString(), packageName)
+    }
+    fun listUsers(): String = runLargeCommand("pm", "list", "users")
+    fun listPackages(userId: Int): String {
+        if (userId !in 0..999) return ""
+        return runLargeCommand("pm", "list", "packages", "--user", userId.toString())
+    }
     fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int): Int {
         require(name.isNotBlank() && width in 1..8192 && height in 1..8192 && densityDpi in 1..1000)
         // The display surface comes from an ImageReader retained for the display's
@@ -371,6 +384,11 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         val p = ProcessBuilder(*args).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText().take(4096)
         if (p.waitFor() == 0) out.ifBlank { "ok" } else ""
+    } catch (_: Throwable) { "" }
+    private fun runLargeCommand(vararg args: String): String = try {
+        val p = ProcessBuilder(*args).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        if (p.waitFor() == 0) out.take(262144) else ""
     } catch (_: Throwable) { "" }
     private fun runCommandSucceeded(vararg args: String): Boolean = try {
         val p = ProcessBuilder(*args).redirectErrorStream(true).start()

@@ -18,7 +18,7 @@ object RecipeImport {
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
-        "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+        "press_key", "wait_for", "read_screen", "list_apps", "list_users", "list_packages", "restart_app", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
@@ -120,7 +120,15 @@ object RecipeImport {
                     val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
                     if (!allowedPackageValue(parsed, value, emptySet(), friendlyNames = true))
                         errors += "step $index: launch_app value must be a friendly app name or valid package"
+                    step.fields["user"]?.let { if (!validIntegerSlotOrLiteral(parsed, it, 0, 999)) errors += "step $index: launch_app user must be an integer from 0 to 999" }
                 }
+                "restart_app" -> {
+                    val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
+                    if (!allowedPackageValue(parsed, value, emptySet(), friendlyNames = true)) errors += "step $index: restart_app package must be a friendly app name or valid package"
+                    step.fields["user"]?.let { if (!validIntegerSlotOrLiteral(parsed, it, 0, 999)) errors += "step $index: restart_app user must be an integer from 0 to 999" }
+                }
+                "list_packages" -> step.fields["user"]?.let { if (!validIntegerSlotOrLiteral(parsed, it, 0, 999)) errors += "step $index: list_packages user must be an integer from 0 to 999" }
+                "list_users" -> Unit
                 "press_back" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
                     errors += "step $index: press_back surface has invalid package syntax"
                 "click_text" -> {

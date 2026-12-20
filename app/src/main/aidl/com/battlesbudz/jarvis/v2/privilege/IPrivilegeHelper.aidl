@@ -15,4 +15,10 @@ interface IPrivilegeHelper {
     boolean setClipboardText(String text);
     /** Returns the newest captured frame of a helper-owned display as a Bundle with keys "width" (int), "height" (int), "rgba" (tightly packed RGBA_8888 byte[]; long edge <= 360 px), and "capturedAtMs" (wall-clock long). Returns null when the display is not helper-owned or no frame is available yet. */
     Bundle readFrame(int displayId);
+    /** Stops a package for the requested Android user. */
+    boolean forceStopPackage(String packageName, int userId);
+    /** Returns raw pm list users output, or an empty string on failure. */
+    String listUsers();
+    /** Returns raw pm list packages output for a user, or an empty string on failure. */
+    String listPackages(int userId);
 }
