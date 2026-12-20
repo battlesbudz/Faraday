@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -34,7 +35,13 @@ import com.battlesbudz.jarvis.v2.privilege.PairingSetupController
 import com.battlesbudz.jarvis.v2.privilege.PairingSetupState
 import com.battlesbudz.jarvis.v2.privilege.PairingWizardFlow
 import com.battlesbudz.jarvis.v2.privilege.PairingWizardSystemState
+import com.battlesbudz.jarvis.v2.JarvisRuntime
+import com.battlesbudz.jarvis.v2.display.AndroidOperatedDisplayCheckPort
+import com.battlesbudz.jarvis.v2.display.OperatedDisplayCheck
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** User-facing pairing and revocation controls for the A1 helper. */
 @Composable
@@ -52,6 +59,9 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
     var revisit by remember { mutableStateOf<PairingWizardFlow.Step?>(null) }
     var fallbackStep by remember { mutableStateOf<PairingWizardFlow.Step?>(null) }
     var fallbackConfirmation by remember { mutableStateOf("I've turned it on, next") }
+    var piece0Running by remember { mutableStateOf(false) }
+    var piece0Lines by remember { mutableStateOf(emptyList<String>()) }
+    val piece0Scope = rememberCoroutineScope()
     var permissionGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
     }
@@ -86,10 +96,29 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
     }
 
     val helperConnected = status.present
+    val runPiece0 = {
+        if (!piece0Running) {
+            piece0Running = true
+            piece0Lines = listOf("Operated display check running…")
+            val runtime = JarvisRuntime.get(context)
+            piece0Scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    OperatedDisplayCheck(AndroidOperatedDisplayCheckPort(
+                        context = context.applicationContext,
+                        pairingConnectedValue = status.present,
+                        record = runtime.diagnosticRecorder::recordImportant,
+                    )).run()
+                }
+                piece0Lines = outcome.lines
+                piece0Running = false
+            }
+        }
+    }
     if (helperConnected && !repairMode) {
         Text("Phone control is set up", style = MaterialTheme.typography.titleMedium)
         Text("Helper status: connected.", style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.testTag("app_control_pairing_status"))
+        OperatedDisplayCheckControls(enabled, piece0Running, piece0Lines, runPiece0)
         TextButton(enabled = enabled, onClick = {
             repairMode = true
             manualExpanded = false
@@ -179,6 +208,7 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.testTag("app_control_pairing_status"),
         )
+        OperatedDisplayCheckControls(enabled, piece0Running, piece0Lines, runPiece0)
         if (view.phase == PairingWizardFlow.Phase.Failed && revisit == null) {
             Text(pairingFailureText(lastFailure.orEmpty()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
@@ -272,6 +302,25 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(bottom = 4.dp),
         )
+    }
+}
+
+@Composable
+private fun OperatedDisplayCheckControls(
+    enabled: Boolean,
+    running: Boolean,
+    lines: List<String>,
+    onRun: () -> Unit,
+) {
+    Column {
+        TextButton(
+            enabled = enabled && !running,
+            modifier = Modifier.testTag("operated_display_check"),
+            onClick = onRun,
+        ) { Text(if (running) "Operated display check running…" else "Operated display check") }
+        lines.forEach { line ->
+            Text(line, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("operated_display_check_result"))
+        }
     }
 }
 
