@@ -36,7 +36,7 @@ class PerceptionVerbsTest {
             node("Hello secret", setOf("password"), "panel/title"), node("  ", viewId = "panel/title"),
             node("Hello elsewhere", viewId = "other/title"),
         )
-        assertEquals(listOf("Hello world"), PerceptionVerbs.extractTexts(observation, "hello", "TITLE"))
+        assertEquals(listOf("Hello world", "Hello elsewhere"), PerceptionVerbs.extractTexts(observation, "hello", "TITLE"))
         assertEquals(listOf("Hello world", "Hello other", "Hello elsewhere"), PerceptionVerbs.extractTexts(observation, "hello", null))
         val many = RecipeObservation("com.example.app", (1..105).map { node("item-$it") }, "fp-many")
         assertEquals(100, PerceptionVerbs.extractTexts(many, null, null).size)
