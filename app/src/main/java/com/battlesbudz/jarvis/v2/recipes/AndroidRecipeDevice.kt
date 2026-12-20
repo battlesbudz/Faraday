@@ -3,6 +3,7 @@ package com.battlesbudz.jarvis.v2.recipes
 import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
@@ -48,6 +49,7 @@ class AndroidRecipeSession(
     private val taskLocation: TaskLocationProvider,
     private val screenSize: () -> Triple<Int, Int, Int>,
     private val diagnostics: (String) -> Unit = {},
+    private val onDisplayCreated: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
 ) : RecipeDevice, AutoCloseable {
     // This operated-display route only exposes snapshot nodes and tap/text
     // injection; it cannot perform AccessibilityNodeInfo actions or inject
@@ -56,6 +58,18 @@ class AndroidRecipeSession(
     private val taskId = UUID.randomUUID().toString()
     private var identity: OperatedDisplayIdentity? = null
     private var frameFeed: OperatedFrameFeed? = null
+    var operatedDisplayId: Int? = null
+        private set
+    var lastLaunchPackage: String? = null
+        private set
+    var launchBlockReason: String? = null
+        private set
+    var lastLaunchSucceeded: Boolean? = null
+        private set
+    var lastLaunchError: String? = null
+        private set
+
+    fun currentFrameBitmap(): Bitmap? = frameFeed?.currentBitmap()
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val textEntry = OperatedTextEntry(injector, AndroidKeyEventMapper)
 
@@ -65,38 +79,52 @@ class AndroidRecipeSession(
         val created = try {
             display.create(taskId, appLabel, width, height, dpi)
         } catch (failure: IllegalStateException) {
-            diagnostics("Recipe display_create_failed ${failure.message}")
+            diagnostics("Recipe display_create_failed displayId=-1 ${failure.message}")
             return null
         }
         if (created.displayId <= 0) {
-            diagnostics("Recipe display_invalid id=${created.displayId}")
+            diagnostics("Recipe display_invalid displayId=${created.displayId}")
             return null
         }
         identity = created
+        operatedDisplayId = created.displayId
         OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
-        diagnostics("Recipe display_created id=${created.displayId} app=$appLabel")
+        diagnostics("Recipe display_created displayId=${created.displayId} app=$appLabel")
+        onDisplayCreated(created.displayId, width, height, dpi)
         return created
     }
 
     override suspend fun launch(packageName: String): Boolean {
+        lastLaunchPackage = packageName
+        launchBlockReason = null
+        lastLaunchSucceeded = null
+        lastLaunchError = null
         if (!RecipeFences.validPackageName(packageName)) {
-            diagnostics("Recipe launch_blocked package=$packageName reason=invalid_package_syntax")
+            launchBlockReason = "invalid_package_syntax"
+            diagnostics("Recipe launch_blocked displayId=${operatedDisplayId ?: -1} package=$packageName reason=invalid_package_syntax")
             return false
         }
         when (taskLocation.location(packageName)) {
             TaskLocation.MAIN_DISPLAY -> {
-                diagnostics("Recipe launch_blocked package=$packageName reason=open_on_main_screen")
+                launchBlockReason = "open_on_main_screen"
+                diagnostics("Recipe launch_blocked displayId=0 package=$packageName reason=open_on_main_screen")
                 return false
             }
             TaskLocation.LIVE_VIRTUAL -> {
-                diagnostics("Recipe launch_blocked package=$packageName reason=open_on_virtual_display")
+                launchBlockReason = "open_on_virtual_display"
+                diagnostics("Recipe launch_blocked displayId=${operatedDisplayId ?: -1} package=$packageName reason=open_on_virtual_display")
                 return false
             }
             TaskLocation.DEAD_VIRTUAL, TaskLocation.NONE -> Unit
         }
         val label = RecipeFences.APP_LABELS.entries.firstOrNull { it.value == packageName }?.key ?: packageName
         val target = ensureDisplay(label) ?: return false
-        return launcher.launch(packageName, target)
+        return try {
+            launcher.launch(packageName, target).also { lastLaunchSucceeded = it }
+        } catch (failure: Exception) {
+            lastLaunchError = "${failure.javaClass.simpleName}:${failure.message ?: "none"}"
+            throw failure
+        }
     }
 
     override suspend fun observe(): RecipeObservation? {
@@ -219,7 +247,7 @@ class AndroidRecipeSession(
             context.startActivity(intent, options.toBundle())
             true
         } catch (failure: Exception) {
-            diagnostics("Recipe intent_failed label=$label error=${failure.message}")
+            diagnostics("Recipe intent_failed displayId=${identity?.displayId ?: -1} label=$label error=${failure.message}")
             false
         }
     }
