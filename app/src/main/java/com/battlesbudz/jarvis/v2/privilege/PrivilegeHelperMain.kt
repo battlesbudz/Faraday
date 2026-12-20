@@ -388,7 +388,7 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
                 else -> null
             } }.toTypedArray()
             val tasks = getter.invoke(service, *args) as? List<*> ?: return false
-            val taskId = tasks.firstNotNullOfOrNull<Int> { item ->
+            val taskId = tasks.firstNotNullOfOrNull<Any?, Int> { item ->
                 if (item == null) null else runCatching {
                     val cls = item.javaClass
                     val id = cls.getField("taskId").getInt(item)
