@@ -154,23 +154,24 @@ class RecipeEngineTest {
     }
 
     @Test fun uiClickFabUsesPointTapBeforeAnyPercentFallback() = runBlocking {
+        assertTrue(RecipeValidator.validate(fabRecipe("87,89")).isEmpty())
         val device = FakeDevice().apply {
             foreground = "com.example.app"
             nodes = listOf(node(null, setOf("clickable"), "fab", "android.widget.ImageView", RecipeBounds(850, 850, 930, 930)))
         }
         val result = RecipeExecutor(device, sleeper = {}, registry = listOf(fabRecipe("87,89"))).run("fab-selector", emptyMap())
+        assertTrue("Unexpected outcome: ${result.outcome.message}; evidence=${result.evidence}", result.outcome.message.contains("route=fab_selector"))
         assertEquals(listOf(890 to 890), device.pointTaps)
         assertTrue(device.percentTaps.isEmpty())
-        assertTrue(result.outcome.message.contains("route=fab_selector"))
         assertTrue(result.evidence.any { "fab_selector candidates=1 chosen bounds=850,850,930,930 tap_x=890 tap_y=890" in it })
     }
 
     @Test fun uiClickFabUsesExactPercentFallbackWhenNoFabExists() = runBlocking {
         val device = FakeDevice().apply { foreground = "com.example.app" }
         val result = RecipeExecutor(device, sleeper = {}, registry = listOf(fabRecipe("87,89"))).run("fab-selector", emptyMap())
+        assertTrue("Unexpected outcome: ${result.outcome.message}; evidence=${result.evidence}", result.outcome.message.contains("route=percent_fallback"))
         assertTrue(device.pointTaps.isEmpty())
         assertEquals(listOf(87.0 to 89.0), device.percentTaps)
-        assertTrue(result.outcome.message.contains("route=percent_fallback"))
         assertTrue(result.evidence.any { "fab_selector candidates=0 fallback_percent=87.0,89.0" in it })
     }
 

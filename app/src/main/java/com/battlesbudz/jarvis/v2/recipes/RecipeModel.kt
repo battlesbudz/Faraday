@@ -218,6 +218,18 @@ object RecipeValidator {
                 errors += "step $index: step type '${step.type}' is not allowed (allowlist: $STEP_TYPES)"
             if (step.type == "intent_view" && step.fields["uri"].isNullOrBlank())
                 errors += "step $index: intent_view needs a uri string"
+            if (step.type == "ui_click_fab") {
+                if (!RecipeFences.validPackageName(step.fields["surface"].orEmpty()))
+                    errors += "step $index: ui_click_fab surface has invalid package syntax"
+                listOf("fallback_x_percent", "fallback_y_percent").forEach { key ->
+                    step.fields[key]?.let { raw ->
+                        if (raw.toDoubleOrNull()?.let { it in 0.0..100.0 } != true)
+                            errors += "step $index: ui_click_fab $key must be 0..100"
+                    }
+                }
+                if (("fallback_x_percent" in step.fields) != ("fallback_y_percent" in step.fields))
+                    errors += "step $index: ui_click_fab fallback needs both percents"
+            }
             if (step.type == "media_play_from_search" &&
                 (step.fields["package"].isNullOrBlank() || step.fields["query"].isNullOrBlank()))
                 errors += "step $index: media_play_from_search needs package and query strings"
