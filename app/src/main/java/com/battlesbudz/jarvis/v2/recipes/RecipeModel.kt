@@ -152,7 +152,7 @@ object RecipeValidator {
         "write_audit", "ui_click_xy_percent", "ui_click_identity",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "get_location",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
     val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
