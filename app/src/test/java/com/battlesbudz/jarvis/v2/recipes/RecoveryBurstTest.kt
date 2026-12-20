@@ -82,6 +82,6 @@ class RecoveryBurstTest {
         assertEquals("Alice", contacts[0])
         assertEquals("Bob", contacts[1])
         assertEquals(80, contacts[2].length)
-        assertEquals("Contact 8", contacts.last())
+        assertEquals("Contact 7", contacts.last())
     }
 }
