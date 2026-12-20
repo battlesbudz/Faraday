@@ -84,6 +84,28 @@ class RecipeDoorTest {
         assertTrue(send.has("version"))
     }
 
+    @Test fun verbCatalogEndpointsUseProgressiveDisclosure() = runBlocking {
+        val door = handler(FakeRunner())
+        val summaryReply = door.handle("GET", "/verbs", auth, "")
+        assertEquals(200, summaryReply.status)
+        val summary = JSONObject(summaryReply.json)
+        assertEquals(72, summary.getInt("total"))
+        assertEquals(8, summary.getJSONArray("categories").length())
+
+        val webReply = door.handle("GET", "/verbs/web", auth, "")
+        assertEquals(200, webReply.status)
+        assertEquals("Navigate", JSONObject(webReply.json).getJSONArray("verbs")
+            .getJSONObject(0).getString("name"))
+        assertEquals(404, door.handle("GET", "/verbs/nope", auth, "").status)
+
+        val tapReply = door.handle("GET", "/verbs/verb/Tap", auth, "")
+        assertEquals(200, tapReply.status)
+        assertTrue(JSONObject(tapReply.json).getJSONObject("verb")
+            .getString("provider").contains("ui_click"))
+        assertEquals(404, door.handle("GET", "/verbs/verb/Nope", auth, "").status)
+        assertEquals(401, door.handle("GET", "/verbs", emptyMap(), "").status)
+    }
+
     @Test fun importEndpointAcceptsRecipeObject() = runBlocking {
         val reply = handler(FakeRunner()).handle("POST", "/recipes/import", auth,
             """{"recipe":{"name":"ignored by fake"}}""")

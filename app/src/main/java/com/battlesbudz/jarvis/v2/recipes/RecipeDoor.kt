@@ -3,6 +3,7 @@ package com.battlesbudz.jarvis.v2.recipes
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.runBlocking
+import com.battlesbudz.jarvis.v2.actions.VerbCatalog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -19,7 +20,7 @@ import kotlin.concurrent.thread
  * skipping Gemma while primitives are proven on the main screen. Gemma
  * later picks recipe+slots in-process through the same executor.
  *
- * The door is recipe-shaped only. It never exposes generic droid-mcp
+ * The recipe write path is recipe-shaped only. It never exposes generic droid-mcp
  * tools, shell, or arbitrary intents: every request names a registry
  * recipe and fills its declared slots, and the executor's fences and
  * class A/B/C gates (class C exact recipient + exact text approval on
@@ -33,6 +34,9 @@ import kotlin.concurrent.thread
  *   GET /health   -> {"result":"ok","accessibility_connected":true,
  *                     "accessibility_enabled":true,...}
  *   GET /recipes  -> {"result":"ok","recipes":[...]}
+ *   GET /verbs    -> progressive verb catalog summary
+ *   GET /verbs/<category> -> category verb list
+ *   GET /verbs/verb/<name> -> one full verb entry
  * Auth: Authorization: Bearer <token> (or X-Recipe-Token). The door is
  * off until enabled in settings; the token is generated on first enable
  * and shown in settings for Scout's client config. Bind is all
@@ -96,9 +100,21 @@ class RecipeDoorHandler(
                 .put("recipe_entries", recipeEntries())
                 .toString())
             method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
+            method == "GET" && path == "/verbs" -> Reply(200, VerbCatalog.summaryJson())
+            method == "GET" && path.startsWith("/verbs/verb/") -> {
+                val name = path.removePrefix("/verbs/verb/")
+                VerbCatalog.detailJson(name)?.let { Reply(200, it) }
+                    ?: Reply(404, errorJson("unknown_verb", "Unknown verb '$name'. See GET /verbs for the catalog."))
+            }
+            method == "GET" && path.startsWith("/verbs/") -> {
+                val category = path.removePrefix("/verbs/")
+                VerbCatalog.categoryJson(category)?.let { Reply(200, it) }
+                    ?: Reply(404, errorJson("unknown_category", "Unknown category '$category'. Valid categories: " +
+                        VerbCatalog.categories().joinToString { it.category.wireName } + "."))
+            }
             method == "POST" && path == "/recipes/import" -> importRecipe(body)
             method == "POST" && path == "/recipe" -> runRecipe(body)
-            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, GET /verbs, GET /verbs/<category>, GET /verbs/verb/<name>, POST /recipe, or POST /recipes/import."))
         }
     }
 
