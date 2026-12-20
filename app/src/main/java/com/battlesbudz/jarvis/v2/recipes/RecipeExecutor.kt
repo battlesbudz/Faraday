@@ -235,6 +235,7 @@ class RecipeExecutor(
         if (recipe.steps.any { it.type == "send_message" })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
+        var lastVerifiedMessage: String? = null
         val slots = values + derived
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
             .replace(value) { slots[it.groupValues[1]] ?: "" }
@@ -531,16 +532,23 @@ class RecipeExecutor(
                 "reminder" -> { val due=fields["due_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("No reminder scheduler/receiver substrate exists in this directory; due_ms is required for calendar fallback."); val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,mapOf("title" to fields["text"].orEmpty(),"beginTime" to "\u00014:$due"),0); if(ok) RecipeOutcome.DispatchedUnverified("Reminder represented as a calendar event because no reminder substrate exists.") else RecipeOutcome.Failed("Calendar fallback for reminder was rejected.") }
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
             }
-            if (outcome is RecipeOutcome.Verified) readbackVerified = true
+            if (outcome is RecipeOutcome.Verified) {
+                readbackVerified = true
+                lastVerifiedMessage = outcome.message
+            }
             log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
         }
         val foregroundCheck = recipe.verify.firstOrNull { it.type == "foreground_package" }
         if (foregroundCheck != null && device.observe()?.foregroundPackage == expand(foregroundCheck.value)) {
             log("imported_verify foreground_package=passed")
-            return RecipeOutcome.Verified("Imported recipe ${recipe.name} completed and foreground verification passed.")
+            return RecipeOutcome.Verified(
+                lastVerifiedMessage ?: "Imported recipe ${recipe.name} completed and foreground verification passed."
+            )
         }
-        return if (readbackVerified) RecipeOutcome.Verified("Imported recipe ${recipe.name} completed with device readback.")
+        return if (readbackVerified) RecipeOutcome.Verified(
+            lastVerifiedMessage ?: "Imported recipe ${recipe.name} completed with device readback."
+        )
         else RecipeOutcome.DispatchedUnverified("Imported recipe ${recipe.name} steps were dispatched; no final device readback proves the requested result.")
     }
 
