@@ -100,7 +100,7 @@ class MainScreenRecipeDevice(
             fun walk(node: AccessibilityNodeInfo, depth: Int) {
                 if (visited >= MAX_NODES || depth > MAX_DEPTH) return
                 visited++
-                val text = (node.text ?: node.contentDescription)?.toString()?.trim()
+                val text = (node.text?.toString()?.takeIf { it.isNotBlank() } ?: node.contentDescription?.toString())?.trim()
                     ?.takeIf { it.isNotEmpty() }
                 val flags = buildSet {
                     if (node.isClickable) add("clickable")
@@ -185,7 +185,7 @@ class MainScreenRecipeDevice(
     }
 
     private fun AccessibilityNodeInfo.toRecipeNode(): RecipeNode {
-        val text = (text ?: contentDescription)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val text = (text?.toString()?.takeIf { it.isNotBlank() } ?: contentDescription?.toString())?.trim()?.takeIf { it.isNotEmpty() }
         val flags = buildSet {
             if (isClickable) add("clickable")
             if (isEditable) add("editable")
