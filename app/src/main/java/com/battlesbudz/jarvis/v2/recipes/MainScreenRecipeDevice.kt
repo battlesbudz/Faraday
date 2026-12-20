@@ -27,6 +27,7 @@ import io.droidmcp.accessibility.GlobalActionTool
 import io.droidmcp.apps.LaunchAppTool
 import io.droidmcp.intent.OpenDeepLinkTool
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONObject
 import java.security.MessageDigest
 import kotlin.coroutines.resume
 
