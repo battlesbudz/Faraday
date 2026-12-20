@@ -141,6 +141,7 @@ class RecipeExecutor(
             "ui_click_xy_percent", "ui_click_identity",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+            "find_text", "list_elements", "extract_text", "dialog_state", "diagnose_screen",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
@@ -495,6 +496,70 @@ class RecipeExecutor(
                 "press_key" -> { val k=fields["key"].orEmpty(); if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'."); if(device.pressKey(k)) RecipeOutcome.DispatchedUnverified("Key '$k' dispatched.") else RecipeOutcome.Failed("Key '$k' injection is unsupported by this device route.") }
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
                 "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
+                "find_text" -> {
+                    val query = fields["text"]
+                    if (query.isNullOrBlank()) return RecipeOutcome.Blocked("find_text needs non-blank text.")
+                    val mode = fields["match"] ?: "contains"
+                    if (mode !in setOf("exact", "contains")) return RecipeOutcome.Blocked("find_text match must be exact or contains.")
+                    val surface = fields["surface"]
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("find_text surface is not a valid package name.")
+                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
+                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("find_text surface is not foreground.")
+                    val result = PerceptionVerbs.findText(obs, query, mode == "exact").matches
+                    log("find_text query=${PerceptionVerbs.sanitize(query)} match=$mode count=${result.size}")
+                    if (result.isNotEmpty()) log("find_text matches=${result.take(20).joinToString(" | ") { PerceptionVerbs.describeNode(it) }}")
+                    if (result.isNotEmpty()) RecipeOutcome.Verified("Found ${result.size} match(es) for '${PerceptionVerbs.sanitize(query)}'.")
+                    else RecipeOutcome.Failed("No on-screen text matched '${PerceptionVerbs.sanitize(query)}'.")
+                }
+                "list_elements" -> {
+                    val filter = fields["filter"]
+                    val allowed = setOf("clickable", "editable", "password", "focused", "checked", "selected", "scrollable", "long_clickable")
+                    if (filter != null && filter !in allowed) return RecipeOutcome.Blocked("list_elements filter is unsupported.")
+                    val contains = fields["contains"]
+                    if (contains != null && contains.isBlank()) return RecipeOutcome.Blocked("list_elements contains must be non-blank.")
+                    val limit = fields["limit"]?.toIntOrNull() ?: if (fields["limit"] == null) 100 else return RecipeOutcome.Blocked("list_elements limit must be an integer from 1 to 200.")
+                    if (limit !in 1..200) return RecipeOutcome.Blocked("list_elements limit must be an integer from 1 to 200.")
+                    val surface = fields["surface"]
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("list_elements surface is not a valid package name.")
+                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
+                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("list_elements surface is not foreground.")
+                    val nodes = PerceptionVerbs.listElements(obs, filter, contains, limit)
+                    log("list_elements count=${nodes.size} filter=${filter ?: "none"}")
+                    if (nodes.isNotEmpty()) log("list_elements elements=${nodes.joinToString(" | ") { PerceptionVerbs.describeNode(it) }}")
+                    RecipeOutcome.Verified("Listed ${nodes.size} element(s).")
+                }
+                "extract_text" -> {
+                    val contains = fields["contains"]
+                    val viewId = fields["view_id_contains"]
+                    if (contains != null && contains.isBlank()) return RecipeOutcome.Blocked("extract_text contains must be non-blank.")
+                    if (viewId != null && viewId.isBlank()) return RecipeOutcome.Blocked("extract_text view_id_contains must be non-blank.")
+                    val surface = fields["surface"]
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("extract_text surface is not a valid package name.")
+                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
+                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("extract_text surface is not foreground.")
+                    val texts = PerceptionVerbs.extractTexts(obs, contains, viewId)
+                    log("extract_text count=${texts.size} texts=${texts.joinToString(" | ")}")
+                    RecipeOutcome.Verified("Extracted ${texts.size} text item(s).")
+                }
+                "dialog_state" -> {
+                    val surface = fields["surface"]
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("dialog_state surface is not a valid package name.")
+                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
+                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("dialog_state surface is not foreground.")
+                    val state = PerceptionVerbs.dialogState(obs)
+                    log("dialog_state present=${state.present} reason=${state.reason} title=${state.title ?: "none"} buttons=${state.buttons.joinToString(",").ifBlank { "none" }}")
+                    if (state.present) RecipeOutcome.Verified("A dialog is showing.${if (state.buttons.isEmpty()) "" else " Buttons: ${state.buttons.joinToString(", ")}."}")
+                    else RecipeOutcome.Verified("No dialog is showing.")
+                }
+                "diagnose_screen" -> {
+                    val surface = fields["surface"]
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("diagnose_screen surface is not a valid package name.")
+                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
+                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("diagnose_screen surface is not foreground.")
+                    val d = PerceptionVerbs.diagnose(obs)
+                    log("diagnose_screen package=${d.foregroundPackage} nodes=${d.nodeCount} clickable=${d.clickable} editable=${d.editable} password_fields=${d.passwordFields} title=${d.title ?: "none"} fingerprint=${d.fingerprint} empty_tree=${d.emptyTree}")
+                    RecipeOutcome.Verified("Diagnosed ${d.foregroundPackage}: ${d.nodeCount} nodes, ${d.clickable} clickable, ${d.editable} editable.")
+                }
                 "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
                 "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface.") }; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
                 "calendar_event" -> { val extras=linkedMapOf("title" to fields["title"].orEmpty(),"beginTime" to "\u00014:${fields["begin_ms"]}"); listOf("end_ms" to "endTime","location" to "eventLocation","description" to "description").forEach{(k,v)->fields[k]?.let{extras[v]=if(k=="end_ms")"\u00014:$it" else it}}; fields["all_day"]?.let{extras["allDay"]="\u00012:${it.toBoolean()}"}; val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Calendar event editor opened.") else RecipeOutcome.Failed("Calendar insert intent was rejected.") }

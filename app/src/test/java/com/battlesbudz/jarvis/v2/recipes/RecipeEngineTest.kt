@@ -154,6 +154,11 @@ class RecipeEngineTest {
             "press_key" to """{"press_key":{"key":"enter"}}""",
             "wait_for" to """{"wait_for":{"text":"Dismiss","timeout_ms":500}}""",
             "read_screen" to """{"read_screen":true}""",
+            "find_text" to """{"find_text":{"text":"Dismiss","match":"exact"}}""",
+            "list_elements" to """{"list_elements":{"filter":"clickable"}}""",
+            "extract_text" to """{"extract_text":true}""",
+            "dialog_state" to """{"dialog_state":true}""",
+            "diagnose_screen" to """{"diagnose_screen":true}""",
             "list_apps" to """{"list_apps":true}""",
             "share_text" to """{"share_text":{"text":"hello"}}""",
             "calendar_event" to """{"calendar_event":{"title":"Meet","begin_ms":"1000"}}""",
@@ -177,6 +182,8 @@ class RecipeEngineTest {
             }
             val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
             assertFalse("$type returned blocked: ${result.outcome.message}", result.outcome is RecipeOutcome.Blocked)
+            if (type in setOf("find_text", "list_elements", "extract_text", "dialog_state", "diagnose_screen"))
+                assertEquals("$type should read the tree once", 1, device.observeCount)
             when (type) {
                 "toast" -> assertEquals(listOf("hello"), device.toasts)
                 "notification" -> assertEquals(listOf("Hi" to "There"), device.notifications)
@@ -194,7 +201,7 @@ class RecipeEngineTest {
                 "global_action" -> assertEquals(listOf("back"), device.globalActions)
                 "gesture" -> assertEquals(listOf(2), device.gestures.map { it.first.split(';').size })
                 "press_key" -> assertEquals(listOf("enter"), device.pressedKeys)
-                "wait_for", "read_screen", "list_apps" -> assertTrue(result.outcome is RecipeOutcome.Verified)
+                "wait_for", "read_screen", "list_apps", "find_text", "list_elements", "extract_text", "dialog_state", "diagnose_screen" -> assertTrue(result.outcome is RecipeOutcome.Verified)
                 "calendar_event" -> assertEquals(listOf("android.intent.action.INSERT"),device.intents.map { it.first })
                 "show_alarms" -> assertEquals(listOf("android.intent.action.SHOW_ALARMS"),device.intents.map { it.first })
                 "dial" -> assertEquals(listOf("android.intent.action.DIAL"),device.intents.map { it.first })
@@ -211,6 +218,11 @@ class RecipeEngineTest {
             """{"scroll":{"direction":"diagonal"}}""",
             """{"press_key":{"key":"power"}}""",
             """{"wait_for":{"text":"x","timeout_ms":30001}}""",
+            """{"find_text":{"text":" "}}""",
+            """{"find_text":{"text":"x","match":"fuzzy"}}""",
+            """{"list_elements":{"filter":"shiny"}}""",
+            """{"list_elements":{"limit":"201"}}""",
+            """{"extract_text":{"contains":" "}}""",
             """{"share_text":{"text":" "}}""",
             """{"calendar_event":{"title":"","begin_ms":"no"}}""",
             """{"dial":{"number":"555abc"}}""",

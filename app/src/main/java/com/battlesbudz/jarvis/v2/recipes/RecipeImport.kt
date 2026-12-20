@@ -20,6 +20,7 @@ object RecipeImport {
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "find_text", "list_elements", "extract_text", "dialog_state", "diagnose_screen",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -159,6 +160,23 @@ object RecipeImport {
                 }
                 "double_tap" -> if ((step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank() && (step.fields["x_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true || step.fields["y_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true)) errors += "step $index: double_tap needs text or valid x_percent/y_percent"
                 "clear_text", "read_screen" -> if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: ${step.type} surface has invalid package syntax"
+                "find_text" -> {
+                    if (step.fields["text"].isNullOrBlank()) errors += "step $index: find_text needs non-blank text"
+                    if (step.fields["match"] != null && step.fields["match"] !in setOf("exact", "contains")) errors += "step $index: find_text match must be exact or contains"
+                    if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: find_text surface has invalid package syntax"
+                }
+                "list_elements" -> {
+                    val flags = setOf("clickable", "editable", "password", "focused", "checked", "selected", "scrollable", "long_clickable")
+                    if (step.fields["filter"] != null && step.fields["filter"] !in flags) errors += "step $index: list_elements filter is unsupported"
+                    if (step.fields["contains"] != null && step.fields["contains"].isNullOrBlank()) errors += "step $index: list_elements contains must be non-blank"
+                    if (step.fields["limit"] != null && !validIntegerSlotOrLiteral(parsed, step.fields["limit"], 1, 200)) errors += "step $index: list_elements limit must be an integer from 1 to 200"
+                    if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: list_elements surface has invalid package syntax"
+                }
+                "extract_text" -> {
+                    if (listOf("contains", "view_id_contains").any { step.fields[it] != null && step.fields[it].isNullOrBlank() }) errors += "step $index: extract_text filters must be non-blank"
+                    if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: extract_text surface has invalid package syntax"
+                }
+                "dialog_state", "diagnose_screen" -> if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: ${step.type} surface has invalid package syntax"
                 "scroll" -> if (step.fields["direction"] !in setOf("up","down","left","right")) errors += "step $index: scroll direction must be up/down/left/right"
                 "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")) errors += "step $index: press_key key is unsupported"
                 "wait_for" -> { val t=step.fields["text"]; val ms=step.fields["timeout_ms"]?.toLongOrNull(); if(t.isNullOrBlank() || ms==null || ms !in 0..30000) errors += "step $index: wait_for needs text and timeout_ms 0..30000" }
