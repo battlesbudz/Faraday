@@ -86,6 +86,8 @@ class MainActivity : ComponentActivity() {
         // the keyboard height twice and leaving a keyboard-sized empty gap
         // under the chat composer. Pin the insets model explicitly.
         enableEdgeToEdge()
+        // Restore the capsule after process death if Battles left it on; no-op when off by default.
+        com.battlesbudz.jarvis.v2.ui.FloatingCapsuleController.refresh(this)
         val interruptedSession = runtime.sessionPreferences.getBoolean("sending", false)
         if (!runtime.voiceSessionArmed) runtime.shortTermContext.restoreSummary(
             if (interruptedSession) null else {

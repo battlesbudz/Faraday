@@ -393,6 +393,7 @@ internal fun VoiceCallScreen(
             onDoorChanged = onRecipeDoorChanged,
         )
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
+        FloatingCapsuleSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         Text("Code projects", style = MaterialTheme.typography.titleMedium)
         Text(
             "Build small web apps with the loaded model, preview them, and export them " +
