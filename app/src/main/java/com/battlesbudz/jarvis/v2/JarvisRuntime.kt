@@ -658,7 +658,19 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         com.battlesbudz.jarvis.v2.sandbox.SandboxManager(applicationContext)
     }
     private val sandboxToolRunner by lazy {
-        com.battlesbudz.jarvis.v2.sandbox.SandboxRunner(applicationContext, sandboxToolManager)
+        com.battlesbudz.jarvis.v2.sandbox.SandboxRunner(
+            applicationContext,
+            sandboxToolManager,
+            phoneBridgeHandler = object : com.battlesbudz.jarvis.v2.sandbox.SandboxPhoneBridgeHandler {
+                override fun listRecipes() =
+                    com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll())
+
+                override fun runRecipe(
+                    name: String, slots: Map<String, String>, surface: String,
+                ) = runRecipeBlocking(name, slots, surface)
+            },
+            diagnostics = diagnosticRecorder::recordImportant
+        )
     }
 
     /**

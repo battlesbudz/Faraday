@@ -17,6 +17,19 @@ import android.content.Context
 internal object SandboxSettings {
     private const val PREFS = "faraday_sandbox"
     private const val KEY_NETWORK_ENABLED = "sandbox_network_enabled"
+    private const val KEY_PHONE_BRIDGE_ENABLED = "sandbox_phone_bridge_enabled"
+
+    // User-only settings switch, never per-command and never model-flippable.
+    // While off, sandbox scripts get no phone access at all.
+    fun phoneBridgeEnabled(context: Context): Boolean = runCatching {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PHONE_BRIDGE_ENABLED, false)
+    }.getOrDefault(false)
+
+    fun setPhoneBridgeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_PHONE_BRIDGE_ENABLED, enabled).apply()
+    }
 
     fun networkEnabled(context: Context): Boolean = runCatching {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
