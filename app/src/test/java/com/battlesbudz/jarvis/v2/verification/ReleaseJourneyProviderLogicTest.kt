@@ -160,7 +160,8 @@ class ReleaseJourneyProviderLogicTest {
             val dispatcher = ProviderDispatcher(ToolTaskLedger(), ProviderRegistry(), registry,
                 mapOf(provider to McpInvoker(registry, http, credentials)))
             // A free tool call dispatches through the real transport.
-            val ok = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x")))
+            // Approve this exact call so the test reaches the real transport.
+            val ok = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x"), userApproved = true))
             assertTrue(ok is ProviderCallResult.Success)
             assertEquals("stub-result", (ok as ProviderCallResult.Success).data["text"])
             // Paid-service default: disabled until explicitly enabled, and

@@ -166,7 +166,8 @@ class McpHardeningTest {
 
         fun invoke(): ProviderCallResult =
             McpInvoker(registry, http, credentials)
-                .invoke(ProviderCall(ProviderId.mcp(serverId), "echo", mapOf("message" to "hi")))
+                // Approve this exact call so the test reaches session recovery behavior.
+                .invoke(ProviderCall(ProviderId.mcp(serverId), "echo", mapOf("message" to "hi"), userApproved = true))
     }
 
     private fun sessionGone(): McpHttpResponse = McpHttpResponse(404,
