@@ -7,20 +7,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecipeDoorTest {
+    private val exactSetAlarmV3 = """{"app":"com.sec.android.app.clockpackage","approval":{"per_action":false,"required":false},"class":"B","exec":{"extra1_name":"android.intent.extra.alarm.HOUR","extra1_value":"{hour}","extra2_name":"android.intent.extra.alarm.MINUTES","extra2_value":"{minute}","intent_action":"android.intent.action.SET_ALARM","intent_data":"","message":"{label}","op":"intent","package":"com.sec.android.app.clockpackage","verify_package":"com.sec.android.app.clockpackage"},"idempotency":"safe_to_repeat","inputs":{"hour":{"max":23,"min":0,"required":true,"type":"integer"},"label":{"default":"","max_length":60,"required":false,"type":"string"},"minute":{"max":59,"min":0,"required":true,"type":"integer"}},"name":"set-alarm","notes":"Router v7 typed-extra branch: HOUR/MINUTES int extras (EXTRA_TYPE_INT=3), SKIP_UI boolean false, MESSAGE string. Android AlarmClock docs: HOUR Integer 0-23, MINUTES 0-59, requires SET_ALARM permission held by MacroDroid - unverified until proof. Clock foreground verify in v7; foreground does not prove alarm saved, manual confirm decides proven. Draft pending proof. v7 proof 2026-12-16: verified ok (Clock foreground, 07:00). Draft until Battles confirms alarm saved.","on_failure":"escalate","status":"draft","steps":[{"set_alarm":"{hour}:{minute}"},{"wait_seconds":3},{"write_audit":true}],"title":"Set an alarm in the Clock app","verify":[{"foreground_package":"com.sec.android.app.clockpackage"},{"manual":"Battles sees the alarm set in Clock"}],"version":3}"""
     private class FakeRunner : RecipeDoorRunner {
         var lastRecipe: String? = null
         var lastSlots: Map<String, String> = emptyMap()
         var lastSurface: String? = null
         var importedText: String? = null
+        var runFailure: Throwable? = null
+        var importFailure: Throwable? = null
         override suspend fun run(
             recipe: String, slots: Map<String, String>, surface: String,
         ): RecipeRunResult {
+            runFailure?.let { throw it }
             lastRecipe = recipe; lastSlots = slots; lastSurface = surface
             return RecipeRunResult(
                 RecipeOutcome.Verified("done"), listOf("run name=$recipe"))
         }
         override fun accessibilityConnected(): Boolean = true
-        override suspend fun importRecipe(jsonText: String): RecipeImportResult { importedText=jsonText; return RecipeImportResult("imported-demo", 2) }
+        override suspend fun importRecipe(jsonText: String): RecipeImportResult { importFailure?.let { throw it }; importedText=jsonText; return RecipeImportResult("imported-demo", 2) }
     }
 
     private fun handler(runner: FakeRunner) = RecipeDoorHandler("secret-token", runner)
@@ -92,9 +96,74 @@ class RecipeDoorTest {
         assertEquals("imported-demo", JSONObject(reply.json).getString("name"))
     }
 
+    @Test fun exactSetAlarmRecipesImportAndLeaveDoorHealthy() = runBlocking {
+        val canonicalV4 = exactSetAlarmV3
+            .replace("\"version\":3", "\"version\":4")
+            .replace("\"set_alarm\":\"{hour}:{minute}\"", "\"set_alarm\":{\"time\":\"{hour}:{minute}\",\"label\":\"{label}\"}")
+        val runner = object : RecipeDoorRunner {
+            override suspend fun run(recipe: String, slots: Map<String, String>, surface: String) =
+                RecipeRunResult(RecipeOutcome.Verified("done"), emptyList())
+            override fun accessibilityConnected() = true
+            override suspend fun importRecipe(jsonText: String): RecipeImportResult =
+                when (val result = RecipeImport.validate(jsonText)) {
+                    is RecipeImport.Validation.Accepted -> RecipeImportResult(result.recipe.name, result.recipe.version)
+                    is RecipeImport.Validation.Rejected -> RecipeImportResult(errors = result.errors)
+                }
+        }
+        val h = RecipeDoorHandler("secret-token", runner)
+        for ((json, version) in listOf(exactSetAlarmV3 to 3, canonicalV4 to 4)) {
+            val reply = h.handle("POST", "/recipes/import", auth, json)
+            assertEquals(200, reply.status)
+            assertEquals("imported", JSONObject(reply.json).getString("result"))
+            assertEquals("set-alarm", JSONObject(reply.json).getString("name"))
+            assertEquals(version, JSONObject(reply.json).getInt("version"))
+            assertEquals(200, h.handle("GET", "/health", auth, "").status)
+        }
+    }
+
     @Test fun importEndpointPassesRawMacroBodyVerbatim() = runBlocking {
         val runner=FakeRunner();val raw="""{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[],"m_triggerList":[],"m_actionList":[{"m_classType":"SetVariableAction"}]}}"""
         val reply=handler(runner).handle("POST","/recipes/import",auth,raw)
         assertEquals(200,reply.status);assertEquals(raw,runner.importedText)
+    }
+
+    @Test fun unexpectedRunnerFailuresReturnRejectedAndHealthSurvives() = runBlocking {
+        for (failure in listOf(RuntimeException("private detail"), AssertionError("private detail"))) {
+            val runner = FakeRunner().apply { runFailure = failure }
+            val h = handler(runner)
+            val rejected = h.handle("POST", "/recipe", auth, """{"recipe":"flashlight","slots":{}}""")
+            assertEquals(400, rejected.status)
+            assertEquals("rejected", JSONObject(rejected.json).getString("result"))
+            assertEquals(200, h.handle("GET", "/health", auth, "").status)
+        }
+        for (failure in listOf(RuntimeException("private detail"), AssertionError("private detail"))) {
+            val runner = FakeRunner().apply { importFailure = failure }
+            val h = handler(runner)
+            val rejected = h.handle("POST", "/recipes/import", auth, """{"recipe":{}}""")
+            assertEquals(400, rejected.status)
+            assertEquals(200, h.handle("GET", "/health", auth, "").status)
+        }
+    }
+
+    @Test fun throwingDiagnosticsCannotEscapeDoorFailureHandling() = runBlocking {
+        val runner = FakeRunner().apply { importFailure = AssertionError("private detail") }
+        val h = RecipeDoorHandler("secret-token", runner, diagnostics = { throw AssertionError("logger failed") })
+        val rejected = h.handle("POST", "/recipes/import", auth, "{}")
+        assertEquals(400, rejected.status)
+        assertEquals("rejected", JSONObject(rejected.json).getString("result"))
+        assertEquals(200, h.handle("GET", "/health", auth, "").status)
+    }
+
+    @Test fun malformedRequestShapesAreRejectedBeforeRunner() = runBlocking {
+        val runner = FakeRunner()
+        val h = handler(runner)
+        val bodies = listOf("not json", "[]", """{"recipe":{}}""", """{"recipe":"flashlight","slots":[]}""",
+            """{"recipe":"flashlight","slots":{"state":{}}}""", """{"recipe":"flashlight","slots":{"state":[]}}""",
+            """{"recipe":"flashlight","slots":{"state":null}}""", """{"recipe":"flashlight","surface":1}""")
+        for (body in bodies) assertEquals(400, h.handle("POST", "/recipe", auth, body).status)
+        for (body in listOf("""{"recipe":"wrong"}""", """{"recipe":[]}"""))
+            assertEquals(400, h.handle("POST", "/recipes/import", auth, body).status)
+        assertEquals(null, runner.lastRecipe)
+        assertEquals(null, runner.importedText)
     }
 }

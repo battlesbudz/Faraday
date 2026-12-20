@@ -83,22 +83,29 @@ class RecipeDoorHandler(
     data class Reply(val status: Int, val json: String)
 
     suspend fun handle(method: String, path: String, headers: Map<String, String>, body: String): Reply {
-        if (!authorized(headers)) {
-            diagnostics("Recipe door rejected reason=unauthorized path=$path")
-            return Reply(401, errorJson("unauthorized", "Missing or wrong recipe door token."))
-        }
-        return when {
-            method == "GET" && path == "/health" -> Reply(200, JSONObject()
-                .put("result", "ok")
-                .put("accessibility_connected", runner.accessibilityConnected())
-                .put("accessibility_enabled", runner.accessibilityEnabled())
-                .put("recipes", runner.listRecipes().filter { it.status != RecipeStatus.BROKEN }.map { it.name })
-                .put("recipe_entries", recipeEntries())
-                .toString())
-            method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
-            method == "POST" && path == "/recipes/import" -> importRecipe(body)
-            method == "POST" && path == "/recipe" -> runRecipe(body)
-            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+        try {
+            if (!authorized(headers)) {
+                diagnostics("Recipe door rejected reason=unauthorized path=$path")
+                return Reply(401, errorJson("unauthorized", "Missing or wrong recipe door token."))
+            }
+            return when {
+                method == "GET" && path == "/health" -> Reply(200, JSONObject()
+                    .put("result", "ok")
+                    .put("accessibility_connected", runner.accessibilityConnected())
+                    .put("accessibility_enabled", runner.accessibilityEnabled())
+                    .put("recipes", runner.listRecipes().filter { it.status != RecipeStatus.BROKEN }.map { it.name })
+                    .put("recipe_entries", recipeEntries())
+                    .toString())
+                method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
+                method == "POST" && path == "/recipes/import" -> importRecipe(body)
+                method == "POST" && path == "/recipe" -> runRecipe(body)
+                else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+            }
+        } catch (failure: Throwable) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            runCatching { diagnostics("Recipe door rejected unexpected failure=${failure.javaClass.simpleName} path=$path") }
+            return Reply(400, errorJson("malformed_request",
+                "Malformed request rejected: ${failure.javaClass.simpleName}; nothing ran and the door is still up."))
         }
     }
 
@@ -116,6 +123,12 @@ class RecipeDoorHandler(
         } catch (_: Exception) {
             return Reply(400, errorJson("bad_json", "Request body must be a JSON object."))
         }
+        for (field in listOf("recipe", "surface", "request_id")) {
+            if (request.has(field) && request.opt(field) !is String)
+                return Reply(400, errorJson("bad_request", "$field must be a string."))
+        }
+        if (request.has("slots") && request.opt("slots") !is JSONObject)
+            return Reply(400, errorJson("bad_request", "slots must be an object."))
         val recipeName = request.optString("recipe").trim()
         val requestId = request.optString("request_id").ifBlank { "door" }
         val surface = request.optString("surface").ifBlank { "main" }
@@ -204,6 +217,9 @@ class RecipeDoorHandler(
         }
         val text = try {
             val root = JSONObject(body)
+            if (root.has("recipe") && root.opt("recipe") !is JSONObject)
+                return Reply(400, JSONObject().put("result", "rejected")
+                    .put("errors", JSONArray().put("recipe must be an object")).toString())
             (root.optJSONObject("recipe") ?: root).toString()
         } catch (_: Exception) {
             return Reply(400, JSONObject().put("result", "rejected")
@@ -250,7 +266,7 @@ class RecipeDoorServer(
         diagnostics("Recipe door listening port=$port")
         thread(name = "recipe-door", isDaemon = true) {
             while (!server.isClosed) {
-                val client = try { server.accept() } catch (_: Exception) { break }
+                val client = try { server.accept() } catch (_: Throwable) { if (server.isClosed) break else continue }
                 thread(name = "recipe-door-client", isDaemon = true) { serve(client) }
             }
         }
@@ -263,7 +279,9 @@ class RecipeDoorServer(
     }
 
     private fun serve(client: Socket) {
-        client.use { socket ->
+        try {
+          client.use { socket ->
+            try {
             socket.soTimeout = 120_000
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
             val requestLine = reader.readLine() ?: return
@@ -272,7 +290,8 @@ class RecipeDoorServer(
             val method = parts[0].uppercase()
             val path = parts[1].substringBefore('?')
             val headers = mutableMapOf<String, String>()
-            var contentLength = 0
+            var contentLength = 0L
+            var invalidContentLength = false
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isBlank()) break
@@ -281,17 +300,24 @@ class RecipeDoorServer(
                     val name = line.substring(0, colon).trim().lowercase()
                     val value = line.substring(colon + 1).trim()
                     headers[name] = value
-                    if (name == "content-length") contentLength = value.toIntOrNull() ?: 0
+                    if (name == "content-length") {
+                        contentLength = value.toLongOrNull() ?: -1L
+                        if (contentLength < 0) invalidContentLength = true
+                    }
                 }
             }
             if (contentLength > MAX_BODY_BYTES) {
                 writeReply(socket, 413, """{"result":"rejected","error":"body_too_large"}""")
                 return
             }
-            val bodyChars = CharArray(contentLength)
+            if (invalidContentLength || contentLength < 0) {
+                writeReply(socket, 400, """{"result":"rejected","error":"invalid_content_length"}""")
+                return
+            }
+            val bodyChars = CharArray(contentLength.toInt())
             var read = 0
-            while (read < contentLength) {
-                val count = reader.read(bodyChars, read, contentLength - read)
+            while (read < bodyChars.size) {
+                val count = reader.read(bodyChars, read, bodyChars.size - read)
                 if (count < 0) break
                 read += count
             }
@@ -299,6 +325,15 @@ class RecipeDoorServer(
                 handler.handle(method, path, headers, String(bodyChars, 0, read))
             }
             writeReply(socket, reply.status, reply.json)
+            } catch (failure: Throwable) {
+                runCatching { diagnostics("Recipe door client failure=${failure.javaClass.simpleName} path=unknown") }
+                runCatching { writeReply(socket, 400, JSONObject().put("result", "rejected")
+                    .put("message", "Malformed request rejected: ${failure.javaClass.simpleName}; nothing ran and the door is still up.").toString()) }
+            }
+          }
+        } catch (failure: Throwable) {
+            runCatching { diagnostics("Recipe door client failure=${failure.javaClass.simpleName} path=unknown") }
+            runCatching { client.close() }
         }
     }
 

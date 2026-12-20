@@ -52,6 +52,7 @@ private class FakeDevice : RecipeDevice {
     var onType: (() -> Unit)? = null
     var observeCount = 0
     var onObserve: (() -> Unit)? = null
+    var toastFailure: Throwable? = null
     var observationForegrounds: List<String> = emptyList()
 
     override suspend fun launch(packageName: String): Boolean {
@@ -69,7 +70,7 @@ private class FakeDevice : RecipeDevice {
     override suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean { percentTaps += xPercent to yPercent; return true }
     override suspend fun tapPoint(x: Int, y: Int): Boolean { pointTaps += x to y; return true }
     override suspend fun longPressText(text: String): Boolean { longPressed += text; return true }
-    override suspend fun toast(message: String): Boolean { toasts += message; return true }
+    override suspend fun toast(message: String): Boolean { toastFailure?.let { throw it }; toasts += message; return true }
     override suspend fun notification(title: String, text: String): Boolean { notifications += title to text; return true }
     override suspend fun screenshot(): Boolean { screenshots++; return true }
     override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
@@ -122,6 +123,55 @@ private fun node(
 ) = RecipeNode(text, viewId, cls, flags, bounds, actions)
 
 class RecipeEngineTest {
+    private val exactSetAlarmV3 = """{"app":"com.sec.android.app.clockpackage","approval":{"per_action":false,"required":false},"class":"B","exec":{"extra1_name":"android.intent.extra.alarm.HOUR","extra1_value":"{hour}","extra2_name":"android.intent.extra.alarm.MINUTES","extra2_value":"{minute}","intent_action":"android.intent.action.SET_ALARM","intent_data":"","message":"{label}","op":"intent","package":"com.sec.android.app.clockpackage","verify_package":"com.sec.android.app.clockpackage"},"idempotency":"safe_to_repeat","inputs":{"hour":{"max":23,"min":0,"required":true,"type":"integer"},"label":{"default":"","max_length":60,"required":false,"type":"string"},"minute":{"max":59,"min":0,"required":true,"type":"integer"}},"name":"set-alarm","notes":"Router v7 typed-extra branch: HOUR/MINUTES int extras (EXTRA_TYPE_INT=3), SKIP_UI boolean false, MESSAGE string. Android AlarmClock docs: HOUR Integer 0-23, MINUTES 0-59, requires SET_ALARM permission held by MacroDroid - unverified until proof. Clock foreground verify in v7; foreground does not prove alarm saved, manual confirm decides proven. Draft pending proof. v7 proof 2026-12-16: verified ok (Clock foreground, 07:00). Draft until Battles confirms alarm saved.","on_failure":"escalate","status":"draft","steps":[{"set_alarm":"{hour}:{minute}"},{"wait_seconds":3},{"write_audit":true}],"title":"Set an alarm in the Clock app","verify":[{"foreground_package":"com.sec.android.app.clockpackage"},{"manual":"Battles sees the alarm set in Clock"}],"version":3}"""
+
+    @Test fun exactSetAlarmV3AndCanonicalV4ParseWithoutThrowing() {
+        val canonicalV4 = exactSetAlarmV3
+            .replace("\"version\":3", "\"version\":4")
+            .replace("\"set_alarm\":\"{hour}:{minute}\"", "\"set_alarm\":{\"time\":\"{hour}:{minute}\",\"label\":\"{label}\"}")
+        for ((json, expectedVersion) in listOf(exactSetAlarmV3 to 3, canonicalV4 to 4)) {
+            val result = RecipeImport.validate(json)
+            assertTrue("set-alarm v$expectedVersion rejected: ${(result as? RecipeImport.Validation.Rejected)?.errors}",
+                result is RecipeImport.Validation.Accepted)
+            val recipe = (result as RecipeImport.Validation.Accepted).recipe
+            assertEquals("set-alarm", recipe.name)
+            assertEquals(expectedVersion, recipe.version)
+            assertEquals("set_alarm", recipe.steps.first().type)
+        }
+
+        // Simulate stored files being parsed again after previous imports.
+        repeat(2) { assertTrue(RecipeJson.parse(exactSetAlarmV3) is RecipeJson.Result.Parsed) }
+        assertTrue(RecipeJson.parse(canonicalV4) is RecipeJson.Result.Parsed)
+        val poisonedObjectVariant = exactSetAlarmV3.replace(
+            "\"set_alarm\":\"{hour}:{minute}\"", "\"set_alarm\":{\"time\":{}}")
+        assertTrue(RecipeJson.parse(poisonedObjectVariant) is RecipeJson.Result.Rejected)
+        assertTrue(RecipeImport.validate(poisonedObjectVariant) is RecipeImport.Validation.Rejected)
+    }
+
+    @Test fun provenStructuredStepFieldsRemainImportable() {
+        fun recipe(name: String, step: String) = """{"name":"$name","version":1,"title":"Structured field","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"ok"}]}"""
+
+        val click = RecipeImport.validate(recipe("structured-click", """{"ui_click":{"target":"spotify-play-button","exclude_text_prefixes":["Sponsored","Ad"]}}"""))
+        assertTrue("exclude_text_prefixes array rejected: ${(click as? RecipeImport.Validation.Rejected)?.errors}", click is RecipeImport.Validation.Accepted)
+        assertEquals("Sponsored,Ad", (click as RecipeImport.Validation.Accepted).recipe.steps.single().fields["exclude_text_prefixes"])
+
+        val extras = RecipeImport.validate(recipe("structured-extras", """{"intent_view":{"uri":"https://example.com","extras":{"from":"recipe"}}}"""))
+        assertTrue("intent_view extras object rejected: ${(extras as? RecipeImport.Validation.Rejected)?.errors}", extras is RecipeImport.Validation.Accepted)
+        assertEquals("{\"from\":\"recipe\"}", (extras as RecipeImport.Validation.Accepted).recipe.steps.single().fields["extras"])
+
+        val point = RecipeImport.validate(recipe("structured-point", """{"ui_click_identity":{"xy_point":{"x":40,"y":19}}}"""))
+        assertTrue("ui_click_identity xy_point object rejected: ${(point as? RecipeImport.Validation.Rejected)?.errors}", point is RecipeImport.Validation.Accepted)
+        assertEquals("{\"x\":40,\"y\":19}", (point as RecipeImport.Validation.Accepted).recipe.steps.single().fields["xy_point"])
+
+        val badPrefixes = RecipeImport.validate(recipe("bad-prefixes", """{"ui_click":{"target":"spotify-play-button","exclude_text_prefixes":["Sponsored",7]}}"""))
+        assertTrue(badPrefixes is RecipeImport.Validation.Rejected)
+        assertTrue((badPrefixes as RecipeImport.Validation.Rejected).errors.any { it.contains("step 0") && it.contains("exclude_text_prefixes") })
+
+        val badAlarmTime = RecipeImport.validate(recipe("bad-alarm-time", """{"set_alarm":{"time":{"hour":7}}}"""))
+        assertTrue(badAlarmTime is RecipeImport.Validation.Rejected)
+        assertTrue((badAlarmTime as RecipeImport.Validation.Rejected).errors.any { it.contains("step 0") && it.contains("time") })
+    }
+
     private fun executor(
         device: FakeDevice,
         approvals: RecipeApprovalGate? = null,
@@ -640,6 +690,64 @@ class RecipeEngineTest {
         val alarmJson = """{"name":"import-alarm-range","version":1,"title":"Alarm","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"set_alarm":"24:00"}],"verify":[{"manual":"alarm"}]}"""
         assertTrue(RecipeImport.validate(timerJson) is RecipeImport.Validation.Rejected)
         assertTrue(RecipeImport.validate(alarmJson) is RecipeImport.Validation.Rejected)
+    }
+
+    @Test fun malformedRecipeJsonIsRejectedWithoutThrowing() {
+        val base = """{"name":"x","version":1,"title":"X","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[%s],"verify":[{"manual":"ok"}]}"""
+        val badSteps = listOf("""{"set_alarm":{"time":{}}}""", """{"toast":"x","go_home":true,"torch":true}""",
+            """{"toast":"x","go_home":true}""", """{"steps":null}""", """"oops""", """null""",
+            """{"toast":null}""", """{"toast":{"text":null}}""", """{"set_alarm":{"time":"7:30","label":[]}}""",
+            """{"set_alarm":{"time":"7:30","label":{}}}""")
+        for (step in badSteps) {
+            val result = RecipeJson.parse(base.format(step))
+            assertTrue("$step should reject", result is RecipeJson.Result.Rejected)
+            assertTrue(RecipeImport.validate(base.format(step)) is RecipeImport.Validation.Rejected)
+        }
+        for (field in listOf("\"steps\":{}", "\"steps\":\"bad\"", "\"inputs\":[]", "\"version\":{}")) {
+            val altered = base.replace("\"inputs\":{}", if (field.startsWith("\"inputs")) field else "\"inputs\":{}")
+                .replace("\"steps\":[%s]", if (field.startsWith("\"steps")) field else "\"steps\":[{\"toast\":\"ok\"}]")
+                .replace("\"version\":1", if (field.startsWith("\"version")) field else "\"version\":1")
+            assertTrue(RecipeJson.parse(altered) is RecipeJson.Result.Rejected)
+        }
+    }
+
+    @Test fun canonicalAlarmAndTimerLabelsAndLegacyAlarmLabelAreAccepted() = runBlocking {
+        fun json(step: String) = """{"name":"label-recipe","version":1,"title":"Label","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{"hour":{"type":"integer","required":true,"min":0,"max":23},"minute":{"type":"integer","required":true,"min":0,"max":59},"seconds":{"type":"integer","required":true,"min":1,"max":86400},"label":{"type":"string","required":true}},"steps":[$step],"verify":[{"manual":"ok"}]}"""
+        val shapes = listOf("""{"set_alarm":{"time":"{hour}:{minute}","label":"{label}"}}""",
+            """{"set_timer":{"seconds":"{seconds}","label":"{label}"}}""",
+            """{"set_alarm":"{hour}:{minute}"}""", """{"set_timer":"{seconds}"}""",
+            """{"set_alarm":"{hour}:{minute}","label":"{label}"}""",
+            """{"set_timer":"{seconds}","label":"{label}"}""")
+        val recipes = shapes.mapIndexed { i, shape ->
+            val wrapped = json(shape).replace("label-recipe", "label-recipe-$i")
+            val result = RecipeImport.validate(wrapped)
+            assertTrue("$shape rejected: ${(result as? RecipeImport.Validation.Rejected)?.errors}", result is RecipeImport.Validation.Accepted)
+            (result as RecipeImport.Validation.Accepted).recipe
+        }
+        val device = FakeDevice()
+        val alarm = recipes.first()
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(alarm)).run(alarm.name,
+            mapOf("hour" to "7", "minute" to "30", "seconds" to "60", "label" to "Wake"))
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals("Wake", device.intentExtras.last()["android.intent.extra.alarm.MESSAGE"])
+    }
+
+    @Test fun importedThrowingStepStopsAndExecutorCanRunAgain() = runBlocking {
+        val json = """{"name":"throwing-step","version":1,"title":"Throw","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"toast":{"text":"first"}},{"go_home":true}],"verify":[{"manual":"ok"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice()
+        val executor = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe))
+        for (failure in listOf(RuntimeException(), AssertionError())) {
+            device.toastFailure = failure
+            val result = executor.run(recipe.name, emptyMap())
+            assertTrue(result.outcome is RecipeOutcome.Failed)
+            assertTrue(result.outcome.message.contains("step 0 (toast)"))
+            assertTrue(result.outcome.message.contains(failure.javaClass.simpleName))
+            assertTrue(result.evidence.any { it.contains("exception=${failure.javaClass.simpleName}") })
+            assertTrue(device.globalActions.isEmpty())
+        }
+        device.toastFailure = null
+        assertTrue(executor.run(recipe.name, emptyMap()).outcome is RecipeOutcome.DispatchedUnverified)
     }
 
     @Test fun goHomeAndMediaControlAreHonest() = runBlocking {

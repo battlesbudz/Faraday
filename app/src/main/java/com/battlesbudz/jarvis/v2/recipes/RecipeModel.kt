@@ -382,13 +382,21 @@ object RecipeJson {
         data class Rejected(val errors: List<String>) : Result
     }
 
-    fun parse(json: String): Result {
-        val root = runCatching { JSONObject(json) }.getOrElse {
-            return Result.Rejected(listOf("recipe is not valid JSON: ${it.message}"))
-        }
+    fun parse(json: String): Result = try {
+        parseChecked(json)
+    } catch (failure: Throwable) {
+        Result.Rejected(listOf("recipe JSON is malformed: ${failure.javaClass.simpleName}"))
+    }
+
+    private fun parseChecked(json: String): Result {
+        val root = JSONObject(json)
         val errors = mutableListOf<String>()
         val keys = root.keys().asSequence().toSet()
         (REQUIRED - keys).sorted().forEach { errors += "missing required field: $it" }
+        for (field in listOf("app", "proven_against", "notes"))
+            if (root.has(field) && root.opt(field) !is String) errors += "$field must be a string"
+        for (field in listOf("derived_inputs", "state_machine"))
+            if (root.has(field) && root.opt(field) !is JSONObject) errors += "$field must be an object"
         // Registry files evolve independently. Unknown fields are ignored;
         // required fields and every field we interpret remain type checked.
         if (errors.isNotEmpty()) return Result.Rejected(errors)
@@ -428,7 +436,9 @@ object RecipeJson {
             inputsJson.keys().asSequence().sorted().forEach { inputName ->
                 val spec = inputsJson.optJSONObject(inputName)
                 if (spec == null) { errors += "input $inputName: spec must be an object"; return@forEach }
-                val type = when (spec.optString("type")) {
+                val typeRaw = spec.opt("type") as? String
+                if (typeRaw == null) errors += "input $inputName: type must be a string"
+                val type = when (typeRaw) {
                     "string" -> RecipeInputType.STRING
                     "integer" -> RecipeInputType.INTEGER
                     "decimal" -> RecipeInputType.DECIMAL
@@ -438,6 +448,18 @@ object RecipeJson {
                 }
                 val required = spec.opt("required") as? Boolean
                 if (required == null) errors += "input $inputName: required must be true or false"
+                if (spec.has("max_length") && spec.opt("max_length") !is Number) errors += "input $inputName: max_length must be a number"
+                if (spec.has("pattern") && spec.opt("pattern") !is String) errors += "input $inputName: pattern must be a string"
+                if (spec.has("enum") && spec.opt("enum") !is JSONArray) errors += "input $inputName: enum must be a list"
+                spec.optJSONArray("enum")?.let { array ->
+                    for (enumIndex in 0 until array.length())
+                        if (array.opt(enumIndex) !is String) errors += "input $inputName: enum $enumIndex must be a string"
+                }
+                for (bound in listOf("min", "max"))
+                    if (spec.has(bound) && spec.opt(bound) !is Number) errors += "input $inputName: $bound must be a number"
+                if (spec.has("default") && spec.opt("default") !== JSONObject.NULL && spec.opt("default") !is String && spec.opt("default") !is Number && spec.opt("default") !is Boolean)
+                    errors += "input $inputName: default must be a scalar"
+                if (spec.has("sensitive") && spec.opt("sensitive") !is Boolean) errors += "input $inputName: sensitive must be true or false"
                 inputs += RecipeInput(
                     name = inputName,
                     type = type,
@@ -462,10 +484,11 @@ object RecipeJson {
         root.optJSONObject("derived_inputs")?.let { derivedJson ->
             derivedJson.keys().asSequence().sorted().forEach { derivedName ->
                 val spec = derivedJson.optJSONObject(derivedName)
+                if (spec == null) { errors += "derived input $derivedName must be an object"; return@forEach }
+                if (spec.has("from") && spec.opt("from") !is String) errors += "derived input $derivedName from must be a string"
+                if (spec.has("transform") && spec.opt("transform") !is String) errors += "derived input $derivedName transform must be a string"
                 derived += RecipeDerivedInput(
-                    derivedName,
-                    spec?.optString("from").orEmpty(),
-                    spec?.optString("transform").orEmpty(),
+                    derivedName, spec.optString("from"), spec.optString("transform"),
                 )
             }
         }
@@ -475,27 +498,52 @@ object RecipeJson {
             return (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index)
                 val itemKeys = item?.keys()?.asSequence()?.toList().orEmpty()
-                val timerWithLabel = field == "steps" && item != null &&
-                    itemKeys.size == 2 && "set_timer" in itemKeys && "label" in itemKeys
-                if (timerWithLabel) {
-                    "set_timer" to JSONObject().put("value", item!!.opt("set_timer")).put("label", item!!.opt("label"))
+                val labelWithAlarmOrTimer = field == "steps" && item != null &&
+                    itemKeys.size == 2 && ("set_timer" in itemKeys || "set_alarm" in itemKeys) && "label" in itemKeys
+                if (labelWithAlarmOrTimer) {
+                    val stepType = if ("set_timer" in itemKeys) "set_timer" else "set_alarm"
+                    stepType to JSONObject().put("value", item!!.opt(stepType)).put("label", item!!.opt("label"))
                 } else if (item == null || itemKeys.size != 1) {
                     errors += "$field $index: each entry must have exactly one key"; null
                 } else itemKeys.single() to item.opt(itemKeys.single())
             }
         }
-        val steps = singleKeyObjects("steps").map { (type, value) ->
+        val steps = singleKeyObjects("steps").mapIndexed { index, (type, value) ->
             val fields = when (value) {
-                is JSONObject -> value.keys().asSequence().associateWith { key ->
-                    value.opt(key)?.takeUnless { it === JSONObject.NULL }?.toString().orEmpty()
-                }
-                is JSONArray -> mapOf("value" to value.toString())
-                null, JSONObject.NULL -> emptyMap()
+                is JSONObject -> value.keys().asSequence().mapNotNull { key ->
+                    val fieldValue = value.opt(key)
+                    when (fieldValue) {
+                        is String, is Number, is Boolean -> key to fieldValue.toString()
+                        is JSONArray -> if (type == "ui_click" && key == "exclude_text_prefixes") {
+                            val prefixes = (0 until fieldValue.length()).map { fieldValue.opt(it) }
+                            if (prefixes.all { it is String }) key to prefixes.joinToString(",")
+                            else {
+                                errors += "steps $index: field $key must contain only strings"
+                                null
+                            }
+                        } else {
+                            errors += "steps $index: field $key must be a string, number, or boolean"
+                            null
+                        }
+                        is JSONObject -> if ((type == "intent_view" && key == "extras") ||
+                            (type == "ui_click_identity" && key == "xy_point")) {
+                            key to fieldValue.toString()
+                        } else {
+                            errors += "steps $index: field $key must be a string, number, or boolean"
+                            null
+                        }
+                        else -> { errors += "steps $index: field $key must be a string, number, or boolean"; null }
+                    }
+                }.toMap()
+                is JSONArray -> { errors += "steps $index: value must be an object or scalar"; emptyMap() }
+                null, JSONObject.NULL -> { errors += "steps $index: value must not be null"; emptyMap() }
                 else -> mapOf("value" to value.toString())
             }
             RecipeStep(type, fields)
         }
-        val verify = singleKeyObjects("verify").map { (type, value) ->
+        val verify = singleKeyObjects("verify").mapIndexed { index, (type, value) ->
+            if (value == null || value === JSONObject.NULL || value is JSONObject || value is JSONArray)
+                errors += "verify $index: value must be a scalar"
             RecipeVerify(type, value?.takeUnless { it === JSONObject.NULL }?.toString().orEmpty())
         }
         val stateMachine = root.optJSONObject("state_machine")?.let { machine ->
