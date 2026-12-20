@@ -8,10 +8,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.Image
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +24,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import com.battlesbudz.jarvis.v2.ai.ModelCatalog
@@ -259,6 +267,8 @@ fun JarvisApp(
                                         benchmarksOpenState = chatBenchmarksOpen,
                                         benchmarkReplyState = chatBenchmarkReply,
                                         aboveComposer = {
+                                            val operatedRun by com.battlesbudz.jarvis.v2.display.OperatedRunWatch.state.collectAsState()
+                                            operatedRun?.let { OperatedRunWindow(it) }
                                             CodeConversationBar(
                                                 controller = codeController,
                                                 onOpenPicker = { showingCodePicker = true },
@@ -394,6 +404,39 @@ fun JarvisApp(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun OperatedRunWindow(state: com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State) {
+    var nowMs by remember(state.startedAtMs) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.startedAtMs) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    Column(Modifier.fillMaxWidth().focusProperties { canFocus = false }
+        .padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("${state.recipeName} · ${state.appLabel}", modifier = Modifier.weight(1f))
+            Text("${((nowMs - state.startedAtMs).coerceAtLeast(0L) / 1000)} sec")
+        }
+        val bitmap = state.bitmap
+        if (bitmap == null) {
+            Text("Waiting for picture…", Modifier.padding(vertical = 8.dp))
+        } else {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "Operated screen",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+            )
+        }
+        TextButton(onClick = { com.battlesbudz.jarvis.v2.display.OperatedRunWatch.requestStop() },
+            enabled = !state.stopRequested) {
+            Text(if (state.stopRequested) "Stopping…" else "Stop")
         }
     }
 }
