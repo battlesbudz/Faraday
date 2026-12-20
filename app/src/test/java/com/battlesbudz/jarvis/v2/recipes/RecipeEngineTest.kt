@@ -128,6 +128,60 @@ class RecipeEngineTest {
         dedupe: RecipeDedupeStore = RecipeDedupeStore(),
     ) = RecipeExecutor(device, approvals, dedupe, sleeper = {})
 
+    private fun fabRecipe(fallback: String? = null) = Recipe(
+        name = "fab-selector", version = 1, title = "FAB selector", recipeClass = RecipeClass.B,
+        status = RecipeStatus.DRAFT, idempotency = RecipeIdempotency.SAFE_TO_REPEAT,
+        onFailure = RecipeOnFailure.ESCALATE, approvalRequired = false, approvalPerAction = false,
+        inputs = emptyList(), steps = listOf(RecipeStep("ui_click_fab", buildMap {
+            put("surface", "com.example.app")
+            if (fallback != null) {
+                put("fallback_x_percent", fallback.substringBefore(','))
+                put("fallback_y_percent", fallback.substringAfter(','))
+            }
+        })), verify = listOf(RecipeVerify("manual", "done")), source = "imported",
+    )
+
+    @Test fun fabSelectorPrefersUnlabeledSquareOverBarsAndLabeledButtons() {
+        val fab = node(null, setOf("clickable"), "fab", "android.widget.ImageView", RecipeBounds(850, 850, 930, 930))
+        val wideBar = node(null, setOf("clickable"), "bottom_toolbar", "android.widget.LinearLayout", RecipeBounds(0, 900, 1000, 1000))
+        val labeled = node("Create", setOf("clickable"), "create_button", "android.widget.TextView", RecipeBounds(850, 750, 930, 830))
+        assertEquals(fab, selectFloatingActionButton(listOf(fab, wideBar, labeled)))
+    }
+
+    @Test fun fabSelectorReturnsNullForOnlyWideBottomNavigation() {
+        val nav = node(null, setOf("clickable"), "bottom_nav", "android.widget.LinearLayout", RecipeBounds(0, 900, 1000, 1000))
+        assertEquals(null, selectFloatingActionButton(listOf(nav)))
+    }
+
+    @Test fun uiClickFabUsesPointTapBeforeAnyPercentFallback() = runBlocking {
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(node(null, setOf("clickable"), "fab", "android.widget.ImageView", RecipeBounds(850, 850, 930, 930)))
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(fabRecipe("87,89"))).run("fab-selector", emptyMap())
+        assertEquals(listOf(890 to 890), device.pointTaps)
+        assertTrue(device.percentTaps.isEmpty())
+        assertTrue(result.outcome.message.contains("route=fab_selector"))
+        assertTrue(result.evidence.any { "fab_selector candidates=1 chosen bounds=850,850,930,930 tap_x=890 tap_y=890" in it })
+    }
+
+    @Test fun uiClickFabUsesExactPercentFallbackWhenNoFabExists() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.app" }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(fabRecipe("87,89"))).run("fab-selector", emptyMap())
+        assertTrue(device.pointTaps.isEmpty())
+        assertEquals(listOf(87.0 to 89.0), device.percentTaps)
+        assertTrue(result.outcome.message.contains("route=percent_fallback"))
+        assertTrue(result.evidence.any { "fab_selector candidates=0 fallback_percent=87.0,89.0" in it })
+    }
+
+    @Test fun uiClickFabWithoutCandidateOrFallbackFailsWithoutTapping() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.app" }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(fabRecipe())).run("fab-selector", emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(device.pointTaps.isEmpty())
+        assertTrue(device.percentTaps.isEmpty())
+    }
+
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
 
@@ -162,6 +216,7 @@ class RecipeEngineTest {
             "compose_email" to """{"compose_email":{"to":"a@example.com"}}""",
             "create_note" to """{"create_note":{"text":"note"}}""",
             "reminder" to """{"reminder":{"text":"call","due_ms":"1000"}}""",
+            "ui_click_fab" to """{"ui_click_fab":{"surface":"com.example.app"}}""",
         )
         assertEquals(RecipeValidator.STEP_TYPES, RecipeImport.executableSteps)
         assertEquals(RecipeValidator.STEP_TYPES, RecipeExecutor.HANDLED_STEP_TYPES)

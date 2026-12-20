@@ -33,6 +33,35 @@ data class RecipeObservation(
             }.firstOrNull()
 }
 
+/** Select the clickable, unlabeled/icon FAB nearest the screen's bottom-right corner. */
+internal fun selectFloatingActionButton(nodes: List<RecipeNode>): RecipeNode? = floatingActionButtonCandidates(nodes)
+    .minByOrNull { (node, screenWidth, screenHeight) ->
+        val bounds = node.bounds!!
+        val dx = screenWidth - (bounds.left + bounds.right) / 2.0
+        val dy = screenHeight - (bounds.top + bounds.bottom) / 2.0
+        dx * dx + dy * dy
+    }?.first
+
+private fun floatingActionButtonCandidates(nodes: List<RecipeNode>): List<Triple<RecipeNode, Int, Int>> {
+    val screenWidth = nodes.mapNotNull { it.bounds?.right }.maxOrNull() ?: return emptyList()
+    val screenHeight = nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: return emptyList()
+    if (screenWidth <= 0 || screenHeight <= 0) return emptyList()
+    return nodes.mapNotNull { node ->
+        val bounds = node.bounds ?: return@mapNotNull null
+        val width = bounds.right - bounds.left
+        val height = bounds.bottom - bounds.top
+        val centerX = (bounds.left + bounds.right) / 2.0
+        val centerY = (bounds.top + bounds.bottom) / 2.0
+        val ratio = if (height > 0) width.toDouble() / height else 0.0
+        val excluded = node.viewId.orEmpty().contains(Regex("nav|tab|player|toolbar", RegexOption.IGNORE_CASE))
+        val iconLike = node.text.isNullOrBlank() || node.className.contains("Button", true) || node.className.contains("ImageView", true)
+        if ("clickable" in node.flags && width > 0 && height > 0 &&
+            ratio in 0.6..1.6 && width.toDouble() in (screenWidth * 0.08)..(screenWidth * 0.30) &&
+            centerX >= screenWidth * 0.65 && centerY in (screenHeight * 0.65)..(screenHeight * 0.97) &&
+            iconLike && !excluded) Triple(node, screenWidth, screenHeight) else null
+    }
+}
+
 enum class RecipeKey { BACK, ENTER, SEARCH }
 
 /** Readback-bearing results: dispatched is never dressed up as verified. */
@@ -138,7 +167,7 @@ class RecipeExecutor(
             "send_message", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
-            "ui_click_xy_percent", "ui_click_identity",
+            "ui_click_xy_percent", "ui_click_identity", "ui_click_fab",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
@@ -390,6 +419,41 @@ class RecipeExecutor(
                     if (x == null || y == null || x !in 0.0..100.0 || y !in 0.0..100.0) RecipeOutcome.Blocked("ui_click_xy_percent percents invalid.")
                     else if (device.tapPercent(x, y)) RecipeOutcome.DispatchedUnverified("Tapped XY percent once.")
                     else RecipeOutcome.Failed("XY percent tap failed.")
+                }
+                "ui_click_fab" -> {
+                    val surface = fields["surface"].orEmpty()
+                    if (!RecipeFences.validPackageName(surface))
+                        return RecipeOutcome.Blocked("ui_click_fab surface is not a valid package name.")
+                    val fallbackXRaw = fields["fallback_x_percent"]
+                    val fallbackYRaw = fields["fallback_y_percent"]
+                    val fallbackX = fallbackXRaw?.toDoubleOrNull()
+                    val fallbackY = fallbackYRaw?.toDoubleOrNull()
+                    if ((fallbackXRaw != null && (fallbackX == null || fallbackX !in 0.0..100.0)) ||
+                        (fallbackYRaw != null && (fallbackY == null || fallbackY !in 0.0..100.0)) ||
+                        ((fallbackXRaw == null) != (fallbackYRaw == null)))
+                        return RecipeOutcome.Blocked("ui_click_fab fallback percents are invalid.")
+                    val observation = device.observe()
+                    if (observation?.foregroundPackage != surface)
+                        return RecipeOutcome.Failed("ui_click_fab surface is not foreground.")
+                    val node = selectFloatingActionButton(observation.nodes)
+                    if (node != null) {
+                        val bounds = node.bounds!!
+                        val tapX = (bounds.left + bounds.right) / 2
+                        val tapY = (bounds.top + bounds.bottom) / 2
+                        val candidateCount = floatingActionButtonCandidates(observation.nodes).size
+                        log("fab_selector candidates=$candidateCount chosen bounds=${bounds.left},${bounds.top},${bounds.right},${bounds.bottom} tap_x=$tapX tap_y=$tapY")
+                        if (device.tapPoint(tapX, tapY))
+                            RecipeOutcome.DispatchedUnverified("Tapped FAB once; route=fab_selector.")
+                        else if (fallbackX != null && fallbackY != null) {
+                            log("fab_selector candidates=0 fallback_percent=$fallbackX,$fallbackY")
+                            if (device.tapPercent(fallbackX, fallbackY)) RecipeOutcome.DispatchedUnverified("Tapped FAB fallback once; route=percent_fallback.")
+                            else RecipeOutcome.Failed("FAB percent fallback tap failed.")
+                        } else RecipeOutcome.Failed("FAB selector tap failed and no fallback percents were provided.")
+                    } else if (fallbackX != null && fallbackY != null) {
+                        log("fab_selector candidates=0 fallback_percent=$fallbackX,$fallbackY")
+                        if (device.tapPercent(fallbackX, fallbackY)) RecipeOutcome.DispatchedUnverified("Tapped FAB fallback once; route=percent_fallback.")
+                        else RecipeOutcome.Failed("FAB percent fallback tap failed.")
+                    } else RecipeOutcome.Failed("No FAB candidate was readable and no fallback percents were provided.")
                 }
                 "ui_click_identity" -> {
                     val desc = fields["content_description"].orEmpty()

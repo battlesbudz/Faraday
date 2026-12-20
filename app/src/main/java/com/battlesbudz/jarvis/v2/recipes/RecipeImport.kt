@@ -13,7 +13,7 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity",
+        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity", "ui_click_fab",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
@@ -44,6 +44,18 @@ object RecipeImport {
             when (step.type) {
                 "ui_click" -> if (step.fields["target"] !in uiTargets)
                     errors += "step $index: ui_click target must be one of ${uiTargets.sorted()}"
+                "ui_click_fab" -> {
+                    if (!allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                        errors += "step $index: ui_click_fab surface has invalid package syntax"
+                    listOf("fallback_x_percent", "fallback_y_percent").forEach { key ->
+                        step.fields[key]?.let { raw ->
+                            if (raw.toDoubleOrNull()?.let { it in 0.0..100.0 } != true)
+                                errors += "step $index: ui_click_fab $key must be 0..100"
+                        }
+                    }
+                    if (("fallback_x_percent" in step.fields) != ("fallback_y_percent" in step.fields))
+                        errors += "step $index: ui_click_fab fallback needs both percents"
+                }
                 "wait_seconds" -> {
                     val seconds = (step.fields["value"] ?: step.fields["seconds"])?.toDoubleOrNull()
                     if (seconds == null || seconds < 0 || seconds > 30)

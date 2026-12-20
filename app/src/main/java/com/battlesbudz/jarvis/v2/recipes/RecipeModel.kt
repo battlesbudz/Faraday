@@ -149,7 +149,7 @@ object RecipeValidator {
         "media_control", "go_home", "screenshot", "brightness",
         "long_press_text", "clipboard_write", "paste_clipboard",
         "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
-        "write_audit", "ui_click_xy_percent", "ui_click_identity",
+        "write_audit", "ui_click_xy_percent", "ui_click_identity", "ui_click_fab",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
