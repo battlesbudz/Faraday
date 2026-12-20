@@ -69,7 +69,7 @@ class AppUserControls(
         fun parsePackages(raw: String): List<String> = raw.lineSequence().mapNotNull { line ->
             val value = line.trim().removePrefix("package:")
             value.takeIf { line.trim().startsWith("package:") && packageNamePattern.matches(it) }
-        }.distinct().sorted()
+        }.distinct().sorted().toList()
 
         fun userIdOf(handle: UserHandle): Int? = parseUserHandleId(handle.toString())
         fun parseUserHandleId(text: String): Int? = handlePattern.matchEntire(text)?.groupValues?.get(1)?.toIntOrNull()
