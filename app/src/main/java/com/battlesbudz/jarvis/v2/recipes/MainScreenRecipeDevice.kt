@@ -233,7 +233,17 @@ class MainScreenRecipeDevice(
     }
     override suspend fun clearFocusedText():Boolean {val n=findLive{"editable" in it.flags && "focused" in it.flags && "password" !in it.flags}?:return false;return try{n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"")})}finally{n.recycle()}}
     override suspend fun pressKey(key:String):Boolean { if(key!="enter")return false;val n=findLive{"editable" in it.flags && "focused" in it.flags}?:return false;return try{n.performAction(16908372)}finally{n.recycle()} }
-    override fun listApps():List<Pair<String,String>>=try{context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA).mapNotNull{a->if(context.packageManager.getLaunchIntentForPackage(a.packageName)==null)null else context.packageManager.getApplicationLabel(a).toString() to a.packageName}.sortedBy{it.first.lowercase()}.take(200)}catch(_:Exception){emptyList()}
+    override fun listApps(): List<Pair<String, String>> = try {
+        context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+            .mapNotNull { app ->
+                if (context.packageManager.getLaunchIntentForPackage(app.packageName) == null) null
+                else context.packageManager.getApplicationLabel(app).toString() to app.packageName
+            }
+            .sortedBy { it.first.lowercase() }
+            .take(200)
+    } catch (_: Exception) {
+        emptyList()
+    }
 
     private suspend fun tapNode(match: (RecipeNode) -> Boolean, description: String): Boolean {
         val node = findLive(match) ?: run {
