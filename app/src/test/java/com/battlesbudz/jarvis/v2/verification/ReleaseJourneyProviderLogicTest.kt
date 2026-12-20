@@ -178,7 +178,8 @@ class ReleaseJourneyProviderLogicTest {
             stub.toolNames = listOf("free_lookup", "paid_export_changed")
             val changed = registry.refresh(serverId)
             assertEquals(McpServerState.SCHEMA_CHANGED, changed.state)
-            val blocked = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x")))
+            // Pass the approval gate so the schema availability check is reached.
+            val blocked = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x"), userApproved = true))
             assertTrue(blocked is ProviderCallResult.TypedError)
             assertEquals(ProviderErrorCode.PROVIDER_UNAVAILABLE,
                 (blocked as ProviderCallResult.TypedError).code)
@@ -194,7 +195,8 @@ class ReleaseJourneyProviderLogicTest {
             stub.requireToken = "good-token"
             assertTrue(registry.disconnect(serverId))
             assertEquals(McpServerState.DISABLED, registry.status(serverId)!!.state)
-            val gone = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x")))
+            // Pass the approval gate so the disconnected availability check is reached.
+            val gone = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x"), userApproved = true))
             assertTrue(gone is ProviderCallResult.TypedError)
             val goneError = gone as ProviderCallResult.TypedError
             assertEquals(ProviderErrorCode.PROVIDER_UNAVAILABLE, goneError.code)
