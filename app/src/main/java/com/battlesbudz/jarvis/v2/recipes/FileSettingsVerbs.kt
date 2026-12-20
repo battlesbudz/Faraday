@@ -47,7 +47,8 @@ object WorkspaceFiles {
             if (bytes.take(if (count < 0) 0 else count).any { it == 0.toByte() }) return FileVerbResult(false, "Binary files cannot be read.")
             val text = file.readText(Charsets.UTF_8)
             val redacted = redactSecrets(text)
-            FileVerbResult(true, if (redacted.length > MAX_READ_CHARS) redacted.take(MAX_READ_CHARS) + "\n[truncated]" else redacted)
+            val truncated = text.length > MAX_READ_CHARS || redacted.length > MAX_READ_CHARS
+            FileVerbResult(true, if (truncated) redacted.take(MAX_READ_CHARS) + "\n[truncated]" else redacted)
         }.getOrElse { FileVerbResult(false, "File could not be read.") }
     }
 
@@ -105,7 +106,12 @@ object WorkspaceFiles {
             hits.isEmpty() -> "No matches."
             else -> hits.joinToString("\n")
         }
-        return FileVerbResult(true, message + if (capped) "\nSearch stopped at its file or result limit." else "")
+        val limitNotice = if (capped) "Search stopped at its file or result limit." else ""
+        return FileVerbResult(true, message + when {
+            limitNotice.isEmpty() -> ""
+            hits.size >= MAX_SEARCH_RESULTS -> " $limitNotice"
+            else -> "\n$limitNotice"
+        })
     }
 }
 
