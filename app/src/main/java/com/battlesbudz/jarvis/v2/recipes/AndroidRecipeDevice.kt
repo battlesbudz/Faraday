@@ -49,6 +49,10 @@ class AndroidRecipeSession(
     private val screenSize: () -> Triple<Int, Int, Int>,
     private val diagnostics: (String) -> Unit = {},
 ) : RecipeDevice, AutoCloseable {
+    // This operated-display route only exposes snapshot nodes and tap/text
+    // injection; it cannot perform AccessibilityNodeInfo actions or inject
+    // multi-stroke gestures on that display. New generic routes therefore
+    // inherit RecipeDevice's false defaults here rather than claim dispatch.
     private val taskId = UUID.randomUUID().toString()
     private var identity: OperatedDisplayIdentity? = null
     private var frameFeed: OperatedFrameFeed? = null
@@ -224,6 +228,31 @@ class AndroidRecipeSession(
         if (!RecipeFences.validPackageName(packageName)) return false
         return startOnOperatedDisplay(
             Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(packageName), packageName)
+    }
+
+    override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean {
+        if (action !in RecipeFences.INTENT_ACTIONS) return false
+        if (packageName != null && !RecipeFences.validPackageName(packageName)) return false
+        val intent = try { Intent(action).apply {
+            if (!data.isNullOrBlank()) this.data = Uri.parse(data)
+            if (packageName != null) setPackage(packageName)
+            extras.forEach { (key, encoded) ->
+                val split = encoded.indexOf(':')
+                val kind = if (encoded.startsWith("\u0001") && split > 0) encoded.substring(1, split) else "1"
+                val value = if (kind != "1") encoded.substring(split + 1) else encoded
+                when (kind) {
+                    "2" -> putExtra(key, value.toBoolean())
+                    "3" -> putExtra(key, value.toIntOrNull() ?: 0)
+                    "4" -> putExtra(key, value.toLongOrNull() ?: 0L)
+                    "5" -> putExtra(key, value.toFloatOrNull() ?: 0f)
+                    "6" -> putExtra(key, value.toDoubleOrNull() ?: 0.0)
+                    else -> putExtra(key, value)
+                }
+            }
+            addFlags(flags)
+        } } catch (_: Exception) { return false }
+        // Intents are delivered on the operated display when one can be created.
+        return startOnOperatedDisplay(intent, packageName ?: "Recipe intent")
     }
 
     // -- phone-local controls (shared with the main-screen device) -----------

@@ -9,12 +9,17 @@ object RecipeImport {
     data class Imported(val recipe: Recipe)
     data class Rejected(val errors: List<String>)
 
-    private val executableSteps = setOf(
+    internal val executableSteps = setOf(
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
         "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity",
-        "set_timer", "set_alarm",
+        "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
+        "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
+        "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
+        "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+        "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -69,6 +74,48 @@ object RecipeImport {
                         errors += "step $index: intent_view package has invalid package syntax"
                     if (step.fields["uri"].isNullOrBlank()) errors += "step $index: intent_view needs uri"
                 }
+                "toast" -> if ((step.fields["toast"] ?: step.fields["message"] ?: step.fields["text"] ?: step.fields["value"]).isNullOrBlank() ||
+                    (step.fields["toast"] ?: step.fields["message"] ?: step.fields["text"] ?: step.fields["value"]).orEmpty().length > 500)
+                    errors += "step $index: toast needs non-blank text up to 500 characters"
+                "notification" -> {
+                    if ((step.fields["title"] ?: step.fields["value"]).isNullOrBlank() &&
+                        (step.fields["text"] ?: step.fields["message"]).isNullOrBlank()) errors += "step $index: notification needs a title or text"
+                    if (listOf("title", "text", "message").any { (step.fields[it]?.length ?: 0) > 500 }) errors += "step $index: notification fields must be at most 500 characters"
+                }
+                "media_play_from_search" -> {
+                    if (!allowedPackageValue(parsed, step.fields["package"].orEmpty(), emptySet())) errors += "step $index: media_play_from_search package has invalid package syntax"
+                    if (step.fields["query"].isNullOrBlank() || step.fields["query"].orEmpty().length > 500) errors += "step $index: media_play_from_search needs a query up to 500 characters"
+                }
+                "open_url" -> {
+                    val url = step.fields["url"] ?: step.fields["value"]
+                    val valid = url?.let { raw -> if (raw.matches(Regex("\\{[a-z][a-z0-9_]*}"))) parsed.input(raw.substring(1, raw.length - 1)) != null else runCatching { java.net.URI(raw).scheme?.lowercase() in setOf("http", "https") && java.net.URI(raw).host != null }.getOrDefault(false) } == true
+                    if (!valid) errors += "step $index: open_url needs an absolute http or https URL"
+                    step.fields["package"]?.let { if (!allowedPackageValue(parsed, it, emptySet())) errors += "step $index: open_url package has invalid package syntax" }
+                }
+                "take_picture", "screenshot" -> {
+                    val value = step.fields["value"]
+                    if (value != null && value.lowercase() !in setOf("true", "1")) errors += "step $index: ${step.type} accepts only true or an empty object"
+                }
+                "swipe" -> {
+                    val direction = step.fields["direction"]
+                    val coordinateKeys = listOf("start_x", "start_y", "end_x", "end_y")
+                    val explicit = coordinateKeys.any { it in step.fields }
+                    if (direction != null && direction !in setOf("up", "down", "left", "right")) errors += "step $index: swipe direction must be up, down, left, or right"
+                    if (direction == null && !explicit) errors += "step $index: swipe needs direction or explicit coordinates"
+                    if (explicit && coordinateKeys.any { it !in step.fields }) errors += "step $index: swipe explicit coordinates must include start_x, start_y, end_x, and end_y"
+                    coordinateKeys.forEach { key -> step.fields[key]?.let { raw ->
+                        val slot = raw.matches(Regex("\\{[a-z][a-z0-9_]*}")) && parsed.input(raw.substring(1, raw.length - 1))?.type?.let { it == RecipeInputType.INTEGER || it == RecipeInputType.DECIMAL } == true
+                        val n = raw.toDoubleOrNull(); if (!slot && (n == null || n !in 0.0..100.0)) errors += "step $index: swipe $key must be 0..100"
+                    } }
+                    step.fields["duration_ms"]?.let { raw -> val n=raw.toLongOrNull(); if(n==null||n !in 50..2000) errors += "step $index: swipe duration_ms must be 50..2000" }
+                    step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: swipe surface has invalid package syntax" }
+                }
+                "long_press_text" -> {
+                    if ((step.fields["target_text"] ?: step.fields["text"]).isNullOrBlank()) errors += "step $index: long_press_text needs text"
+                    step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: long_press_text surface has invalid package syntax" }
+                }
+                "clipboard_write" -> if (step.fields["text"] == null || step.fields["text"]!!.length > 10000) errors += "step $index: clipboard_write needs text up to 10000 characters"
+                "paste_clipboard", "dismiss_overlay", "probe_state" -> step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: ${step.type} surface has invalid package syntax" }
                 "launch_app" -> {
                     val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
                     if (!allowedPackageValue(parsed, value, emptySet(), friendlyNames = true))
@@ -88,6 +135,39 @@ object RecipeImport {
                     errors += "step $index: ${step.type} surface is not allowlisted"
                 "focus_field", "type_text" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
                     errors += "step $index: ${step.type} surface has invalid package syntax"
+                "node_action" -> {
+                    val actions = setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold")
+                    val action = step.fields["action"]
+                    if (action !in actions) errors += "step $index: node_action unknown action '$action'"
+                    if ((step.fields["text"] ?: step.fields["target_text"] ?: step.fields["view_id"]).isNullOrBlank()) errors += "step $index: node_action needs text, target_text, or view_id"
+                    if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed, it, emptySet()) } == true) errors += "step $index: node_action surface has invalid package syntax"
+                    val numeric = when(action) { "set_progress" -> listOf("progress_value"); "move_window" -> listOf("x","y"); "set_selection" -> listOf("selection_start","selection_end"); else -> emptyList() }
+                    numeric.forEach { k ->
+                        val valid = if (action == "set_progress") step.fields[k]?.toFloatOrNull() != null
+                            else step.fields[k]?.toIntOrNull() != null
+                        if (!valid) errors += "step $index: node_action $action needs numeric $k"
+                    }
+                    if (action == "set_text" && step.fields["text_value"] == null) errors += "step $index: node_action set_text needs text_value"
+                }
+                "global_action" -> if (step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center")) errors += "step $index: global_action unknown action"
+                "gesture" -> {
+                    val duration = step.fields["duration_ms"]?.toLongOrNull()
+                    if (duration == null || duration !in 50..5000) errors += "step $index: gesture duration_ms must be 50..5000"
+                    val strokes = step.fields["paths"].orEmpty().split(';')
+                    if (step.fields["paths"].isNullOrBlank() || strokes.size !in 1..5) errors += "step $index: gesture paths needs 1..5 strokes"
+                    strokes.forEach { stroke -> val points=stroke.split('>'); if(points.size !in 2..50 || points.any { p -> val xy=p.split(','); xy.size!=2 || xy.any { it.toDoubleOrNull()?.let { n -> n in 0.0..100.0 } != true } }) errors += "step $index: gesture strokes need 2..50 x,y points in 0..100" }
+                }
+                "double_tap" -> if ((step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank() && (step.fields["x_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true || step.fields["y_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true)) errors += "step $index: double_tap needs text or valid x_percent/y_percent"
+                "clear_text", "read_screen" -> if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: ${step.type} surface has invalid package syntax"
+                "scroll" -> if (step.fields["direction"] !in setOf("up","down","left","right")) errors += "step $index: scroll direction must be up/down/left/right"
+                "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")) errors += "step $index: press_key key is unsupported"
+                "wait_for" -> { val t=step.fields["text"]; val ms=step.fields["timeout_ms"]?.toLongOrNull(); if(t.isNullOrBlank() || ms==null || ms !in 0..30000) errors += "step $index: wait_for needs text and timeout_ms 0..30000" }
+                "share_text" -> { if(step.fields["text"].isNullOrBlank()) errors += "step $index: share_text needs non-blank text"; step.fields["package"]?.let { if(!allowedPackageValue(parsed,it,emptySet())) errors += "step $index: share_text package invalid"; if(it in RecipeFences.SEND_SURFACES && (parsed.recipeClass!=RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)) errors += "step $index: sharing to a messaging surface requires class C per-action approval" } }
+                "calendar_event" -> if(step.fields["title"].isNullOrBlank() || step.fields["begin_ms"]?.toLongOrNull()==null) errors += "step $index: calendar_event needs title and begin_ms"
+                "dial" -> if(step.fields["number"].isNullOrBlank() || !step.fields["number"].orEmpty().matches(Regex("[0-9+*#]+"))) errors += "step $index: dial number accepts only 0-9+*#"
+                "compose_email" -> if(listOf("to","subject","body").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: compose_email needs to, subject, or body"
+                "create_note" -> if(listOf("text","title").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: create_note needs text or title"
+                "reminder" -> if(step.fields["text"].isNullOrBlank() || (step.fields["due_ms"] != null && step.fields["due_ms"]?.toLongOrNull()==null)) errors += "step $index: reminder needs text and optional integer due_ms"
             }
             if (step.type == "send_message" && (parsed.recipeClass != RecipeClass.C ||
                     !parsed.approvalRequired || !parsed.approvalPerAction))

@@ -26,7 +26,15 @@ private class FakeDevice : RecipeDevice {
     val pointTaps = mutableListOf<Pair<Int,Int>>()
     val longPressed = mutableListOf<String>()
     val toasts = mutableListOf<String>()
+    val notifications = mutableListOf<Pair<String,String>>()
     val clipboard = mutableListOf<String>()
+    val swipes = mutableListOf<List<Any>>()
+    val nodeActions = mutableListOf<Triple<String,String?,String?>>()
+    val globalActions = mutableListOf<String>()
+    val gestures = mutableListOf<Pair<String,Long>>()
+    val pressedKeys = mutableListOf<String>()
+    var apps: List<Pair<String,String>> = listOf("Demo" to "demo.app")
+    var screenshots = 0
     var pasteClipboard = 0
     var onIntentView: ((String, String) -> Unit)? = null
     var tapTextResult = true
@@ -62,9 +70,18 @@ private class FakeDevice : RecipeDevice {
     override suspend fun tapPoint(x: Int, y: Int): Boolean { pointTaps += x to y; return true }
     override suspend fun longPressText(text: String): Boolean { longPressed += text; return true }
     override suspend fun toast(message: String): Boolean { toasts += message; return true }
+    override suspend fun notification(title: String, text: String): Boolean { notifications += title to text; return true }
+    override suspend fun screenshot(): Boolean { screenshots++; return true }
     override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
     override suspend fun pasteFromClipboard(): Boolean { pasteClipboard++; return true }
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
+    override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
+    override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean { nodeActions += Triple(action,text,viewId); return true }
+    override suspend fun globalAction(action:String):Boolean { globalActions += action; return true }
+    override suspend fun gesturePercent(paths:String,durationMs:Long):Boolean { gestures += paths to durationMs; return true }
+    override suspend fun clearFocusedText():Boolean = true
+    override suspend fun pressKey(key:String):Boolean { pressedKeys += key; return key=="enter" }
+    override fun listApps():List<Pair<String,String>> = apps
     override suspend fun tapEditor(hintContains: String?): Boolean = true
     override suspend fun tapSend(): Boolean { sendTaps++; onSend?.invoke(); return true }
     override suspend fun type(text: String): Boolean {
@@ -101,7 +118,8 @@ private class FakeDevice : RecipeDevice {
 private fun node(
     text: String?, flags: Set<String> = emptySet(), viewId: String? = null,
     cls: String = "android.widget.TextView", bounds: RecipeBounds? = null,
-) = RecipeNode(text, viewId, cls, flags, bounds)
+    actions: Set<String> = setOf("click","set_text","scroll_up","ime_enter"),
+) = RecipeNode(text, viewId, cls, flags, bounds, actions)
 
 class RecipeEngineTest {
     private fun executor(
@@ -112,6 +130,99 @@ class RecipeEngineTest {
 
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
+
+    @Test fun everyValidatorTypeIsImportableAndHandledByExecutor() = runBlocking {
+        val samples = linkedMapOf(
+            "toast" to """{"toast":"hello"}""",
+            "notification" to """{"notification":{"title":"Hi","text":"There"}}""",
+            "media_play_from_search" to """{"media_play_from_search":{"package":"com.spotify.music","query":"jazz"}}""",
+            "open_url" to """{"open_url":"https://example.com"}""",
+            "take_picture" to """{"take_picture":true}""",
+            "swipe" to """{"swipe":{"direction":"up"}}""",
+            "screenshot" to """{"screenshot":true}""",
+            "long_press_text" to """{"long_press_text":{"text":"Target"}}""",
+            "clipboard_write" to """{"clipboard_write":{"text":"copied"}}""",
+            "paste_clipboard" to """{"paste_clipboard":{"surface":"com.example.app"}}""",
+            "dismiss_overlay" to """{"dismiss_overlay":{"surface":"com.example.app"}}""",
+            "probe_state" to """{"probe_state":{"surface":"com.example.app"}}""",
+            "node_action" to """{"node_action":{"action":"click","text":"Dismiss"}}""",
+            "global_action" to """{"global_action":{"action":"back"}}""",
+            "gesture" to """{"gesture":{"paths":"10,10>20,20;30,30>40,40","duration_ms":300}}""",
+            "double_tap" to """{"double_tap":{"text":"Dismiss"}}""",
+            "clear_text" to """{"clear_text":true}""",
+            "scroll" to """{"scroll":{"direction":"up"}}""",
+            "press_key" to """{"press_key":{"key":"enter"}}""",
+            "wait_for" to """{"wait_for":{"text":"Dismiss","timeout_ms":500}}""",
+            "read_screen" to """{"read_screen":true}""",
+            "list_apps" to """{"list_apps":true}""",
+            "share_text" to """{"share_text":{"text":"hello"}}""",
+            "calendar_event" to """{"calendar_event":{"title":"Meet","begin_ms":"1000"}}""",
+            "show_alarms" to """{"show_alarms":true}""",
+            "dial" to """{"dial":{"number":"+123"}}""",
+            "compose_email" to """{"compose_email":{"to":"a@example.com"}}""",
+            "create_note" to """{"create_note":{"text":"note"}}""",
+            "reminder" to """{"reminder":{"text":"call","due_ms":"1000"}}""",
+        )
+        assertEquals(RecipeValidator.STEP_TYPES, RecipeImport.executableSteps)
+        assertEquals(RecipeValidator.STEP_TYPES, RecipeExecutor.HANDLED_STEP_TYPES)
+        samples.forEach { (type, stepJson) ->
+            val slug = type.replace('_', '-')
+            val json = """{"name":"step-$slug","version":1,"title":"Step $type","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$stepJson],"verify":[{"manual":"done"}]}"""
+            val imported = RecipeImport.validate(json)
+            assertTrue("$type import rejected: $imported", imported is RecipeImport.Validation.Accepted)
+            val recipe = (imported as RecipeImport.Validation.Accepted).recipe
+            val device = FakeDevice().apply {
+                foreground = "com.example.app"
+                nodes = listOf(node("Dismiss", flags=setOf("clickable")))
+            }
+            val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+            assertFalse("$type returned blocked: ${result.outcome.message}", result.outcome is RecipeOutcome.Blocked)
+            when (type) {
+                "toast" -> assertEquals(listOf("hello"), device.toasts)
+                "notification" -> assertEquals(listOf("Hi" to "There"), device.notifications)
+                "media_play_from_search" -> assertEquals("android.media.action.MEDIA_PLAY_FROM_SEARCH", device.intents.single().first)
+                "open_url" -> assertEquals("https://example.com", device.intents.single().second)
+                "take_picture" -> assertEquals("android.media.action.IMAGE_CAPTURE", device.intents.single().first)
+                "swipe" -> assertEquals(listOf(50.0,75.0,50.0,25.0,300L), device.swipes.single())
+                "screenshot" -> assertEquals(1, device.screenshots)
+                "long_press_text" -> assertEquals(listOf("Target"), device.longPressed)
+                "clipboard_write" -> assertEquals(listOf("copied"), device.clipboard)
+                "paste_clipboard" -> assertEquals(1, device.pasteClipboard)
+                "dismiss_overlay" -> assertEquals(listOf("Dismiss"), device.tappedTexts)
+                "probe_state" -> assertTrue(result.outcome is RecipeOutcome.Verified)
+                "node_action" -> assertEquals("click", device.nodeActions.single().first)
+                "global_action" -> assertEquals(listOf("back"), device.globalActions)
+                "gesture" -> assertEquals(2, device.gestures.single().first.split(';').size)
+                "press_key" -> assertEquals(listOf("enter"), device.pressedKeys)
+                "wait_for", "read_screen", "list_apps" -> assertTrue(result.outcome is RecipeOutcome.Verified)
+                "calendar_event" -> assertEquals("android.intent.action.INSERT",device.intents.single().first)
+                "show_alarms" -> assertEquals("android.intent.action.SHOW_ALARMS",device.intents.single().first)
+                "dial" -> assertEquals("android.intent.action.DIAL",device.intents.single().first)
+                "compose_email" -> assertEquals("android.intent.action.SENDTO",device.intents.single().first)
+            }
+        }
+        val invalids = listOf(
+            """{"toast":"   "}""", """{"open_url":"file:///tmp/a"}""",
+            """{"swipe":{"direction":"diagonal"}}""", """{"long_press_text":{"text":" "}}""",
+            """{"node_action":{"action":"invented","text":"Dismiss"}}""",
+            """{"global_action":{"action":"invented"}}""",
+            """{"gesture":{"paths":"101,0>20,20","duration_ms":10}}""",
+            """{"double_tap":{"x_percent":101,"y_percent":50}}""",
+            """{"scroll":{"direction":"diagonal"}}""",
+            """{"press_key":{"key":"power"}}""",
+            """{"wait_for":{"text":"x","timeout_ms":30001}}""",
+            """{"share_text":{"text":" "}}""",
+            """{"calendar_event":{"title":"","begin_ms":"no"}}""",
+            """{"dial":{"number":"555abc"}}""",
+            """{"compose_email":{}}""",
+            """{"create_note":{}}""",
+            """{"reminder":{"text":""}}""",
+        )
+        invalids.forEach { step ->
+            val json = """{"name":"invalid-step","version":1,"title":"Invalid","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
+            assertTrue("invalid step unexpectedly imported: $step", RecipeImport.validate(json) is RecipeImport.Validation.Rejected)
+        }
+    }
 
     @Test fun macroImportPreservesTextAndMapsInputs() {
         val text=macroFixture()

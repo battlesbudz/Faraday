@@ -2,15 +2,22 @@ package com.battlesbudz.jarvis.v2.recipes
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
+import android.provider.MediaStore
 import io.droidmcp.accessibility.AccessibilityServiceHolder
 import io.droidmcp.accessibility.DroidMcpAccessibilityService
 import io.droidmcp.accessibility.GlobalActionTool
@@ -116,7 +123,8 @@ class MainScreenRecipeDevice(
                         flags = flags,
                         bounds = if (bounds.width() > 0 && bounds.height() > 0)
                             RecipeBounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
-                        else null)
+                        else null,
+                        actions = node.actionList.mapNotNull { ACTION_NAMES[it.id] }.toSet())
                 }
                 for (index in 0 until node.childCount) {
                     val child = try { node.getChild(index) } catch (_: RuntimeException) { null }
@@ -193,8 +201,39 @@ class MainScreenRecipeDevice(
             className = className?.toString().orEmpty(),
             flags = flags,
             bounds = if (bounds.width() > 0 && bounds.height() > 0)
-                RecipeBounds(bounds.left, bounds.top, bounds.right, bounds.bottom) else null)
+                RecipeBounds(bounds.left, bounds.top, bounds.right, bounds.bottom) else null,
+            actions = actionList.mapNotNull { ACTION_NAMES[it.id] }.toSet())
     }
+
+    override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean {
+        val node=findLive { (text==null || it.text==text) && (viewId==null || it.viewId==viewId) } ?: return false
+        return try {
+            if ((action in setOf("scroll_up","scroll_down","scroll_left","scroll_right","show_on_screen","context_click") && Build.VERSION.SDK_INT < 23) ||
+                (action == "set_progress" && Build.VERSION.SDK_INT < 24) ||
+                (action == "move_window" && Build.VERSION.SDK_INT < 26) ||
+                (action in setOf("page_up","page_down","page_left","page_right") && Build.VERSION.SDK_INT < 29) ||
+                (action == "press_and_hold" && Build.VERSION.SDK_INT < 30)) return false
+            val id=ACTION_IDS[action] ?: return false
+            val b=Bundle()
+            when(action){"set_text"->b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,args["text_value"]);"set_selection"->{b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,args["selection_start"]!!.toInt());b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,args["selection_end"]!!.toInt())};"set_progress"->b.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,args["progress_value"]!!.toFloat());"move_window"->{b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVE_WINDOW_X,args["x"]!!.toInt());b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVE_WINDOW_Y,args["y"]!!.toInt())};"next_at_movement_granularity","previous_at_movement_granularity"->b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT,AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER)}
+            node.performAction(id,b)
+        } finally { node.recycle() }
+    }
+
+    override suspend fun globalAction(action:String):Boolean {
+        val svc=service()?:return false
+        val id=when(action){"back"->1;"home"->2;"recents"->3;"notifications"->4;"quick_settings"->5;"power_dialog"->6;"toggle_split_screen"->if(Build.VERSION.SDK_INT>=24)7 else return false;"lock_screen"->if(Build.VERSION.SDK_INT>=28)8 else return false;"take_screenshot"->if(Build.VERSION.SDK_INT>=28)9 else return false;"keycode_headset_hook"->10;"accessibility_button"->if(Build.VERSION.SDK_INT>=30)11 else return false;"accessibility_button_chooser"->if(Build.VERSION.SDK_INT>=30)12 else return false;"accessibility_shortcut"->if(Build.VERSION.SDK_INT>=30)13 else return false;"dismiss_notification_shade"->if(Build.VERSION.SDK_INT>=31)14 else return false;"dpad_up"->if(Build.VERSION.SDK_INT>=33)15 else return false;"dpad_down"->if(Build.VERSION.SDK_INT>=33)16 else return false;"dpad_left"->if(Build.VERSION.SDK_INT>=33)17 else return false;"dpad_right"->if(Build.VERSION.SDK_INT>=33)18 else return false;"dpad_center"->if(Build.VERSION.SDK_INT>=33)19 else return false;else->return false}
+        return svc.performGlobalAction(id)
+    }
+
+    override suspend fun gesturePercent(paths:String,durationMs:Long):Boolean {
+        val svc=service()?:return false;val m=context.resources.displayMetrics;val builder=GestureDescription.Builder()
+        paths.split(';').forEach { s->val ps=s.split('>').map{it.split(',').map(String::toDouble)};val p=Path().apply{moveTo((m.widthPixels*ps[0][0]/100).toFloat(),(m.heightPixels*ps[0][1]/100).toFloat());ps.drop(1).forEach{lineTo((m.widthPixels*it[0]/100).toFloat(),(m.heightPixels*it[1]/100).toFloat())}};builder.addStroke(GestureDescription.StrokeDescription(p,0,durationMs)) }
+        return suspendCancellableCoroutine{c->val sent=svc.dispatchGesture(builder.build(),object:AccessibilityService.GestureResultCallback(){override fun onCompleted(gestureDescription:GestureDescription?){if(c.isActive)c.resume(true)};override fun onCancelled(gestureDescription:GestureDescription?){if(c.isActive)c.resume(false)}},null);if(!sent&&c.isActive)c.resume(false)}
+    }
+    override suspend fun clearFocusedText():Boolean {val n=findLive{"editable" in it.flags && "focused" in it.flags && "password" !in it.flags}?:return false;return try{n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,Bundle().apply{putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,"")})}finally{n.recycle()}}
+    override suspend fun pressKey(key:String):Boolean { if(key!="enter")return false;val n=findLive{"editable" in it.flags && "focused" in it.flags}?:return false;return try{n.performAction(16908372)}finally{n.recycle()} }
+    override fun listApps():List<Pair<String,String>>=try{context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA).mapNotNull{a->if(context.packageManager.getLaunchIntentForPackage(a.packageName)==null)null else context.packageManager.getApplicationLabel(a).toString() to a.packageName}.sortedBy{it.first.lowercase()}.take(200)}catch(_:Exception){emptyList()}
 
     private suspend fun tapNode(match: (RecipeNode) -> Boolean, description: String): Boolean {
         val node = findLive(match) ?: run {
@@ -304,6 +343,55 @@ class MainScreenRecipeDevice(
         Handler(Looper.getMainLooper()).post { android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show() }
         return true
     }
+    override suspend fun notification(title: String, text: String): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            diagnostics("Recipe notification_failed reason=POST_NOTIFICATIONS_not_granted")
+            return false
+        }
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        val channelId = "faraday_recipe"
+        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(channelId) == null)
+            manager.createNotificationChannel(NotificationChannel(channelId, "Faraday", NotificationManager.IMPORTANCE_DEFAULT))
+        return try {
+            val builder = if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(context, channelId) else android.app.Notification.Builder(context)
+            val icon = context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
+            manager.notify((System.currentTimeMillis() and 0x7fffffff).toInt(), builder.setSmallIcon(icon)
+                .setContentTitle(title).setContentText(text).setStyle(android.app.Notification.BigTextStyle().bigText(text)).build())
+            true
+        } catch (failure: Exception) { diagnostics("Recipe notification_failed error=${failure.javaClass.simpleName}"); false }
+    }
+    override suspend fun screenshot(): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val svc = service() ?: return false
+        return suspendCancellableCoroutine { continuation ->
+            try {
+                svc.takeScreenshot(android.view.Display.DEFAULT_DISPLAY, context.mainExecutor,
+                    object : AccessibilityService.TakeScreenshotCallback {
+                        override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                            val bitmap = try { Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace) } catch (_: Exception) { null }
+                            result.hardwareBuffer.close()
+                            val saved = bitmap?.let { image ->
+                                try {
+                                    val values = android.content.ContentValues().apply {
+                                        put(MediaStore.Images.Media.DISPLAY_NAME, "faraday-${System.currentTimeMillis()}.png")
+                                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                                        if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Faraday")
+                                    }
+                                    val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@let false
+                                    context.contentResolver.openOutputStream(uri)?.use { image.compress(Bitmap.CompressFormat.PNG, 100, it) } ?: false
+                                } catch (_: Exception) { false } finally { image.recycle() }
+                            } ?: false
+                            diagnostics("Recipe screenshot saved=$saved")
+                            if (continuation.isActive) continuation.resume(saved)
+                        }
+                        override fun onFailure(errorCode: Int) {
+                            diagnostics("Recipe screenshot_failed code=$errorCode")
+                            if (continuation.isActive) continuation.resume(false)
+                        }
+                    })
+            } catch (_: Exception) { if (continuation.isActive) continuation.resume(false) }
+        }
+    }
     override suspend fun clipboardWrite(text: String): Boolean {
         val clipboard=context.getSystemService(android.content.ClipboardManager::class.java) ?: return false
         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("faraday-macro",text)); return true
@@ -333,8 +421,8 @@ class MainScreenRecipeDevice(
     }
     override suspend fun sendIntent(action:String,data:String?,packageName:String?,extras:Map<String,String>,flags:Int):Boolean {
         if(action !in RecipeFences.INTENT_ACTIONS)return false
-        return try { val intent=Intent(action);if(!data.isNullOrBlank())intent.data=Uri.parse(data);if(!packageName.isNullOrBlank())intent.setPackage(packageName);intent.addFlags(flags or Intent.FLAG_ACTIVITY_NEW_TASK)
-            extras.forEach{(name,encoded)->val split=encoded.indexOf(':');val kind=if(encoded.startsWith("\u0001")&&split>0)encoded.substring(1,split) else "1";val value=if(kind!="1")encoded.substring(split+1) else encoded;when(kind){"2"->intent.putExtra(name,value.toBoolean());"3"->intent.putExtra(name,value.toIntOrNull()?:0);"4"->intent.putExtra(name,value.toLongOrNull()?:0L);"5"->intent.putExtra(name,value.toFloatOrNull()?:0f);"6"->intent.putExtra(name,value.toDoubleOrNull()?:0.0);else->intent.putExtra(name,value)}};context.startActivity(intent);true
+        return try { val intent=Intent(action);if(!data.isNullOrBlank())intent.data=Uri.parse(data);if(!packageName.isNullOrBlank())intent.setPackage(packageName);if(action==Intent.ACTION_SEND)intent.type=extras["android.intent.extra.MIME_TYPE"] ?: "text/plain";intent.addFlags(flags or Intent.FLAG_ACTIVITY_NEW_TASK)
+            extras.forEach{(name,encoded)->if(name!="android.intent.extra.MIME_TYPE"){val split=encoded.indexOf(':');val kind=if(encoded.startsWith("\u0001")&&split>0)encoded.substring(1,split) else "1";val value=if(kind!="1")encoded.substring(split+1) else encoded;when(kind){"2"->intent.putExtra(name,value.toBoolean());"3"->intent.putExtra(name,value.toIntOrNull()?:0);"4"->intent.putExtra(name,value.toLongOrNull()?:0L);"5"->intent.putExtra(name,value.toFloatOrNull()?:0f);"6"->intent.putExtra(name,value.toDoubleOrNull()?:0.0);else->intent.putExtra(name,value)}}};val launch=if(action==Intent.ACTION_SEND && packageName.isNullOrBlank())Intent.createChooser(intent,null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else intent;context.startActivity(launch);true
         }catch(e:Exception){diagnostics("Recipe main_intent_failed action=$action error=${e.javaClass.simpleName}");false}
     }
 
@@ -382,5 +470,8 @@ class MainScreenRecipeDevice(
     private companion object {
         const val MAX_NODES = 300
         const val MAX_DEPTH = 32
+        // Raw public AccessibilityAction IDs keep this route buildable against older compile SDKs; runtime API guards are in nodeAction.
+        val ACTION_IDS=mapOf("click" to 16,"long_click" to 32,"focus" to 1,"clear_focus" to 2,"accessibility_focus" to 64,"clear_accessibility_focus" to 128,"select" to 4,"clear_selection" to 8,"copy" to 16384,"paste" to 32768,"cut" to 65536,"set_text" to 2097152,"scroll_forward" to 4096,"scroll_backward" to 8192,"scroll_up" to 16908344,"scroll_left" to 16908345,"scroll_down" to 16908346,"scroll_right" to 16908347,"expand" to 262144,"collapse" to 524288,"dismiss" to 1048576,"next_at_movement_granularity" to 256,"previous_at_movement_granularity" to 512,"next_html_element" to 1024,"previous_html_element" to 2048,"show_on_screen" to 16908342,"ime_enter" to 16908372,"set_selection" to 131072,"set_progress" to 16908349,"move_window" to 16908354,"page_up" to 16908358,"page_down" to 16908359,"page_left" to 16908360,"page_right" to 16908361,"context_click" to 16908348,"press_and_hold" to 16908362)
+        val ACTION_NAMES=ACTION_IDS.entries.associate{it.value to it.key}
     }
 }

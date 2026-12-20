@@ -14,6 +14,7 @@ data class RecipeNode(
     val className: String,
     val flags: Set<String>,
     val bounds: RecipeBounds? = null,
+    val actions: Set<String> = emptySet(),
 )
 
 data class RecipeObservation(
@@ -56,6 +57,8 @@ interface RecipeDevice {
     suspend fun tapEditor(hintContains: String?): Boolean
     suspend fun tapSend(): Boolean
     suspend fun toast(message: String): Boolean = false
+    suspend fun notification(title: String, text: String): Boolean = false
+    suspend fun screenshot(): Boolean = false
     suspend fun clipboardWrite(text: String): Boolean = false
     suspend fun pasteFromClipboard(): Boolean = false
     suspend fun longPressText(text: String): Boolean = false
@@ -63,6 +66,13 @@ interface RecipeDevice {
     suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean = false
     suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean = false
     suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean = false
+    suspend fun nodeAction(action: String, text: String?, viewId: String?, args: Map<String, String>): Boolean = false
+    suspend fun globalAction(action: String): Boolean = false
+    /** paths grammar: strokes separated by ';', points by '>', each point "x,y" in percent coordinates 0..100. */
+    suspend fun gesturePercent(paths: String, durationMs: Long): Boolean = false
+    suspend fun clearFocusedText(): Boolean = false
+    suspend fun pressKey(key: String): Boolean = false
+    fun listApps(): List<Pair<String, String>> = emptyList()
     suspend fun type(text: String): Boolean
     suspend fun key(key: RecipeKey): Boolean
     suspend fun intentView(packageName: String, uri: String): Boolean
@@ -120,7 +130,19 @@ class RecipeExecutor(
 ) {
     private val evidence = mutableListOf<String>()
 
-    private companion object {
+    internal companion object {
+        /** Imported step dispatch cases; kept equal to the validator and import boundary sets. */
+        val HANDLED_STEP_TYPES = setOf(
+            "toast", "notification", "intent_view", "media_play_from_search", "open_url", "launch_app",
+            "set_timer", "set_alarm", "torch", "ui_click", "take_picture", "swipe", "type_text",
+            "send_message", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
+            "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
+            "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
+            "ui_click_xy_percent", "ui_click_identity",
+            "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+            "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+            "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        )
         /** Spotify chrome/chip labels that are never a search result row. */
         val SPOTIFY_CHROME_TEXTS = setOf(
             "play", "pause", "play playlist", "home", "search", "your library",
@@ -128,12 +150,18 @@ class RecipeExecutor(
             "albums", "podcasts & shows", "profiles", "genres & moods",
             "recent searches", "see all", "more options", "top result", "episodes",
             "cancel", "clear", "back", "close", "not now", "maybe later")
+        val NODE_ACTIONS = setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold")
+        val GLOBAL_ACTIONS = setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center")
+        val PRESS_KEYS = setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")
     }
 
     private fun log(line: String) {
         evidence += line
         evidenceSink("Recipe $line")
     }
+
+    private fun validGesture(paths:String, duration:Long):Boolean = duration in 50..5000 && paths.split(';').let { strokes -> strokes.size in 1..5 && strokes.all { s -> s.split('>').let { pts -> pts.size in 2..50 && pts.all { p -> p.split(',').let { xy -> xy.size==2 && xy.all { it.toDoubleOrNull()?.let { n -> n in 0.0..100.0 }==true } } } } } }
+    private suspend fun swipeForDirection(direction:String):Boolean { val (sx,sy,ex,ey)=when(direction){"up"->listOf(50.0,80.0,50.0,20.0);"down"->listOf(50.0,20.0,50.0,80.0);"left"->listOf(80.0,50.0,20.0,50.0);else->listOf(20.0,50.0,80.0,50.0)}; return device.swipePercent(sx,sy,ex,ey,350) }
 
     suspend fun run(name: String, slots: Map<String, String>): RecipeRunResult {
         evidence.clear()
@@ -143,6 +171,12 @@ class RecipeExecutor(
         if (recipe.status == RecipeStatus.BROKEN)
             return finish(RecipeOutcome.Blocked("Recipe ${recipe.name} is marked broken and is not offered."))
         val recipeErrors = RecipeValidator.validate(recipe)
+        val badAction = recipe.steps.firstOrNull { step ->
+            (step.type == "node_action" && step.fields["action"] !in NODE_ACTIONS) ||
+                (step.type == "global_action" && step.fields["action"] !in GLOBAL_ACTIONS) ||
+                (step.type == "press_key" && step.fields["key"] !in PRESS_KEYS)
+        }
+        if (badAction != null) return finish(RecipeOutcome.Blocked("Unknown ${badAction.type} action/key; nothing ran."))
         if (recipeErrors.isNotEmpty())
             return finish(RecipeOutcome.Failed("Recipe ${recipe.name} failed validation: $recipeErrors"))
         val validated = when (val result = RecipeInputs.validate(recipe, slots)) {
@@ -199,6 +233,100 @@ class RecipeExecutor(
         for ((index, step) in recipe.steps.withIndex()) {
             val fields = step.fields.mapValues { expand(it.value) }
             val outcome = when (step.type) {
+                "toast" -> {
+                    val message = fields["toast"] ?: fields["message"] ?: fields["text"] ?: fields["value"].orEmpty()
+                    if (message.isBlank() || message.length > 500) return RecipeOutcome.Blocked("toast needs non-blank text up to 500 characters.")
+                    if (device.toast(message)) RecipeOutcome.DispatchedUnverified("Toast shown.") else RecipeOutcome.Failed("Toast was not accepted.")
+                }
+                "notification" -> {
+                    val title = fields["title"].orEmpty(); val text = fields["text"] ?: fields["message"].orEmpty()
+                    if (title.isBlank() && text.isBlank()) return RecipeOutcome.Blocked("notification needs a title or text.")
+                    if (listOf(title, text).any { it.length > 500 }) return RecipeOutcome.Blocked("notification fields must be at most 500 characters.")
+                    if (device.notification(title.ifBlank { "Faraday" }, text)) RecipeOutcome.DispatchedUnverified("Notification posted.")
+                    else RecipeOutcome.Failed("Notification could not be posted; check POST_NOTIFICATIONS permission.")
+                }
+                "media_play_from_search" -> {
+                    val pkg=fields["package"].orEmpty(); val query=fields["query"].orEmpty()
+                    if (!RecipeFences.validPackageName(pkg) || query.isBlank() || query.length > 500) return RecipeOutcome.Blocked("media_play_from_search needs a valid package and non-blank query.")
+                    val accepted=device.sendIntent("android.media.action.MEDIA_PLAY_FROM_SEARCH", null, pkg, mapOf("query" to query), 0)
+                    log("imported_step=$index media_play_from_search package=$pkg accepted=$accepted")
+                    if (accepted) RecipeOutcome.DispatchedUnverified("Media search intent dispatched.") else RecipeOutcome.Failed("Media search intent was rejected.")
+                }
+                "open_url" -> {
+                    val raw=fields["url"] ?: fields["value"].orEmpty()
+                    val uri=runCatching { java.net.URI(raw) }.getOrNull()
+                    val pkg=fields["package"]
+                    if (uri == null || uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank() || (pkg != null && !RecipeFences.validPackageName(pkg))) return RecipeOutcome.Blocked("open_url needs an http(s) URL and an optional valid package.")
+                    val accepted=device.sendIntent("android.intent.action.VIEW", raw, pkg, emptyMap(), 0)
+                    if (accepted) RecipeOutcome.DispatchedUnverified("URL open intent dispatched.") else RecipeOutcome.Failed("URL open intent was rejected.")
+                }
+                "take_picture" -> {
+                    val raw=fields["value"]
+                    if (raw != null && raw.lowercase() !in setOf("true", "1")) return RecipeOutcome.Blocked("take_picture accepts only true or an empty object.")
+                    // ACTION_IMAGE_CAPTURE hands control to the camera; capture completion is user/camera controlled.
+                    if (device.sendIntent("android.media.action.IMAGE_CAPTURE", null, null, emptyMap(), 0)) RecipeOutcome.DispatchedUnverified("Camera capture intent dispatched; capture completion is unverified.") else RecipeOutcome.Failed("Camera capture intent was rejected.")
+                }
+                "swipe" -> {
+                    val surface=fields["surface"]
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("swipe surface is not a valid package name.")
+                    if (surface != null && device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("Swipe surface is not foreground.")
+                    val direction=fields["direction"]
+                    val coordinateKeys=listOf("start_x","start_y","end_x","end_y")
+                    val hasCoordinates=coordinateKeys.any { fields[it] != null }
+                    val hasAllCoordinates=coordinateKeys.all { fields[it] != null }
+                    if (hasCoordinates && !hasAllCoordinates) return RecipeOutcome.Blocked("swipe explicit coordinates must include start_x, start_y, end_x, and end_y.")
+                    if (direction != null && direction !in setOf("up","down","left","right")) return RecipeOutcome.Blocked("swipe direction must be up, down, left, or right.")
+                    val coords=if (hasAllCoordinates) coordinateKeys.map { fields.getValue(it).toDoubleOrNull() } else when(direction) {
+                        "up" -> listOf(50.0,75.0,50.0,25.0); "down" -> listOf(50.0,25.0,50.0,75.0)
+                        "left" -> listOf(75.0,50.0,25.0,50.0); "right" -> listOf(25.0,50.0,75.0,50.0); else -> null
+                    }
+                    if (coords == null || coords.any { it == null || it !in 0.0..100.0 }) return RecipeOutcome.Blocked("swipe needs a valid direction or coordinates from 0 to 100.")
+                    val duration=if (fields["duration_ms"] == null) 300L else fields["duration_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("swipe duration_ms must be an integer from 50 to 2000.")
+                    if (duration !in 50..2000) return RecipeOutcome.Blocked("swipe duration_ms must be 50..2000.")
+                    val accepted=device.swipePercent(coords[0]!!,coords[1]!!,coords[2]!!,coords[3]!!,duration)
+                    if (accepted) RecipeOutcome.DispatchedUnverified("Swipe dispatched.") else RecipeOutcome.Failed("Swipe was rejected.")
+                }
+                "screenshot" -> {
+                    val raw=fields["value"]; if(raw!=null&&raw.lowercase() !in setOf("true","1")) return RecipeOutcome.Blocked("screenshot accepts only true or an empty object.")
+                    if(device.screenshot()) RecipeOutcome.Verified("Screenshot capture completed and was saved.") else RecipeOutcome.Failed("Screenshot unavailable; enable the accessibility service and use Android 11 or newer.")
+                }
+                "long_press_text" -> {
+                    val surface=fields["surface"]; val text=fields["target_text"] ?: fields["text"].orEmpty()
+                    if(text.isBlank()) return RecipeOutcome.Blocked("long_press_text needs non-blank text.")
+                    if(surface!=null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("long_press_text surface is not a valid package name.")
+                    if(surface!=null && device.observe()?.foregroundPackage!=surface) return RecipeOutcome.Failed("long_press_text surface is not foreground.")
+                    if(device.longPressText(text)) RecipeOutcome.DispatchedUnverified("Long press dispatched.") else RecipeOutcome.Failed("Long press target was not found or could not be pressed.")
+                }
+                "clipboard_write" -> {
+                    val text=fields["text"] ?: return RecipeOutcome.Blocked("clipboard_write needs a text field.")
+                    if(text.length>10000) return RecipeOutcome.Blocked("clipboard_write text exceeds 10000 characters.")
+                    if(device.clipboardWrite(text)) RecipeOutcome.DispatchedUnverified("Clipboard updated.") else RecipeOutcome.Failed("Clipboard write failed.")
+                }
+                "paste_clipboard" -> {
+                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("paste_clipboard surface is not a valid package name.")
+                    if(surface!=null&&device.observe()?.foregroundPackage!=surface) return RecipeOutcome.Failed("paste_clipboard surface is not foreground.")
+                    if(device.pasteFromClipboard()) RecipeOutcome.DispatchedUnverified("Clipboard paste dispatched.") else RecipeOutcome.Failed("Clipboard paste failed.")
+                }
+                "dismiss_overlay" -> {
+                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("dismiss_overlay surface is not a valid package name.")
+                    val observation=device.observe() ?: return RecipeOutcome.Failed("Could not observe the current overlay.")
+                    if(surface!=null&&observation.foregroundPackage!=surface) return RecipeOutcome.Failed("dismiss_overlay surface is not foreground.")
+                    val labels=setOf("Dismiss","Close","Not now","No thanks","Skip","Cancel","Got it","OK")
+                    val label=observation.nodes.firstOrNull { it.text in labels && "clickable" in it.flags }?.text
+                    val tapped=label!=null && device.tapText(label)
+                    if(tapped) log("imported_step=$index dismiss_overlay route=tap label=$label") else {
+                        val backed=device.key(RecipeKey.BACK); log("imported_step=$index dismiss_overlay route=back accepted=$backed")
+                        if(!backed) return RecipeOutcome.Failed("Overlay dismissal failed: no matching button and BACK was rejected.")
+                    }
+                    RecipeOutcome.DispatchedUnverified("Overlay dismissal dispatched.")
+                }
+                "probe_state" -> {
+                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("probe_state surface is not a valid package name.")
+                    val observation=device.observe() ?: return RecipeOutcome.Failed("Could not observe device state.")
+                    val matches=surface==null || observation.foregroundPackage==surface
+                    log("imported_step=$index probe_state foreground=${observation.foregroundPackage} nodes=${observation.nodes.size} surface_match=$matches")
+                    if(matches) RecipeOutcome.Verified("Observed ${observation.foregroundPackage} with ${observation.nodes.size} nodes.") else RecipeOutcome.Failed("Foreground ${observation.foregroundPackage} did not match $surface.")
+                }
                 "launch_app" -> {
                     val raw = fields["value"] ?: fields["app"] ?: fields["package"].orEmpty()
                     val packageName = RecipeFences.APP_PACKAGES[raw.lowercase()] ?: raw
@@ -348,6 +476,33 @@ class RecipeExecutor(
                     }
                 }
                 "send_message" -> sendMessage(recipe, values + derived)
+                "node_action" -> {
+                    val action=fields["action"].orEmpty(); val target=fields["text"] ?: fields["target_text"]
+                    val view=fields["view_id"]; val surface=fields["surface"]
+                    if (action !in NODE_ACTIONS) return RecipeOutcome.Blocked("Unknown node_action '$action'.")
+                    val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable for node_action.")
+                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("node_action surface is not foreground.")
+                    val match=obs.nodes.firstOrNull { (target == null || it.text==target) && (view==null || it.viewId==view) }
+                        ?: return RecipeOutcome.Failed("node_action target was not found.")
+                    if (action !in match.actions) return RecipeOutcome.Failed("Node does not expose accessibility action '$action'.")
+                    if (device.nodeAction(action,target,view,fields)) RecipeOutcome.DispatchedUnverified("Accessibility node action '$action' dispatched.") else RecipeOutcome.Failed("Accessibility node action '$action' was rejected by the live node.")
+                }
+                "global_action" -> { val a=fields["action"].orEmpty(); if(a !in GLOBAL_ACTIONS) return RecipeOutcome.Blocked("Unknown global_action '$a'."); if(device.globalAction(a)) RecipeOutcome.DispatchedUnverified("Global action '$a' dispatched.") else RecipeOutcome.Failed("Global action '$a' was rejected or unavailable.") }
+                "gesture" -> { val p=fields["paths"].orEmpty(); val ms=fields["duration_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("gesture duration_ms invalid."); if(!validGesture(p,ms)) return RecipeOutcome.Blocked("gesture paths or duration invalid."); if(device.gesturePercent(p,ms)) RecipeOutcome.DispatchedUnverified("Multi-stroke gesture dispatched.") else RecipeOutcome.Failed("Gesture dispatch failed.") }
+                "double_tap" -> { val text=fields["text"] ?: fields["target_text"]; val ok=if(text!=null) device.tapText(text) && device.tapText(text) else { val x=fields["x_percent"]?.toDoubleOrNull()!!; val y=fields["y_percent"]?.toDoubleOrNull()!!; device.tapPercent(x,y) && device.tapPercent(x,y) }; if(ok) RecipeOutcome.DispatchedUnverified("Double tap dispatched.") else RecipeOutcome.Failed("Double tap failed.") }
+                "clear_text" -> { val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("clear_text surface is not foreground."); if(device.clearFocusedText()) RecipeOutcome.DispatchedUnverified("Focused editor cleared.") else RecipeOutcome.Failed("No focused editable field accepted empty text.") }
+                "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("scroll surface is not foreground."); val candidate=obs?.nodes?.firstOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction("scroll_$direction",candidate.text,candidate.viewId,fields); val ok=nodeOk || swipeForDirection(direction); if(ok) RecipeOutcome.DispatchedUnverified("Scroll $direction dispatched${if(nodeOk) " through a scroll node" else " as a swipe"}.") else RecipeOutcome.Failed("Scroll $direction failed.") }
+                "press_key" -> { val k=fields["key"].orEmpty(); if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'."); if(device.pressKey(k)) RecipeOutcome.DispatchedUnverified("Key '$k' dispatched.") else RecipeOutcome.Failed("Key '$k' injection is unsupported by this device route.") }
+                "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
+                "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
+                "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
+                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface.") }; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
+                "calendar_event" -> { val extras=linkedMapOf("title" to fields["title"].orEmpty(),"beginTime" to "\u00014:${fields["begin_ms"]}"); listOf("end_ms" to "endTime","location" to "eventLocation","description" to "description").forEach{(k,v)->fields[k]?.let{extras[v]=if(k=="end_ms")"\u00014:$it" else it}}; fields["all_day"]?.let{extras["allDay"]="\u00012:${it.toBoolean()}"}; val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Calendar event editor opened.") else RecipeOutcome.Failed("Calendar insert intent was rejected.") }
+                "show_alarms" -> if(device.sendIntent("android.intent.action.SHOW_ALARMS",null,null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Alarm list opened.") else RecipeOutcome.Failed("Show alarms intent rejected.")
+                "dial" -> if(device.sendIntent("android.intent.action.DIAL","tel:${fields["number"]}",null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Dialer opened with number; no call placed.") else RecipeOutcome.Failed("Dial intent rejected.")
+                "compose_email" -> { val uri=android.net.Uri.encode(fields["to"].orEmpty()).let{"mailto:$it"}; val extras=mapOf("android.intent.extra.SUBJECT" to fields["subject"].orEmpty(),"android.intent.extra.TEXT" to fields["body"].orEmpty()); if(device.sendIntent("android.intent.action.SENDTO",uri,null,extras,0)) RecipeOutcome.DispatchedUnverified("Email composer opened; message not sent.") else RecipeOutcome.Failed("Email compose intent rejected.") }
+                "create_note" -> { val pkg=fields["package"]; if(pkg!=null && !RecipeFences.validPackageName(pkg)) return RecipeOutcome.Blocked("create_note package has invalid package syntax."); val text=listOfNotNull(fields["title"],fields["text"]).joinToString("\n"); val native=android.os.Build.VERSION.SDK_INT>=34 && device.sendIntent("android.intent.action.CREATE_NOTE",null,pkg,mapOf("android.intent.extra.TEXT" to text),0); val ok=native || (pkg!=null && device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0)); if(ok) RecipeOutcome.DispatchedUnverified("Note intent dispatched.") else RecipeOutcome.Failed("No supported note intent route; ACTION_CREATE_NOTE requires API 34 or a pinned notes package fallback.") }
+                "reminder" -> { val due=fields["due_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("No reminder scheduler/receiver substrate exists in this directory; due_ms is required for calendar fallback."); val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,mapOf("title" to fields["text"].orEmpty(),"beginTime" to "\u00014:$due"),0); if(ok) RecipeOutcome.DispatchedUnverified("Reminder represented as a calendar event because no reminder substrate exists.") else RecipeOutcome.Failed("Calendar fallback for reminder was rejected.") }
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
             }
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
