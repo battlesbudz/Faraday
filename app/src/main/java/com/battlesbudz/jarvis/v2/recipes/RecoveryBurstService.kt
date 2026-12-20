@@ -71,6 +71,12 @@ class RecoveryBurstService : Service() {
                 } catch (failure: Throwable) {
                     error = failure.javaClass.simpleName.ifBlank { "capture_failed" }
                 }
+                val faceCheck = try {
+                    if (photos.isEmpty()) summarizeFaceCheck(emptyList(), 0)
+                    else checkBurstPhotos(dir, photos)
+                } catch (_: Throwable) {
+                    summarizeFaceCheck(photos.map { PhotoFaceResult(it, 0, null) }, 0)
+                }
                 try {
                     result = withTimeout(18_000) {
                         withContext(Dispatchers.IO) { PhoneLocalControls(applicationContext).locationPing() }
@@ -91,6 +97,7 @@ class RecoveryBurstService : Service() {
                         screenOn = result?.screenOn,
                         locked = result?.locked,
                         error = error,
+                        faceCheck = faceCheck,
                     ))
                 }
             } catch (_: Throwable) {
@@ -191,7 +198,9 @@ class RecoveryBurstService : Service() {
             val epoch = intent?.getLongExtra(EXTRA_EPOCH_MS, System.currentTimeMillis()) ?: System.currentTimeMillis()
             val trigger = intent?.getStringExtra(EXTRA_TRIGGER) ?: "wrong_credential"
             val dir = File(recoveryRoot(this), burstDirName(epoch)).apply { mkdirs() }
-            File(dir, "metadata.json").writeText(metadataJson(trigger, epoch, emptyList(), error = error))
+            File(dir, "metadata.json").writeText(metadataJson(
+                trigger, epoch, emptyList(), error = error,
+                faceCheck = summarizeFaceCheck(emptyList(), 0)))
         }
     }
 }
