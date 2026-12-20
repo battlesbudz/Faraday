@@ -112,7 +112,13 @@ class RecipeDoorTest {
             val reply = door.handle("GET", "/recovery/latest", auth, "")
             assertEquals(200, reply.status)
             assertEquals(200L, JSONObject(reply.json).getLong("epoch_ms"))
-            assertEquals(listOf("Recovery door latest served"), lines)
+            assertEquals(
+                listOf(
+                    "Recipe door rejected reason=unauthorized path=/recovery/latest",
+                    "Recovery door latest served",
+                ),
+                lines,
+            )
         } finally { root.deleteRecursively() }
     }
 
