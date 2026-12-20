@@ -154,7 +154,7 @@ object RecipeValidator {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
-        "profile_edit", "run_bundled_script",
+        "profile_edit", "run_bundled_script", "spawn_agent",
         "ask_user", "handle_obstacle", "end_not_done",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
@@ -235,7 +235,7 @@ object RecipeValidator {
             if (step.type == "share_text" && step.fields["package"] in RecipeFences.SEND_SURFACES &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: sharing to a messaging surface requires class C per-action approval"
-            if (step.type in setOf("write_file", "share_file", "settings_set", "profile_edit") &&
+            if (step.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent") &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: ${step.type} requires class C per-action approval"
             if (step.type == "profile_edit") {
@@ -244,6 +244,8 @@ object RecipeValidator {
                 if (field.isNullOrBlank() || value == null) errors += "step $index: profile_edit needs field and value"
                 else ProfileStore.validate(field, value).forEach { errors += "step $index: profile_edit $it" }
             }
+            if (step.type == "spawn_agent")
+                SpawnAgentVerb.validate(step.fields).forEach { errors += "step $index: spawn_agent $it" }
             if (step.type == "run_bundled_script") {
                 val script = step.fields["script"]
                 val input = step.fields["input"]

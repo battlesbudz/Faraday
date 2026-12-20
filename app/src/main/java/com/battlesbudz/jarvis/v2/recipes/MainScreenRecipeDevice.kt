@@ -55,11 +55,14 @@ class RecipeAccessibilityService : DroidMcpAccessibilityService()
 class MainScreenRecipeDevice(
     private val context: Context,
     private val diagnostics: (String) -> Unit = {},
+    private val subAgents: com.battlesbudz.jarvis.v2.agents.SubAgentRegistry? = null,
 ) : RecipeDevice, AutoCloseable {
     private val phoneLocal = PhoneLocalControls(context)
     private val launchApp = LaunchAppTool(context)
     private val openDeepLink = OpenDeepLinkTool(context)
     private val globalAction = GlobalActionTool(context)
+
+    override fun spawnAgent(fields: Map<String, String>): FileVerbResult = SpawnAgentVerb.spawn(subAgents, fields)
 
     private fun service(): DroidMcpAccessibilityService? = AccessibilityServiceHolder.service
 

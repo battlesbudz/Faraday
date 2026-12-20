@@ -21,7 +21,7 @@ object RecipeImport {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
-        "profile_edit", "run_bundled_script",
+        "profile_edit", "run_bundled_script", "spawn_agent",
         "ask_user", "handle_obstacle", "end_not_done",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
@@ -193,6 +193,8 @@ object RecipeImport {
                     if (field.isNullOrBlank() || value == null) errors += "step $index: profile_edit needs field and value"
                     else ProfileStore.validate(field, value).forEach { errors += "step $index: profile_edit $it" }
                 }
+                "spawn_agent" -> SpawnAgentVerb.validate(step.fields)
+                    .forEach { errors += "step $index: spawn_agent $it" }
                 "run_bundled_script" -> {
                     val script = step.fields["script"]
                     if (script.isNullOrBlank()) errors += "step $index: run_bundled_script needs script"
@@ -214,9 +216,9 @@ object RecipeImport {
                     !parsed.approvalRequired || !parsed.approvalPerAction))
                 errors += "step $index: send_message requires class C and required per-action approval"
         }
-        if (parsed.steps.any { it.type in setOf("write_file", "share_file", "settings_set", "profile_edit") } &&
+        if (parsed.steps.any { it.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent") } &&
             (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction))
-            parsed.steps.forEachIndexed { index, step -> if (step.type in setOf("write_file", "share_file", "settings_set", "profile_edit")) errors += "step $index: ${step.type} requires class C per-action approval" }
+            parsed.steps.forEachIndexed { index, step -> if (step.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent")) errors += "step $index: ${step.type} requires class C per-action approval" }
         if (parsed.steps.any { it.type == "send_message" } && parsed.recipeClass != RecipeClass.C)
             errors += "send_message recipes must be class C with required per-action approval"
         if (parsed.steps.any { it.type == "send_message" }) {

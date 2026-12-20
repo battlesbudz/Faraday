@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.recipes
 
 import kotlinx.coroutines.runBlocking
+import com.battlesbudz.jarvis.v2.agents.SubAgentRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,6 +9,7 @@ import org.junit.Test
 
 /** Scriptable fake device: UI-tree observations plus phone-local readbacks. */
 private class FakeDevice : RecipeDevice {
+    val subAgentRegistry = SubAgentRegistry(newId = { "agent-1" })
     var foreground: String = ""
     var nodes: List<RecipeNode> = emptyList()
     var fingerprint: String = "fp1"
@@ -130,6 +132,7 @@ private class FakeDevice : RecipeDevice {
         val matches = if (value.isEmpty()) field !in profile else profile[field] == value
         return if (matches) FileVerbResult(true, "Profile field $field ${if (value.isEmpty()) "removed" else "set"} (read back).") else FileVerbResult(false, "Profile field $field could not be verified.")
     }
+    override fun spawnAgent(fields: Map<String, String>): FileVerbResult = SpawnAgentVerb.spawn(subAgentRegistry, fields)
     override fun shareWorkspaceFile(path: String, packageName: String?): Boolean { workspaceShares += path to packageName; return true }
     override fun brightnessLevel(): Int? = brightnessPercent
     override fun setVolumeLevel(level: Int): Boolean { volume = level.coerceIn(0, volumeCap); return true }
@@ -464,6 +467,45 @@ class RecipeEngineTest {
         assertTrue(executor(d, gate, registry=listOf(share)).run(share.name, emptyMap()).outcome is RecipeOutcome.DispatchedUnverified)
         assertEquals("doc.txt", d.workspaceShares.last().first)
         assertTrue(executor(d, declined, registry=listOf(share)).run(share.name, emptyMap()).outcome is RecipeOutcome.Declined)
+    }
+
+    @Test fun spawnAgentRequiresClassCExactApprovalAndKeepsEvidencePrivate() = runBlocking {
+        fun recipe(cls: RecipeClass = RecipeClass.C, title: String = "Private spawn title", task: String = "Private spawn task") = Recipe(
+            name="spawn-agent", version=1, title="Spawn agent", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=cls == RecipeClass.C, approvalPerAction=cls == RecipeClass.C, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("spawn_agent", mapOf("title" to title, "task" to task,
+                "max_tool_calls" to "12", "max_wall_minutes" to "4", "tool_groups" to "files,ui"))),
+            verify=listOf(RecipeVerify("manual", "done")))
+
+        val device = FakeDevice()
+        var approvedValues: Map<String, String>? = null
+        val approvingGate = RecipeApprovalGate { _, values -> approvedValues = values; true }
+        val run = executor(device, approvingGate, registry=listOf(recipe())).run("spawn-agent", emptyMap())
+        assertTrue(run.outcome is RecipeOutcome.Verified)
+        assertEquals(1, device.subAgentRegistry.activeCount())
+        assertEquals("QUEUED", device.subAgentRegistry.snapshot("agent-1")?.state?.name)
+        assertEquals("Private spawn title", approvedValues!!["spawn_title"])
+        assertEquals("Private spawn task", approvedValues!!["spawn_task"])
+        assertEquals("12", approvedValues!!["spawn_max_tool_calls"])
+        assertEquals("4", approvedValues!!["spawn_max_wall_minutes"])
+        assertEquals("files,ui", approvedValues!!["spawn_tool_groups"])
+        assertFalse(run.evidence.any { "Private spawn title" in it || "Private spawn task" in it })
+
+        val declinedDevice = FakeDevice()
+        val decliningGate = RecipeApprovalGate { _, _ -> false }
+        val declined = executor(declinedDevice, decliningGate, registry=listOf(recipe())).run("spawn-agent", emptyMap())
+        assertTrue(declined.outcome is RecipeOutcome.Declined)
+        assertEquals(0, declinedDevice.subAgentRegistry.activeCount())
+
+        val nonCDevice = FakeDevice()
+        assertTrue(executor(nonCDevice, approvingGate, registry=listOf(recipe(RecipeClass.B)))
+            .run("spawn-agent", emptyMap()).outcome is RecipeOutcome.Failed)
+        assertEquals(0, nonCDevice.subAgentRegistry.activeCount())
+
+        fun importJson(cls: String, approved: Boolean, task: String) = """{"name":"spawn-check","version":1,"title":"Spawn","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approved,"per_action":$approved},"inputs":{},"steps":[{"spawn_agent":{"title":"Agent","task":"$task"}}],"verify":[{"manual":"done"}]}"""
+        assertTrue(RecipeImport.validate(importJson("B", false, "task")) is RecipeImport.Validation.Rejected)
+        assertTrue(RecipeImport.validate(importJson("C", true, " ")) is RecipeImport.Validation.Rejected)
     }
 
     @Test fun settingsSetUsesAllowlistAndReadbacks() = runBlocking {

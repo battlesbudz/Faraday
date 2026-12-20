@@ -48,6 +48,7 @@ class AndroidRecipeSession(
     private val taskLocation: TaskLocationProvider,
     private val screenSize: () -> Triple<Int, Int, Int>,
     private val diagnostics: (String) -> Unit = {},
+    private val subAgents: com.battlesbudz.jarvis.v2.agents.SubAgentRegistry? = null,
 ) : RecipeDevice, AutoCloseable {
     // This operated-display route only exposes snapshot nodes and tap/text
     // injection; it cannot perform AccessibilityNodeInfo actions or inject
@@ -58,6 +59,8 @@ class AndroidRecipeSession(
     private var frameFeed: OperatedFrameFeed? = null
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val textEntry = OperatedTextEntry(injector, AndroidKeyEventMapper)
+
+    override fun spawnAgent(fields: Map<String, String>): FileVerbResult = SpawnAgentVerb.spawn(subAgents, fields)
 
     private fun ensureDisplay(appLabel: String): OperatedDisplayIdentity? {
         identity?.let { return it }

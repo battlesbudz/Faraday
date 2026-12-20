@@ -112,7 +112,7 @@ object VerbCatalog {
         VerbEntry("HistoryRead", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.READ, "base: conversation history", VerbStatus.BUILT, "History exists; not yet a model verb."),
 
         VerbEntry("ScheduleTask", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.WRITE, "branch feature/triggers-scheduling: recipe schedules; base create_reminder tool", VerbStatus.BUILT, "In-app scheduling is on the branch."),
-        VerbEntry("SpawnAgent", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.CONTROL, "partial: branch feature/sub-agents has the spawn registry seam", VerbStatus.MISSING, "No model-visible spawn verb yet; the seam spawns nothing by itself."),
+        VerbEntry("SpawnAgent", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.CONTROL, "branch feature/spawn-agent-verb: spawn_agent recipe step", VerbStatus.BUILT, "Queues a bounded sub-agent in the runtime registry after exact class-C approval of title and task, then reads back that it is queued. No model runner is wired yet, so a queued agent does not start on its own."),
         VerbEntry("SettingsList", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.READ, "branch feature/file-settings-verbs: settings_list step (torch, brightness, volume readbacks)", VerbStatus.BUILT, "Lists only the allowlisted Faraday phone-local settings."),
         VerbEntry("SettingsSet", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.WRITE, "branch feature/file-settings-verbs: settings_set step (allowlist only, class C approval)", VerbStatus.BUILT, "Sets only torch, brightness, or volume, after exact approval. No system secure settings.")
     )

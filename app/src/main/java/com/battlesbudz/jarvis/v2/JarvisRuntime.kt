@@ -278,7 +278,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         serviceProvider = { runCatching { com.battlesbudz.jarvis.v2.memory.AndroidMemoryEmbeddings.embeddingService(applicationContext) }.getOrNull() },
         assetOpener = { applicationContext.assets.open("frontdoor/head_v1.json") })
     /** Decision 19: bounded sub-agent registry (spawn seam, intent gate, interjections, usage meter).
-     * Nothing spawns yet; the spawn verb lands on this seam. Events carry ids/counts only. */
+     * The spawn_agent recipe step queues agents here after class-C approval; no model runner starts them yet. Events carry ids/counts only. */
     internal val subAgents = com.battlesbudz.jarvis.v2.agents.SubAgentRegistry(
         onEvent = { diagnosticRecorder.recordImportant(it) })
     /**
@@ -526,10 +526,11 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         .defaultDisplay.getRealMetrics(metrics)
                     Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
                 },
+                subAgents = subAgents,
                 diagnostics = diagnosticRecorder::recordImportant)
         } else {
             com.battlesbudz.jarvis.v2.recipes.MainScreenRecipeDevice(
-                applicationContext, diagnosticRecorder::recordImportant)
+                applicationContext, subAgents = subAgents, diagnostics = diagnosticRecorder::recordImportant)
         }
         val executor = com.battlesbudz.jarvis.v2.recipes.RecipeExecutor(
             device = device,
