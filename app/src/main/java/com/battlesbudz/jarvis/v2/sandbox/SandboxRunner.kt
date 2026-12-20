@@ -63,9 +63,10 @@ class SandboxRunner(
         }
         var bridge: SandboxPhoneBridgeSession? = null
         try {
-            if (phoneBridgeHandler != null && SandboxSettings.phoneBridgeEnabled(context)) {
+            val handler = phoneBridgeHandler
+            if (handler != null && SandboxSettings.phoneBridgeEnabled(context)) {
                 bridge = runCatching {
-                    SandboxPhoneBridgeSession.start(store.workspaceDir, phoneBridgeHandler, diagnostics)
+                    SandboxPhoneBridgeSession.start(store.workspaceDir, handler, diagnostics)
                 }.getOrNull()
             }
             val runScript = bridge?.let {
