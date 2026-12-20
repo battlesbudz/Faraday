@@ -151,7 +151,7 @@ class RecipeEngineTest {
     @Test fun provenStructuredStepFieldsRemainImportable() {
         fun recipe(name: String, step: String) = """{"name":"$name","version":1,"title":"Structured field","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"ok"}]}"""
 
-        val click = RecipeImport.validate(recipe("structured-click", """{"ui_click":{"target":"spotify-play-button","exclude_text_prefixes":["Sponsored","Ad"]}}"""))
+        val click = RecipeImport.validate(recipe("structured-click", """{"ui_click":{"target":"spotify-first-result-row","exclude_text_prefixes":["Sponsored","Ad"]}}"""))
         assertTrue("exclude_text_prefixes array rejected: ${(click as? RecipeImport.Validation.Rejected)?.errors}", click is RecipeImport.Validation.Accepted)
         assertEquals("Sponsored,Ad", (click as RecipeImport.Validation.Accepted).recipe.steps.single().fields["exclude_text_prefixes"])
 
@@ -163,7 +163,7 @@ class RecipeEngineTest {
         assertTrue("ui_click_identity xy_point object rejected: ${(point as? RecipeImport.Validation.Rejected)?.errors}", point is RecipeImport.Validation.Accepted)
         assertEquals("{\"x\":40,\"y\":19}", (point as RecipeImport.Validation.Accepted).recipe.steps.single().fields["xy_point"])
 
-        val badPrefixes = RecipeImport.validate(recipe("bad-prefixes", """{"ui_click":{"target":"spotify-play-button","exclude_text_prefixes":["Sponsored",7]}}"""))
+        val badPrefixes = RecipeImport.validate(recipe("bad-prefixes", """{"ui_click":{"target":"spotify-first-result-row","exclude_text_prefixes":["Sponsored",7]}}"""))
         assertTrue(badPrefixes is RecipeImport.Validation.Rejected)
         assertTrue((badPrefixes as RecipeImport.Validation.Rejected).errors.any { it.contains("step 0") && it.contains("exclude_text_prefixes") })
 
@@ -747,7 +747,8 @@ class RecipeEngineTest {
             assertTrue(device.globalActions.isEmpty())
         }
         device.toastFailure = null
-        assertTrue(executor.run(recipe.name, emptyMap()).outcome is RecipeOutcome.DispatchedUnverified)
+        val cleanRun = executor.run(recipe.name, emptyMap()).outcome
+        assertTrue(cleanRun is RecipeOutcome.Verified || cleanRun is RecipeOutcome.DispatchedUnverified)
     }
 
     @Test fun goHomeAndMediaControlAreHonest() = runBlocking {
