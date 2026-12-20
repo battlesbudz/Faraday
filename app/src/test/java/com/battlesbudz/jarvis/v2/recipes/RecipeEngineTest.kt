@@ -53,6 +53,9 @@ private class FakeDevice : RecipeDevice {
     var observeCount = 0
     var onObserve: (() -> Unit)? = null
     var observationForegrounds: List<String> = emptyList()
+    var locationPingResult: LocationPingResult? = LocationPingResult(
+        37.4219999, -122.0840575, 4.2f, "gps", 123456789L, 87, true, true, false, true,
+    )
 
     override suspend fun launch(packageName: String): Boolean {
         launched += packageName; foreground = packageName; return true
@@ -72,6 +75,7 @@ private class FakeDevice : RecipeDevice {
     override suspend fun toast(message: String): Boolean { toasts += message; return true }
     override suspend fun notification(title: String, text: String): Boolean { notifications += title to text; return true }
     override suspend fun screenshot(): Boolean { screenshots++; return true }
+    override suspend fun locationPing(): LocationPingResult? = locationPingResult
     override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
     override suspend fun pasteFromClipboard(): Boolean { pasteClipboard++; return true }
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
@@ -140,6 +144,7 @@ class RecipeEngineTest {
             "take_picture" to """{"take_picture":true}""",
             "swipe" to """{"swipe":{"direction":"up"}}""",
             "screenshot" to """{"screenshot":true}""",
+            "get_location" to """{"get_location":true}""",
             "long_press_text" to """{"long_press_text":{"text":"Target"}}""",
             "clipboard_write" to """{"clipboard_write":{"text":"copied"}}""",
             "paste_clipboard" to """{"paste_clipboard":{"surface":"com.example.app"}}""",
@@ -185,6 +190,13 @@ class RecipeEngineTest {
                 "take_picture" -> assertEquals(listOf("android.media.action.IMAGE_CAPTURE"), device.intents.map { it.first })
                 "swipe" -> assertEquals(listOf(listOf(50.0,75.0,50.0,25.0,300L)), device.swipes)
                 "screenshot" -> assertEquals(1, device.screenshots)
+                "get_location" -> {
+                    assertTrue(result.outcome is RecipeOutcome.Verified)
+                    assertTrue(result.outcome.message.contains("lat=37.422000"))
+                    assertTrue(result.outcome.message.contains("lon=-122.084058"))
+                    assertTrue(result.outcome.message.contains("battery_percent=87"))
+                    assertTrue(result.evidence.any { it.contains("imported_step=0 get_location location lat=37.422000") })
+                }
                 "long_press_text" -> assertEquals(listOf("Target"), device.longPressed)
                 "clipboard_write" -> assertEquals(listOf("copied"), device.clipboard)
                 "paste_clipboard" -> assertEquals(1, device.pasteClipboard)
@@ -222,6 +234,15 @@ class RecipeEngineTest {
             val json = """{"name":"invalid-step","version":1,"title":"Invalid","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
             assertTrue("invalid step unexpectedly imported: $step", RecipeImport.validate(json) is RecipeImport.Validation.Rejected)
         }
+    }
+
+    @Test fun getLocationWithoutPermissionIsBlocked() = runBlocking {
+        val json = """{"name":"location-ping","version":1,"title":"Location ping","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"get_location":true}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice().apply { locationPingResult = LocationPingResult(null, null, null, null, null, 50, false, true, false, false) }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Blocked)
+        assertTrue(result.outcome.message.contains("permission", ignoreCase = true))
     }
 
     @Test fun macroImportPreservesTextAndMapsInputs() {
