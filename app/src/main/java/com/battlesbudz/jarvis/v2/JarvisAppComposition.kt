@@ -13,7 +13,7 @@ import com.battlesbudz.jarvis.v2.voice.MicrophoneHandoff
 /** Compatibility composition boundary for the established JarvisApp entrypoint/test ABI. */
 @Composable
 internal fun WithPipelineDiagnostics(
-    content: @Composable (AndroidPipelineBenchmarkStore, CallEvidenceActions, CodeDestinationAccess) -> Unit,
+    content: @Composable (AndroidPipelineBenchmarkStore, CallEvidenceActions, CodeDestinationAccess, (String) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
     val runtime = remember(context) { JarvisRuntime.get(context) }
@@ -42,5 +42,5 @@ internal fun WithPipelineDiagnostics(
             engineAccessProvider = { runtime.codeEngineAccess },
         )
     }
-    content(runtime.pipelineBenchmarkStore, callEvidence, codeAccess)
+    content(runtime.pipelineBenchmarkStore, callEvidence, codeAccess, runtime.diagnosticRecorder::recordImportant)
 }

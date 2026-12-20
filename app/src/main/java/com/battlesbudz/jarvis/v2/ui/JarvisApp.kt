@@ -78,7 +78,7 @@ fun JarvisApp(
     onConnectMcpServer: (String, String, String, (String) -> Unit) -> Unit = { _, _, _, done -> done("MCP setup is unavailable right now.") },
     onRecipeDoorChanged: () -> Unit = {},
 ) {
-    WithPipelineDiagnostics { benchmarkStore, callEvidence, codeAccess ->
+    WithPipelineDiagnostics { benchmarkStore, callEvidence, codeAccess, recordDiagnostic ->
         val setup = rememberModelSetupState(store, ModelSetupActions(
             select = onSelectModel, delete = onDeleteModel, test = onRunModelSmokeTest,
             download = onDownloadGemma, pauseDownload = onCancelModelDownload,
@@ -285,6 +285,7 @@ fun JarvisApp(
                                             callEvidenceActions = callEvidence,
                                             onOpenCodeProjects = { showingCodePicker = true },
                                             onRecipeDoorChanged = onRecipeDoorChanged,
+                                            recordDiagnostic = recordDiagnostic,
                                         )
                                     }
                                 }

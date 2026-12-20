@@ -35,7 +35,6 @@ import com.battlesbudz.jarvis.v2.privilege.PairingSetupController
 import com.battlesbudz.jarvis.v2.privilege.PairingSetupState
 import com.battlesbudz.jarvis.v2.privilege.PairingWizardFlow
 import com.battlesbudz.jarvis.v2.privilege.PairingWizardSystemState
-import com.battlesbudz.jarvis.v2.JarvisRuntime
 import com.battlesbudz.jarvis.v2.display.AndroidOperatedDisplayCheckPort
 import com.battlesbudz.jarvis.v2.display.OperatedDisplayCheck
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +44,11 @@ import kotlinx.coroutines.withContext
 
 /** User-facing pairing and revocation controls for the A1 helper. */
 @Composable
-internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetupController? = null) {
+internal fun AppControlPairingSection(
+    enabled: Boolean,
+    controller: PairingSetupController? = null,
+    recordDiagnostic: (String) -> Unit = {},
+) {
     val context = LocalContext.current
     val pairing = controller ?: remember { PairingSetupController.get(context) }
     val state by pairing.state.collectAsState()
@@ -100,13 +103,12 @@ internal fun AppControlPairingSection(enabled: Boolean, controller: PairingSetup
         if (!piece0Running) {
             piece0Running = true
             piece0Lines = listOf("Operated display check running…")
-            val runtime = JarvisRuntime.get(context)
             piece0Scope.launch {
                 val outcome = withContext(Dispatchers.IO) {
                     OperatedDisplayCheck(AndroidOperatedDisplayCheckPort(
                         context = context.applicationContext,
                         pairingConnectedValue = status.present,
-                        record = runtime.diagnosticRecorder::recordImportant,
+                        record = recordDiagnostic,
                     )).run()
                 }
                 piece0Lines = outcome.lines
