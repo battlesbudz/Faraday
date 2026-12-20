@@ -11,13 +11,29 @@ import org.json.JSONObject
  * Secrets never appear here: authentication travels only in HTTP headers,
  * supplied by the transport layer from the credential store.
  */
+data class McpToolAnnotations(
+    val title: String? = null,
+    val readOnlyHint: Boolean = false,
+    val destructiveHint: Boolean = true,
+    val idempotentHint: Boolean = false,
+    val openWorldHint: Boolean = true
+)
+
+enum class McpApprovalClass { READ_ONLY, NEEDS_APPROVAL }
+
 data class McpTool(
     val name: String,
     val description: String,
     val inputSchemaJson: String,
     val scopes: Set<String>,
-    val pricing: ProviderPricing
+    val pricing: ProviderPricing,
+    val annotations: McpToolAnnotations = McpToolAnnotations()
 )
+
+/** Unknown and unannotated tools stay behind approval. */
+fun McpTool.approvalClass(): McpApprovalClass =
+    if (annotations.readOnlyHint && !annotations.destructiveHint) McpApprovalClass.READ_ONLY
+    else McpApprovalClass.NEEDS_APPROVAL
 
 object McpProtocol {
     const val JSONRPC = "2.0"
@@ -126,12 +142,24 @@ object McpProtocol {
                 // Absent or unrecognized: UNKNOWN. Never presented as free.
                 else -> ProviderPricing.UNKNOWN
             }
+            val rawAnnotations = tool.optJSONObject("annotations")
+            fun booleanHint(name: String, default: Boolean): Boolean =
+                (rawAnnotations?.opt(name) as? Boolean) ?: default
+            val title = rawAnnotations?.optString("title", "")?.trim()
+                ?.takeIf { it.isNotBlank() }?.take(128)
             parsed += McpTool(
                 name = name,
                 description = tool.optString("description", ""),
                 inputSchemaJson = tool.optJSONObject("inputSchema")?.toString() ?: "{}",
                 scopes = scopes,
-                pricing = pricing
+                pricing = pricing,
+                annotations = McpToolAnnotations(
+                    title = title,
+                    readOnlyHint = booleanHint("readOnlyHint", false),
+                    destructiveHint = booleanHint("destructiveHint", true),
+                    idempotentHint = booleanHint("idempotentHint", false),
+                    openWorldHint = booleanHint("openWorldHint", true)
+                )
             )
         }
         val nextCursor = result.optString("nextCursor", "").ifBlank { null }
@@ -244,7 +272,7 @@ object McpProtocol {
     fun toolListHash(tools: List<McpTool>): String {
         val canonical = tools.sortedBy { it.name }.joinToString("\n") { tool ->
             "${tool.name}\n${tool.description}\n${canonicalSchema(tool.inputSchemaJson)}\n" +
-                "${tool.scopes.sorted().joinToString(",")}\n${tool.pricing}"
+                "${tool.scopes.sorted().joinToString(",")}\n${tool.pricing}\n${tool.annotations}"
         }
         return schemaHash(canonical)
     }

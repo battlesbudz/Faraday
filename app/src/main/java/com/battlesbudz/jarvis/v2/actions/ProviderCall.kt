@@ -20,7 +20,9 @@ package com.battlesbudz.jarvis.v2.actions
 data class ProviderCall(
     val provider: ProviderId,
     val functionId: String,
-    val arguments: Map<String, Any?> = emptyMap()
+    val arguments: Map<String, Any?> = emptyMap(),
+    /** Set only after the user approved this exact call; never stored or pre-granted. */
+    val userApproved: Boolean = false
 )
 
 enum class ProviderErrorCode {
@@ -144,6 +146,12 @@ class ProviderDispatcher(
                 summary = "Call '${meta.displayName}' on '${call.provider.id}'.",
                 priceNote = "This is a paid operation. Confirm explicitly before any charge.")
         }
+        if (meta.needsApproval && !call.userApproved) {
+            val serverName = mcp.status(call.provider.id)?.config?.name ?: call.provider.id
+            return ProviderCallResult.NeedsUserInteraction(
+                "'${call.functionId}' on '$serverName' can change, send, or delete data and needs approval.",
+                "Approve")
+        }
         val convertedArgs = when (val conversion =
             AppFunctionTypeConverter.convertArguments(meta.parameters, call.arguments)) {
             is TypeConversion.Error -> return ProviderCallResult.TypedError(
@@ -223,14 +231,16 @@ class ProviderDispatcher(
         val scopes: Set<String>,
         val pricing: ProviderPricing,
         /** MCP tools need explicit per-tool enablement; discovered AppFunctions are enabled. */
-        val enabled: Boolean
+        val enabled: Boolean,
+        /** MCP writes need per-call approval; AppFunctions keep platform consent. */
+        val needsApproval: Boolean
     )
 
     private fun lookupMeta(call: ProviderCall): ProviderFunctionMeta? = when (call.provider.kind) {
         ProviderKind.APP_FUNCTIONS -> {
             val metadata = appFunctions.metadataFor(call.provider, call.functionId) ?: return null
             ProviderFunctionMeta(metadata.providerId, metadata.displayName, metadata.parameters,
-                metadata.scopes, metadata.pricing, enabled = true)
+                metadata.scopes, metadata.pricing, enabled = true, needsApproval = false)
         }
         ProviderKind.MCP -> {
             val tool = mcp.toolsFor(call.provider.id).firstOrNull { it.name == call.functionId } ?: return null
@@ -240,7 +250,8 @@ class ProviderDispatcher(
             ProviderFunctionMeta(call.provider, tool.description.ifBlank { tool.name },
                 AppFunctionType.Obj(emptyMap(), additionalProperties = true),
                 tool.scopes.map { ProviderWireNames.scopedName(call.provider, it) }.toSet(),
-                tool.pricing, enabled = tool.name in mcp.enabledToolsFor(call.provider.id))
+                tool.pricing, enabled = tool.name in mcp.enabledToolsFor(call.provider.id),
+                needsApproval = tool.approvalClass() == McpApprovalClass.NEEDS_APPROVAL)
         }
     }
 
