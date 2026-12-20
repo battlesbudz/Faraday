@@ -41,6 +41,14 @@ object PrivilegeHelperMain {
         val context = ShellContext.create()
         val backend = ShellPrivilegeBackend(context, packageName, appUid)
         val binder = object : IPrivilegeHelper.Stub() {
+            override fun runShellCommand(command: String, timeoutMs: Int): String = try {
+                val result = ShellCommandPolicy.run(command, timeoutMs)
+                org.json.JSONObject().put("exitCode", result.exitCode).put("stdout", result.stdout)
+                    .put("stderr", result.stderr).put("timedOut", result.timedOut).put("truncated", result.truncated).toString()
+            } catch (t: Throwable) {
+                org.json.JSONObject().put("exitCode", -1).put("stdout", "")
+                    .put("stderr", t.message ?: t.javaClass.simpleName).put("timedOut", false).put("truncated", false).toString()
+            }
             override fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int) = backend.createVirtualDisplay(name, width, height, densityDpi)
             override fun releaseVirtualDisplay(displayId: Int) = backend.releaseVirtualDisplay(displayId)
             override fun enableAccessibilityService(component: String) = backend.enableAccessibilityService(component)

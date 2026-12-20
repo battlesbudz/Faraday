@@ -18,6 +18,9 @@ import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityNodeInfo
 import android.provider.MediaStore
+import com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper
+import com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState
+import com.battlesbudz.jarvis.v2.privilege.ShellCommandResult
 import io.droidmcp.accessibility.AccessibilityServiceHolder
 import io.droidmcp.accessibility.DroidMcpAccessibilityService
 import io.droidmcp.accessibility.GlobalActionTool
@@ -56,6 +59,22 @@ class MainScreenRecipeDevice(
     private val context: Context,
     private val diagnostics: (String) -> Unit = {},
 ) : RecipeDevice, AutoCloseable {
+    override fun isLocked(): Boolean? = try {
+        context.getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked
+    } catch (_: Throwable) { null }
+
+    override suspend fun runShellCommand(command: String, timeoutMs: Int): ShellCommandResult {
+        return try {
+            val binder = PrivilegeHandoffState.helper.get() ?: return ShellCommandResult(-1, "", "helper unavailable")
+            val raw = IPrivilegeHelper.Stub.asInterface(binder).runShellCommand(command, timeoutMs)
+            val json = JSONObject(raw)
+            ShellCommandResult(json.optInt("exitCode", -1), json.optString("stdout", ""),
+                json.optString("stderr", "malformed helper response"), json.optBoolean("timedOut", false),
+                json.optBoolean("truncated", false))
+        } catch (t: Throwable) {
+            ShellCommandResult(-1, "", t.message ?: "helper unavailable")
+        }
+    }
     private val phoneLocal = PhoneLocalControls(context)
     private val launchApp = LaunchAppTool(context)
     private val openDeepLink = OpenDeepLinkTool(context)

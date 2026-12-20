@@ -20,10 +20,11 @@ import kotlin.concurrent.thread
  * later picks recipe+slots in-process through the same executor.
  *
  * The door is recipe-shaped only. It never exposes generic droid-mcp
- * tools, shell, or arbitrary intents: every request names a registry
+ * tools or a raw shell endpoint. The shell step can run only inside an
+ * approved class-C recipe: every request names a registry
  * recipe and fills its declared slots, and the executor's fences and
- * class A/B/C gates (class C exact recipient + exact text approval on
- * the durable card, every run) apply unchanged.
+ * class A/B/C gates apply unchanged (class C actions require exact
+ * per-action approval, including the exact shell command when present).
  *
  * Wire shape mirrors the proven MacroDroid router replies:
  *   POST /recipe  {"recipe":"flashlight","slots":{"state":"on"},

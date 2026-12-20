@@ -1,6 +1,9 @@
 package com.battlesbudz.jarvis.v2.recipes
 
+import com.battlesbudz.jarvis.v2.privilege.ShellCommandPolicy
+import com.battlesbudz.jarvis.v2.privilege.ShellCommandResult
 import kotlinx.coroutines.delay
+import java.security.MessageDigest
 
 private const val SYNTHETIC_ROW_BODY_TAP_FLAG = "synthetic_row_body_tap"
 
@@ -48,6 +51,10 @@ data class BrightnessResult(val dispatched: Boolean, val percentAfter: Int?, val
  * drive the same state machines against a fake.
  */
 interface RecipeDevice {
+    /** null means this route has no lock-state signal; true always blocks shell execution. */
+    fun isLocked(): Boolean? = null
+    suspend fun runShellCommand(command: String, timeoutMs: Int): ShellCommandResult =
+        ShellCommandResult(-1, "", "helper unavailable")
     suspend fun launch(packageName: String): Boolean
     suspend fun observe(): RecipeObservation?
     suspend fun tapText(text: String): Boolean
@@ -135,7 +142,7 @@ class RecipeExecutor(
         val HANDLED_STEP_TYPES = setOf(
             "toast", "notification", "intent_view", "media_play_from_search", "open_url", "launch_app",
             "set_timer", "set_alarm", "torch", "ui_click", "take_picture", "swipe", "type_text",
-            "send_message", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
+            "send_message", "shell_command", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity",
@@ -186,7 +193,7 @@ class RecipeExecutor(
         val values = validated.values
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, values)}")
-        if (recipe.recipeClass == RecipeClass.C && approvals == null)
+        if (recipe.recipeClass == RecipeClass.C && approvals == null && recipe.steps.none { it.type == "shell_command" })
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
         val outcome = try {
@@ -224,6 +231,12 @@ class RecipeExecutor(
     private suspend fun executeImported(
         recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
     ): RecipeOutcome {
+        if (recipe.steps.any { it.type == "shell_command" } && recipe.steps.any { it.type == "send_message" }) {
+            val command = recipe.steps.first { it.type == "shell_command" }.fields["command"] ?: ""
+            val flags = ShellCommandPolicy.irreversibleFlags(command)
+            log("shell_command exitCode=-1 timedOut=false truncated=false flags=$flags status=blocked reason=mixed_send_message")
+            return RecipeOutcome.Blocked("Recipes combining shell_command and send_message are blocked.")
+        }
         if (recipe.steps.any { it.type == "send_message" })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
@@ -476,6 +489,61 @@ class RecipeExecutor(
                     }
                 }
                 "send_message" -> sendMessage(recipe, values + derived)
+                "shell_command" -> {
+                    val command = fields["command"] ?: fields["value"].orEmpty()
+                    val timeoutRaw = fields["timeout_ms"]
+                    val parsedTimeout = timeoutRaw?.toIntOrNull()
+                    val timeout = if (timeoutRaw == null) ShellCommandPolicy.DEFAULT_TIMEOUT_MS else parsedTimeout ?: -1
+                    val flags = ShellCommandPolicy.irreversibleFlags(command)
+                    val hash = MessageDigest.getInstance("SHA-256").digest(command.toByteArray()).take(6)
+                        .joinToString("") { "%02x".format(it) }
+                    fun safeOutput(value: String): String {
+                        val redacted = ShellCommandPolicy.redact(value)
+                        return if (redacted.length > 4000) redacted.take(4000) + " [TRUNCATED]" else redacted
+                    }
+                    fun audit(code: Int, timedOut: Boolean, truncated: Boolean, status: String, out: String = "", err: String = "") {
+                        log("shell_command exitCode=$code timedOut=$timedOut truncated=$truncated flags=$flags status=$status command_chars=${command.length} command_sha256_12=$hash stdout=${safeOutput(out)} stderr=${safeOutput(err)}")
+                    }
+                    if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) {
+                        audit(-1, false, false, "blocked_class_or_approval")
+                        return RecipeOutcome.Blocked("shell_command requires class C and per-action approval.")
+                    }
+                    if (timeout < 0) {
+                        audit(-1, false, false, "blocked_invalid_timeout", err = "timeout_ms must be an integer")
+                        return RecipeOutcome.Blocked("shell_command timeout_ms must be an integer.")
+                    }
+                    ShellCommandPolicy.invalidReason(command, timeout)?.let {
+                        audit(-1, false, false, "blocked_invalid_input", err = it)
+                        return RecipeOutcome.Blocked("shell_command invalid input: $it")
+                    }
+                    if (device.isLocked() == true) {
+                        audit(-1, false, false, "blocked_locked", err = "device locked")
+                        return RecipeOutcome.Blocked("Shell commands are blocked while the device is locked.")
+                    }
+                    val gate = approvals
+                    if (gate == null) {
+                        audit(-1, false, false, "blocked_no_approval_gate")
+                        return RecipeOutcome.Blocked("shell_command requires exact Battles approval; no approval gate is installed.")
+                    }
+                    val approvalValues = values + derived + mapOf(
+                        "shell_command" to command, "shell_timeout_ms" to timeout.toString(),
+                        "shell_irreversible_flags" to flags.joinToString(", ").ifBlank { "none" })
+                    if (!gate.awaitApproval(recipe, approvalValues)) {
+                        audit(-1, false, false, "declined")
+                        return RecipeOutcome.Declined("Battles declined the shell command.")
+                    }
+                    if (device.isLocked() == true) {
+                        audit(-1, false, false, "blocked_locked_after_approval", err = "device locked")
+                        return RecipeOutcome.Blocked("Shell commands are blocked while the device is locked.")
+                    }
+                    val result = try { device.runShellCommand(command, timeout) }
+                    catch (t: Throwable) { ShellCommandResult(-1, "", t.message ?: "helper unavailable") }
+                    val stdout = safeOutput(result.stdout); val stderr = safeOutput(result.stderr)
+                    audit(result.exitCode, result.timedOut, result.truncated, "executed", stdout, stderr)
+                    if (result.exitCode == 0 && !result.timedOut)
+                        RecipeOutcome.Verified("Shell command exited 0. stdout: $stdout")
+                    else RecipeOutcome.Failed("Shell command failed (exitCode=${result.exitCode}, timedOut=${result.timedOut}). stderr: $stderr stdout: $stdout")
+                }
                 "node_action" -> {
                     val action=fields["action"].orEmpty(); val target=fields["text"] ?: fields["target_text"]
                     val view=fields["view_id"]; val surface=fields["surface"]

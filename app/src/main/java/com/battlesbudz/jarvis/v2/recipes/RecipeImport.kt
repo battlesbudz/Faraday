@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.recipes
 
 import android.content.Context
 import org.json.JSONObject
+import com.battlesbudz.jarvis.v2.privilege.ShellCommandPolicy
 import java.io.File
 
 /** Validated import boundary for portable registry JSON recipe files. */
@@ -19,7 +20,7 @@ object RecipeImport {
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "shell_command",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -48,6 +49,18 @@ object RecipeImport {
                     val seconds = (step.fields["value"] ?: step.fields["seconds"])?.toDoubleOrNull()
                     if (seconds == null || seconds < 0 || seconds > 30)
                         errors += "step $index: wait_seconds must be between 0 and 30"
+                }
+                "shell_command" -> {
+                    val command = step.fields["command"] ?: step.fields["value"]
+                    if (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)
+                        errors += "step $index: shell_command requires class C and required per-action approval"
+                    if (command.isNullOrBlank()) errors += "step $index: shell_command needs a non-blank command"
+                    else if (!Regex("\\{[a-z][a-z0-9_]*}").containsMatchIn(command) && ShellCommandPolicy.invalidReason(command, ShellCommandPolicy.DEFAULT_TIMEOUT_MS) != null)
+                        errors += "step $index: shell_command command is outside policy bounds"
+                    val timeout = step.fields["timeout_ms"]
+                    if (timeout != null && !timeout.matches(Regex("\\{[a-z][a-z0-9_]*}")) &&
+                        timeout.toIntOrNull()?.let { it in ShellCommandPolicy.MIN_TIMEOUT_MS..ShellCommandPolicy.MAX_TIMEOUT_MS } != true)
+                        errors += "step $index: shell_command timeout_ms is outside policy bounds"
                 }
                 "set_timer" -> {
                     val raw = step.fields["value"] ?: step.fields["seconds"]

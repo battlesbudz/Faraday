@@ -13,8 +13,8 @@ import java.security.MessageDigest
  * A recipe is data: name, side-effect class, typed inputs, an allowlisted
  * step list and how success is proven. Gemma only picks a recipe and fills
  * its slots; Kotlin validates everything and the deterministic executor
- * runs the state machine. There is deliberately no shell step and no
- * arbitrary-HTTP step.
+ * runs the state machine. The Battles 2026-12-20 decision 1 shell step is
+ * class-C only and requires exact per-action approval before every run.
  */
 enum class RecipeClass { A, B, C }
 enum class RecipeStatus { DRAFT, PROVEN, BROKEN }
@@ -152,7 +152,7 @@ object RecipeValidator {
         "write_audit", "ui_click_xy_percent", "ui_click_identity",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "shell_command",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
     val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
@@ -223,6 +223,17 @@ object RecipeValidator {
                 errors += "step $index: media_play_from_search needs package and query strings"
             if (step.type == "send_message" && recipe.recipeClass != RecipeClass.C)
                 errors += "step $index: send_message is class C only"
+            if (step.type == "shell_command") {
+                if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                    errors += "step $index: shell_command requires class C and required per-action approval"
+                val command = step.fields["command"] ?: step.fields["value"]
+                if (command.isNullOrBlank()) errors += "step $index: shell_command needs a non-blank command"
+                else if (!PLACEHOLDER_RE.containsMatchIn(command) && com.battlesbudz.jarvis.v2.privilege.ShellCommandPolicy.invalidReason(command, com.battlesbudz.jarvis.v2.privilege.ShellCommandPolicy.DEFAULT_TIMEOUT_MS) != null)
+                    errors += "step $index: shell_command command is outside policy bounds"
+                val timeout = step.fields["timeout_ms"]
+                if (timeout != null && !timeout.matches(PLACEHOLDER_RE) && timeout.toIntOrNull()?.let { it in com.battlesbudz.jarvis.v2.privilege.ShellCommandPolicy.MIN_TIMEOUT_MS..com.battlesbudz.jarvis.v2.privilege.ShellCommandPolicy.MAX_TIMEOUT_MS } != true)
+                    errors += "step $index: shell_command timeout_ms is outside policy bounds"
+            }
             if (step.type == "node_action" && step.fields["action"] !in setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold"))
                 errors += "step $index: node_action has an unknown action"
             if (step.type == "global_action" && step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center"))
