@@ -153,6 +153,7 @@ object RecipeValidator {
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
     val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
@@ -232,6 +233,30 @@ object RecipeValidator {
             if (step.type == "share_text" && step.fields["package"] in RecipeFences.SEND_SURFACES &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: sharing to a messaging surface requires class C per-action approval"
+            if (step.type in setOf("write_file", "share_file", "settings_set") &&
+                (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
+                errors += "step $index: ${step.type} requires class C per-action approval"
+            val path = step.fields["path"]
+            val literalPath = path?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+            if (step.type in setOf("read_file", "write_file", "share_file")) {
+                if (path.isNullOrBlank()) errors += "step $index: ${step.type} needs a non-blank path"
+                if (literalPath != null && (WorkspaceFiles.isSecretName(literalPath) || literalPath.startsWith("/") || literalPath.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(literalPath) || literalPath.split('/').any { it == ".." }))
+                    errors += "step $index: ${step.type} path is not allowed"
+            }
+            if (step.type == "write_file" && (step.fields["text"] == null || step.fields["text"]!!.length > WorkspaceFiles.MAX_WRITE_CHARS))
+                errors += "step $index: write_file needs text up to ${WorkspaceFiles.MAX_WRITE_CHARS} characters"
+            if (step.type == "search_files") {
+                val query = step.fields["query"]
+                if (query.isNullOrBlank() || query.length > 200) errors += "step $index: search_files needs a non-blank query up to 200 characters"
+                val subPath = step.fields["path"]?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+                if (subPath != null && (WorkspaceFiles.isSecretName(subPath) || subPath.startsWith("/") || subPath.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(subPath) || subPath.split('/').any { it == ".." }))
+                    errors += "step $index: search_files path is not allowed"
+            }
+            if (step.type == "settings_set") {
+                val setting = step.fields["setting"]
+                if (setting.isNullOrBlank() || (!setting.startsWith("{") && setting !in FaradaySettings.NAMES)) errors += "step $index: settings_set setting is not allowlisted"
+                if (step.fields["value"] == null) errors += "step $index: settings_set needs a value"
+            }
             placeholders(step.fields.values).forEach { placeholder ->
                 if (placeholder !in declared)
                     errors += "step $index: placeholder {$placeholder} is not a declared input"

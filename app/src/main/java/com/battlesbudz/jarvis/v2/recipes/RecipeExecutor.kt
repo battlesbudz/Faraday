@@ -86,6 +86,12 @@ interface RecipeDevice {
     fun goHome(): Boolean
     fun mainForegroundPackage(): String?
     fun launcherPackage(): String?
+    fun readWorkspaceFile(path: String): FileVerbResult = FileVerbResult(false, "File reading is not available on this device route.")
+    fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult = FileVerbResult(false, "File writing is not available on this device route.")
+    fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = FileVerbResult(false, "File search is not available on this device route.")
+    fun shareWorkspaceFile(path: String, packageName: String?): Boolean = false
+    fun brightnessLevel(): Int? = null
+    fun setVolumeLevel(level: Int): Boolean = false
 }
 
 /** Class C gate: Battles approves the exact recipient and exact text, every time. */
@@ -129,6 +135,7 @@ class RecipeExecutor(
     private val registry: List<Recipe> = RecipeRegistry.all,
 ) {
     private val evidence = mutableListOf<String>()
+    private var contentOutcome = false
 
     internal companion object {
         /** Imported step dispatch cases; kept equal to the validator and import boundary sets. */
@@ -142,6 +149,7 @@ class RecipeExecutor(
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
+            "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
         val SPOTIFY_CHROME_TEXTS = setOf(
@@ -165,6 +173,7 @@ class RecipeExecutor(
 
     suspend fun run(name: String, slots: Map<String, String>): RecipeRunResult {
         evidence.clear()
+        contentOutcome = false
         val recipe = registry.firstOrNull { it.name == name }
             ?: return finish(RecipeOutcome.Failed(
                 "Unknown recipe '$name'. Known recipes: ${registry.joinToString { it.name }}."))
@@ -184,8 +193,13 @@ class RecipeExecutor(
             is RecipeInputValidation.Valid -> result
         }
         val values = validated.values
+        val hiddenSlots = recipe.steps.flatMap { step ->
+            val field = when (step.type) { "write_file" -> "text"; "search_files" -> "query"; else -> null }
+            field?.let { key -> Regex("\\{([a-z][a-z0-9_]*)}").findAll(step.fields[key].orEmpty()).map { it.groupValues[1] }.toList() }.orEmpty()
+        }.toSet()
+        val logValues = values.mapValues { (name, value) -> if (name in hiddenSlots) "[redacted]" else value }
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
-            "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, values)}")
+            "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, logValues)}")
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
@@ -214,7 +228,8 @@ class RecipeExecutor(
     }
 
     private fun finish(outcome: RecipeOutcome): RecipeRunResult {
-        log("outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
+        if (contentOutcome) log("outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
+        else log("outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
         return RecipeRunResult(outcome, evidence.toList())
     }
 
@@ -227,12 +242,80 @@ class RecipeExecutor(
         if (recipe.steps.any { it.type == "send_message" })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
+        var terminalFileOutcome: RecipeOutcome? = null
         val slots = values + derived
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
             .replace(value) { slots[it.groupValues[1]] ?: "" }
         for ((index, step) in recipe.steps.withIndex()) {
             val fields = step.fields.mapValues { expand(it.value) }
             val outcome = when (step.type) {
+                "read_file" -> {
+                    val path = fields["path"].orEmpty()
+                    if (path.isBlank()) return RecipeOutcome.Blocked("read_file needs a path.")
+                    val result = device.readWorkspaceFile(path)
+                    contentOutcome = true
+                    log("imported_step=$index read_file path=$path ok=${result.ok} message_length=${result.message.length}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "search_files" -> {
+                    val query = fields["query"].orEmpty()
+                    if (query.isBlank()) return RecipeOutcome.Blocked("search_files needs a query.")
+                    val result = device.searchWorkspaceFiles(query, fields["path"])
+                    contentOutcome = true
+                    log("imported_step=$index search_files query_length=${query.length} ok=${result.ok}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "settings_list" -> {
+                    val torch = device.torchState()?.let { if (it) "on" else "off" } ?: "unknown"
+                    val brightness = device.brightnessLevel()?.let { "$it%" } ?: "unknown"
+                    val volume = device.volumeLevel()?.let { current -> device.volumeMax()?.let { "$current/$it" } ?: "$current/unknown" } ?: "unknown"
+                    val message = listOf("torch: $torch (${FaradaySettings.describe("torch")})", "brightness: $brightness (${FaradaySettings.describe("brightness")})", "volume: $volume (${FaradaySettings.describe("volume")})").joinToString("\n")
+                    RecipeOutcome.Verified(message)
+                }
+                "write_file", "share_file", "settings_set" -> {
+                    if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                        return RecipeOutcome.Blocked("${step.type} requires class C per-action approval.")
+                    val approvalValues = when (step.type) {
+                        "write_file" -> mapOf("write_path" to fields["path"].orEmpty(), "write_text" to fields["text"].orEmpty(), "write_append" to ((fields["append"]?.toBooleanStrictOrNull() ?: false).toString()))
+                        "share_file" -> mapOf("share_path" to fields["path"].orEmpty(), "share_package" to fields["package"].orEmpty())
+                        else -> mapOf("setting" to fields["setting"].orEmpty(), "setting_value" to fields["value"].orEmpty())
+                    }
+                    val gate = approvals ?: return RecipeOutcome.Blocked("${step.type} needs an exact approval gate.")
+                    if (!gate.awaitApproval(recipe, slots + approvalValues)) return RecipeOutcome.Declined("Battles declined ${step.type}.")
+                    when (step.type) {
+                        "write_file" -> {
+                            val path = fields["path"].orEmpty(); val text = fields["text"] ?: return RecipeOutcome.Blocked("write_file needs text.")
+                            val result = device.writeWorkspaceFile(path, text, fields["append"]?.toBooleanStrictOrNull() ?: false)
+                            log("imported_step=$index write_file path=$path ok=${result.ok}")
+                            if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                        }
+                        "share_file" -> {
+                            val path = fields["path"].orEmpty(); val pkg = fields["package"]?.takeIf { it.isNotBlank() }
+                            if (pkg != null && !RecipeFences.validPackageName(pkg)) return RecipeOutcome.Blocked("share_file package is invalid.")
+                            val ok = device.shareWorkspaceFile(path, pkg)
+                            log("imported_step=$index share_file path=$path ok=$ok")
+                            if (ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Workspace file could not be shared.")
+                        }
+                        else -> {
+                            val name = fields["setting"].orEmpty(); val value = fields["value"].orEmpty()
+                            if (name !in FaradaySettings.NAMES || !FaradaySettings.validValue(name, value)) return RecipeOutcome.Blocked("settings_set accepts only allowlisted settings and valid values.")
+                            when (name) {
+                                "torch" -> flashlight(mapOf("state" to value))
+                                "brightness" -> brightness(mapOf("level" to value))
+                                else -> {
+                                    val target = value.toInt()
+                                    val max = device.volumeMax()
+                                    if (max == null || target > max) return RecipeOutcome.Blocked("Volume level must not exceed the device maximum ${max ?: "unknown"}.")
+                                    if (!device.setVolumeLevel(target)) RecipeOutcome.Failed("Volume level was not accepted.")
+                                    else {
+                                        val after = device.volumeLevel()
+                                        when { after == null -> RecipeOutcome.DispatchedUnverified("Set volume to $target; the level could not be read back."); after == target -> RecipeOutcome.Verified("Volume set to $target (read back). "); else -> RecipeOutcome.Failed("Volume was asked for $target but read back $after.") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 "toast" -> {
                     val message = fields["toast"] ?: fields["message"] ?: fields["text"] ?: fields["value"].orEmpty()
                     if (message.isBlank() || message.length > 500) return RecipeOutcome.Blocked("toast needs non-blank text up to 500 characters.")
@@ -506,9 +589,13 @@ class RecipeExecutor(
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
             }
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
-            log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
+            terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set") }
+            if (step.type == "read_file" || step.type == "search_files")
+                log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
+            else log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
         }
+        terminalFileOutcome?.let { return it }
         val foregroundCheck = recipe.verify.firstOrNull { it.type == "foreground_package" }
         if (foregroundCheck != null && device.observe()?.foregroundPackage == expand(foregroundCheck.value)) {
             log("imported_verify foreground_package=passed")

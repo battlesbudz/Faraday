@@ -89,10 +89,10 @@ object VerbCatalog {
 
         VerbEntry("RunCommand", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "base: run_in_sandbox tool", VerbStatus.BUILT, "One approved sandbox shell command per call."),
         VerbEntry("RunBundledScript", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "partial: run_in_sandbox can run a script file", VerbStatus.MISSING, "No bundled-script registry or verb."),
-        VerbEntry("ReadFile", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "partial: run_in_sandbox shell commands can read files", VerbStatus.MISSING, "No dedicated read-file verb."),
-        VerbEntry("WriteFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "partial: run_in_sandbox shell commands can write files", VerbStatus.MISSING, "No dedicated write-file verb."),
-        VerbEntry("SearchFiles", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "partial: run_in_sandbox shell commands can search files", VerbStatus.MISSING, "No dedicated search-files verb."),
-        VerbEntry("ShareFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "none", VerbStatus.MISSING, "No share-a-file verb."),
+        VerbEntry("ReadFile", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "branch feature/file-settings-verbs: read_file step (workspace-confined, redacted)", VerbStatus.BUILT, "Reads text files inside the Faraday workspace only."),
+        VerbEntry("WriteFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "branch feature/file-settings-verbs: write_file step (workspace-confined, class C approval)", VerbStatus.BUILT, "Writes text files inside the Faraday workspace only, after exact approval."),
+        VerbEntry("SearchFiles", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "branch feature/file-settings-verbs: search_files step (workspace-confined, redacted)", VerbStatus.BUILT, "Searches text files inside the Faraday workspace only."),
+        VerbEntry("ShareFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "branch feature/file-settings-verbs: share_file step (class C approval, cache-copy share)", VerbStatus.BUILT, "Shares a workspace file copy through the Android share chooser, after exact approval."),
 
         VerbEntry("Wait", VerbCategory.INTERACTION, VerbAccess.CONTROL, "base: wait_seconds step", VerbStatus.BUILT, "Plain timed wait inside a recipe."),
         VerbEntry("AskUser", VerbCategory.INTERACTION, VerbAccess.CONTROL, "none", VerbStatus.MISSING, "Chat can ask naturally; no ask-user verb or needs-you queue entry yet."),
@@ -113,8 +113,8 @@ object VerbCatalog {
 
         VerbEntry("ScheduleTask", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.WRITE, "branch feature/triggers-scheduling: recipe schedules; base create_reminder tool", VerbStatus.BUILT, "In-app scheduling is on the branch."),
         VerbEntry("SpawnAgent", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.CONTROL, "partial: branch feature/sub-agents has the spawn registry seam", VerbStatus.MISSING, "No model-visible spawn verb yet; the seam spawns nothing by itself."),
-        VerbEntry("SettingsList", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.READ, "partial: open_settings tool opens a settings screen", VerbStatus.MISSING, "No settings list verb."),
-        VerbEntry("SettingsSet", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.WRITE, "partial: brightness, volume_step, torch steps set single values", VerbStatus.MISSING, "No general settings-set verb.")
+        VerbEntry("SettingsList", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.READ, "branch feature/file-settings-verbs: settings_list step (torch, brightness, volume readbacks)", VerbStatus.BUILT, "Lists only the allowlisted Faraday phone-local settings."),
+        VerbEntry("SettingsSet", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.WRITE, "branch feature/file-settings-verbs: settings_set step (allowlist only, class C approval)", VerbStatus.BUILT, "Sets only torch, brightness, or volume, after exact approval. No system secure settings.")
     )
 
     fun categories(): List<VerbCategorySummary> = VerbCategory.entries.map { category ->

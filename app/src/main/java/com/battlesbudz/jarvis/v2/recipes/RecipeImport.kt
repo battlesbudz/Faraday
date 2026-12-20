@@ -20,6 +20,7 @@ object RecipeImport {
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -163,6 +164,27 @@ object RecipeImport {
                 "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")) errors += "step $index: press_key key is unsupported"
                 "wait_for" -> { val t=step.fields["text"]; val ms=step.fields["timeout_ms"]?.toLongOrNull(); if(t.isNullOrBlank() || ms==null || ms !in 0..30000) errors += "step $index: wait_for needs text and timeout_ms 0..30000" }
                 "share_text" -> { if(step.fields["text"].isNullOrBlank()) errors += "step $index: share_text needs non-blank text"; step.fields["package"]?.let { if(!allowedPackageValue(parsed,it,emptySet())) errors += "step $index: share_text package invalid"; if(it in RecipeFences.SEND_SURFACES && (parsed.recipeClass!=RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)) errors += "step $index: sharing to a messaging surface requires class C per-action approval" } }
+                "read_file", "write_file", "share_file" -> {
+                    val path = step.fields["path"]
+                    if (path.isNullOrBlank()) errors += "step $index: ${step.type} needs a non-blank path"
+                    val literal = path?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+                    if (literal != null && (WorkspaceFiles.isSecretName(literal) || literal.startsWith("/") || literal.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(literal) || literal.split('/').any { it == ".." }))
+                        errors += "step $index: ${step.type} path is not allowed"
+                    if (step.type == "write_file" && (step.fields["text"] == null || step.fields["text"]!!.length > WorkspaceFiles.MAX_WRITE_CHARS))
+                        errors += "step $index: write_file needs text up to ${WorkspaceFiles.MAX_WRITE_CHARS} characters"
+                    if (step.type == "share_file") step.fields["package"]?.let { if (!it.startsWith("{") && !RecipeFences.validPackageName(it)) errors += "step $index: share_file package invalid" }
+                }
+                "search_files" -> {
+                    val query = step.fields["query"]
+                    if (query.isNullOrBlank() || query.length > 200) errors += "step $index: search_files needs a non-blank query up to 200 characters"
+                    val subPath = step.fields["path"]?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+                    if (subPath != null && (WorkspaceFiles.isSecretName(subPath) || subPath.startsWith("/") || subPath.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(subPath) || subPath.split('/').any { it == ".." })) errors += "step $index: search_files path is not allowed"
+                }
+                "settings_set" -> {
+                    val setting = step.fields["setting"]
+                    if (setting.isNullOrBlank() || (!setting.startsWith("{") && setting !in FaradaySettings.NAMES)) errors += "step $index: settings_set setting is not allowlisted"
+                    if (step.fields["value"] == null) errors += "step $index: settings_set needs a value"
+                }
                 "calendar_event" -> if(step.fields["title"].isNullOrBlank() || step.fields["begin_ms"]?.toLongOrNull()==null) errors += "step $index: calendar_event needs title and begin_ms"
                 "dial" -> if(step.fields["number"].isNullOrBlank() || !step.fields["number"].orEmpty().matches(Regex("[0-9+*#]+"))) errors += "step $index: dial number accepts only 0-9+*#"
                 "compose_email" -> if(listOf("to","subject","body").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: compose_email needs to, subject, or body"
@@ -173,6 +195,9 @@ object RecipeImport {
                     !parsed.approvalRequired || !parsed.approvalPerAction))
                 errors += "step $index: send_message requires class C and required per-action approval"
         }
+        if (parsed.steps.any { it.type in setOf("write_file", "share_file", "settings_set") } &&
+            (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction))
+            parsed.steps.forEachIndexed { index, step -> if (step.type in setOf("write_file", "share_file", "settings_set")) errors += "step $index: ${step.type} requires class C per-action approval" }
         if (parsed.steps.any { it.type == "send_message" } && parsed.recipeClass != RecipeClass.C)
             errors += "send_message recipes must be class C with required per-action approval"
         if (parsed.steps.any { it.type == "send_message" }) {

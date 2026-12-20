@@ -53,6 +53,9 @@ private class FakeDevice : RecipeDevice {
     var observeCount = 0
     var onObserve: (() -> Unit)? = null
     var observationForegrounds: List<String> = emptyList()
+    val workspaceFiles = mutableMapOf<String, String>("doc.txt" to "readable content")
+    val workspaceWrites = mutableListOf<Triple<String, String, Boolean>>()
+    val workspaceShares = mutableListOf<Pair<String, String?>>()
 
     override suspend fun launch(packageName: String): Boolean {
         launched += packageName; foreground = packageName; return true
@@ -113,6 +116,16 @@ private class FakeDevice : RecipeDevice {
     override fun goHome(): Boolean = true
     override fun mainForegroundPackage(): String? = homeForeground
     override fun launcherPackage(): String? = "com.sec.android.app.launcher"
+    override fun readWorkspaceFile(path: String): FileVerbResult = workspaceFiles[path]?.let { FileVerbResult(true, it) } ?: FileVerbResult(false, "File not found.")
+    override fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult {
+        workspaceWrites += Triple(path, text, append)
+        workspaceFiles[path] = (if (append) workspaceFiles[path].orEmpty() else "") + text
+        return FileVerbResult(true, "Wrote ${workspaceFiles[path]!!.length} characters to $path.")
+    }
+    override fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = FileVerbResult(true, "notes.txt:1: $query found")
+    override fun shareWorkspaceFile(path: String, packageName: String?): Boolean { workspaceShares += path to packageName; return true }
+    override fun brightnessLevel(): Int? = brightnessPercent
+    override fun setVolumeLevel(level: Int): Boolean { volume = level.coerceIn(0, volumeCap); return true }
 }
 
 private fun node(
@@ -126,7 +139,8 @@ class RecipeEngineTest {
         device: FakeDevice,
         approvals: RecipeApprovalGate? = null,
         dedupe: RecipeDedupeStore = RecipeDedupeStore(),
-    ) = RecipeExecutor(device, approvals, dedupe, sleeper = {})
+        registry: List<Recipe> = RecipeRegistry.all,
+    ) = RecipeExecutor(device, approvals, dedupe, sleeper = {}, registry = registry)
 
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
@@ -324,6 +338,83 @@ class RecipeEngineTest {
         val result=RecipeExecutor(FakeDevice(),sleeper={},registry=listOf(recipe)).run(recipe.name,emptyMap())
         assertTrue(result.outcome is RecipeOutcome.Verified)
         assertEquals(2,result.evidence.count{"unsupported_in_faraday" in it})
+    }
+
+    @Test fun fileReadSearchAndSettingsListRunForClassB() = runBlocking {
+        val recipe = Recipe(name="file-read", version=1, title="File read", recipeClass=RecipeClass.B,
+            status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=false, approvalPerAction=false, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("read_file", mapOf("path" to "doc.txt")), RecipeStep("search_files", mapOf("query" to "needle")), RecipeStep("settings_list")),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val device = FakeDevice()
+        val result = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertTrue(result.outcome.message.contains("torch:"))
+        val read = recipe.copy(name="file-read-only", steps=listOf(RecipeStep("read_file", mapOf("path" to "doc.txt"))))
+        val readRun = executor(device, registry=listOf(read)).run(read.name, emptyMap())
+        assertTrue(readRun.outcome.message.contains("readable content"))
+        assertFalse(readRun.evidence.any { "readable content" in it })
+        val search = recipe.copy(name="file-search-only", steps=listOf(RecipeStep("search_files", mapOf("query" to "needle"))))
+        val searchRun = executor(device, registry=listOf(search)).run(search.name, emptyMap())
+        assertTrue(searchRun.outcome.message.contains("notes.txt:1:"))
+        assertFalse(searchRun.evidence.any { "needle found" in it })
+    }
+
+    @Test fun writeClassStepsRequireClassCAndExactApproval() = runBlocking {
+        fun recipe(type: String, fields: Map<String, String>, cls: RecipeClass = RecipeClass.C, approve: Boolean = true) = Recipe(
+            name="file-action", version=1, title="File action", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=approve, approvalPerAction=approve, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep(type, fields)), verify=listOf(RecipeVerify("manual", "done")))
+        val nonCdevice = FakeDevice()
+        listOf(
+            "write_file" to mapOf("path" to "out.txt", "text" to "x"),
+            "share_file" to mapOf("path" to "doc.txt"),
+            "settings_set" to mapOf("setting" to "volume", "value" to "6"),
+        ).forEach { (type, fields) ->
+            val nonC = recipe(type, fields, RecipeClass.B, false)
+            assertTrue(executor(nonCdevice, registry=listOf(nonC)).run(nonC.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        }
+        assertTrue(nonCdevice.workspaceWrites.isEmpty())
+        assertTrue(nonCdevice.workspaceShares.isEmpty())
+        assertEquals(5, nonCdevice.volume)
+
+        val d = FakeDevice(); var received: Map<String, String>? = null
+        val gate = RecipeApprovalGate { _, values -> received = values; true }
+        val write = recipe("write_file", mapOf("path" to "out.txt", "text" to "exact text"))
+        assertTrue(executor(d, gate, registry=listOf(write)).run(write.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals(Triple("out.txt", "exact text", false), d.workspaceWrites.single())
+        assertEquals("out.txt", received!!["write_path"])
+        assertEquals("exact text", received!!["write_text"])
+
+        val declinedDevice = FakeDevice()
+        val declined = RecipeApprovalGate { _, _ -> false }
+        assertTrue(executor(declinedDevice, declined, registry=listOf(write)).run(write.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declinedDevice.workspaceWrites.isEmpty())
+
+        val share = recipe("share_file", mapOf("path" to "doc.txt"))
+        assertTrue(executor(d, gate, registry=listOf(share)).run(share.name, emptyMap()).outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals("doc.txt", d.workspaceShares.last().first)
+        assertTrue(executor(d, declined, registry=listOf(share)).run(share.name, emptyMap()).outcome is RecipeOutcome.Declined)
+    }
+
+    @Test fun settingsSetUsesAllowlistAndReadbacks() = runBlocking {
+        fun recipe(setting: String, value: String) = Recipe(name="set-setting", version=1, title="Set setting",
+            recipeClass=RecipeClass.C, status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT,
+            onFailure=RecipeOnFailure.ESCALATE, approvalRequired=true, approvalPerAction=true, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("settings_set", mapOf("setting" to setting, "value" to value))),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val d = FakeDevice(); val gate = RecipeApprovalGate { _, _ -> true }
+        val volume = recipe("volume", "8")
+        assertTrue(executor(d, gate, registry=listOf(volume)).run(volume.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals(8, d.volume)
+        val brightness = recipe("brightness", "70")
+        assertTrue(executor(d, gate, registry=listOf(brightness)).run(brightness.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals(70, d.brightnessPercent)
+        val invalid = recipe("{setting}", "x").copy(inputs=listOf(RecipeInput("setting", RecipeInputType.STRING, true, maxLength=40)))
+        val outcome = executor(d, gate, registry=listOf(invalid)).run(invalid.name, mapOf("setting" to "api_key")).outcome
+        assertTrue(outcome is RecipeOutcome.Blocked)
+        assertEquals(8, d.volume)
     }
 
     // -- registry + schema validation ---------------------------------------

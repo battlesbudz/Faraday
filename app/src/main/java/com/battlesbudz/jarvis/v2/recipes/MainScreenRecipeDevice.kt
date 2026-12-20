@@ -458,6 +458,12 @@ class MainScreenRecipeDevice(
 
     // -- phone-local controls (shared readback implementation) ---------------
 
+    override fun readWorkspaceFile(path: String): FileVerbResult = phoneLocal.readWorkspaceFile(path)
+    override fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult = phoneLocal.writeWorkspaceFile(path, text, append)
+    override fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = phoneLocal.searchWorkspaceFiles(query, subPath)
+    override fun shareWorkspaceFile(path: String, packageName: String?): Boolean = phoneLocal.shareWorkspaceFile(path, packageName)
+    override fun brightnessLevel(): Int? = phoneLocal.brightnessLevel()
+    override fun setVolumeLevel(level: Int): Boolean = phoneLocal.setVolumeLevel(level)
     override fun torchState(): Boolean? = phoneLocal.torchState()
     override fun torch(state: String): TorchResult = phoneLocal.torch(state)
     override fun volumeLevel(): Int? = phoneLocal.volumeLevel()
