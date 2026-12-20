@@ -81,7 +81,7 @@ object HiddenBrowser {
                     "HiddenBrowser", 1080, 1920, density, reader.surface, 0)
                     ?: error("virtual display unavailable")
                 virtualDisplay = display
-                val shown = Presentation(context, display)
+                val shown = Presentation(context, display.display)
                 presentation = shown
                 val view = newWebView(context)
                 webView = view
@@ -104,7 +104,7 @@ object HiddenBrowser {
             if (webView == null) webView = newWebView(context)
             val view = webView ?: error("WebView unavailable")
 
-            return suspendCancellableCoroutine { continuation ->
+            suspendCancellableCoroutine { continuation ->
                 val handler = Handler(Looper.getMainLooper())
                 var completed = false
                 var settle: Runnable? = null
