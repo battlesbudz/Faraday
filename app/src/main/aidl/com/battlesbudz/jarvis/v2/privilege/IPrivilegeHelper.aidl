@@ -11,6 +11,8 @@ interface IPrivilegeHelper {
     String getPrivilegeState();
     boolean injectInput(int displayId, in Bundle event);
     boolean moveTaskToDisplay(int taskId, int displayId);
+    /** Decision 10: move a package task from an owned display to main or another owned display. */
+    boolean movePackageTaskToDisplay(String packageName, int fromDisplayId, int toDisplayId);
     String getClipboardText();
     boolean setClipboardText(String text);
     /** Returns the newest captured frame of a helper-owned display as a Bundle with keys "width" (int), "height" (int), "rgba" (tightly packed RGBA_8888 byte[]; long edge <= 360 px), and "capturedAtMs" (wall-clock long). Returns null when the display is not helper-owned or no frame is available yet. */

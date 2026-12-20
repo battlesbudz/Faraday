@@ -7,10 +7,14 @@ class OperatedDisplayTest {
     private class FakeHelper(var createdId: Int = 12, var frame: DisplayFrameMailbox.Frame? = null) : OperatedDisplayHelper {
         val released = mutableListOf<Int>()
         val moved = mutableListOf<Pair<Int, Int>>()
+        val packageMoves = mutableListOf<Triple<String, Int, Int>>()
+        val events = mutableListOf<String>()
+        var packageMoveResult = true
         val frameReads = mutableListOf<Int>()
         override fun create(name: String, width: Int, height: Int, densityDpi: Int) = createdId
-        override fun release(displayId: Int) { released += displayId }
+        override fun release(displayId: Int) { events += "release:$displayId"; released += displayId }
         override fun moveTask(taskId: Int, displayId: Int): Boolean { moved += taskId to displayId; return true }
+        override fun movePackageTask(packageName: String, fromDisplayId: Int, toDisplayId: Int): Boolean { events += "move:$packageName:$fromDisplayId:$toDisplayId"; packageMoves += Triple(packageName, fromDisplayId, toDisplayId); return packageMoveResult }
         override fun readFrame(displayId: Int): DisplayFrameMailbox.Frame? {
             frameReads += displayId
             return frame?.takeIf { it.displayId == displayId }
@@ -39,6 +43,25 @@ class OperatedDisplayTest {
         assertEquals(listOf(OperatedDisplayEvent.Kind.CREATED, OperatedDisplayEvent.Kind.FOCUS_LOST,
             OperatedDisplayEvent.Kind.RELEASED), events.map { it.kind })
         assertEquals(identity, events.first().identity)
+    }
+
+    @Test fun finishMovesKeptPackageBeforeReleaseAndReleasesAfterFailedMove() {
+        val helper = FakeHelper()
+        val display = HelperOperatedDisplay({ helper })
+        display.create("task-finish", "Demo", 800, 400, 420)
+        val plan = FinishDisplayPolicy.sort(listOf("com.example.keep", "com.example.close"), setOf("com.example.keep"), "com.faraday", null)
+        val report = display.finish(plan)
+        assertEquals(listOf(Triple("com.example.keep", 12, 0)), helper.packageMoves)
+        assertEquals(listOf(12), helper.released)
+        assertEquals(listOf("move:com.example.keep:12:0", "release:12"), helper.events)
+        assertTrue(report.contains("com.example.keep"))
+
+        val failedHelper = FakeHelper().apply { packageMoveResult = false }
+        val failedDisplay = HelperOperatedDisplay({ failedHelper })
+        failedDisplay.create("task-finish-failed", "Demo", 800, 400, 420)
+        val failedReport = failedDisplay.finish(plan)
+        assertEquals(listOf(12), failedHelper.released)
+        assertTrue(failedReport.contains("move_failed=[com.example.keep]"))
     }
 
     @Test fun mailboxCapsAtTenFpsAndKeepsOnlyNewestBoundedThumbnail() {

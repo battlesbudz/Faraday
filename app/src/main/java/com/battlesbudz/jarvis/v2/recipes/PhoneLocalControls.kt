@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.recipes
 
 import android.content.Context
+import android.content.ClipboardManager
 import android.content.Intent
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -43,6 +44,14 @@ class PhoneLocalControls(private val context: Context) : AutoCloseable {
         torchCallback = callback
         // Registration immediately reports the current state per camera.
         manager.registerTorchCallback(callback, Handler(Looper.getMainLooper()))
+    }
+
+    fun clipboardWriteSensitive(text: String): Boolean {
+        return try {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+            clipboard.setPrimaryClip(SensitiveClipboard.clip(text))
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString() == text
+        } catch (_: Exception) { false }
     }
 
     fun torchState(): Boolean? {

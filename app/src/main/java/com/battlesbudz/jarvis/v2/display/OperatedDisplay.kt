@@ -19,6 +19,7 @@ interface OperatedDisplayHelper {
     fun create(name: String, width: Int, height: Int, densityDpi: Int): Int
     fun release(displayId: Int)
     fun moveTask(taskId: Int, displayId: Int): Boolean
+    fun movePackageTask(packageName: String, fromDisplayId: Int, toDisplayId: Int): Boolean = false
     fun readFrame(displayId: Int): DisplayFrameMailbox.Frame?
 }
 
@@ -66,6 +67,23 @@ class HelperOperatedDisplay(
             System.currentTimeMillis()))
     }
 
+    /** Moves selected apps to the main display, then releases the owned display. */
+    @Synchronized fun finish(plan: FinishPlan): String {
+        val active = identity
+        if (active == null) {
+            close()
+            return FinishDisplayPolicy.report(plan, emptyList(), plan.keepOpen)
+        }
+        val helper = helperProvider()
+        val moved = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        plan.keepOpen.forEach { packageName ->
+            if (runCatching { helper?.movePackageTask(packageName, active.displayId, 0) == true }.getOrDefault(false)) moved += packageName else failed += packageName
+        }
+        close()
+        return FinishDisplayPolicy.report(plan, moved, failed)
+    }
+
     @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
         val active = identity ?: return
@@ -93,6 +111,7 @@ class HelperOperatedDisplay(
                 override fun create(name: String, width: Int, height: Int, densityDpi: Int) = remote.createVirtualDisplay(name, width, height, densityDpi)
                 override fun release(displayId: Int) = remote.releaseVirtualDisplay(displayId)
                 override fun moveTask(taskId: Int, displayId: Int) = remote.moveTaskToDisplay(taskId, displayId)
+                override fun movePackageTask(packageName: String, fromDisplayId: Int, toDisplayId: Int) = remote.movePackageTaskToDisplay(packageName, fromDisplayId, toDisplayId)
                 override fun readFrame(displayId: Int) = runCatching {
                     remote.readFrame(displayId)?.toFrameParcel()?.let { OperatedFrameCodec.fromParcel(displayId, it) }
                 }.getOrNull()

@@ -21,6 +21,9 @@ import com.battlesbudz.jarvis.v2.display.HelperOperatedDisplay
 import com.battlesbudz.jarvis.v2.display.OperatedAppLauncher
 import com.battlesbudz.jarvis.v2.display.OperatedDisplayIdentity
 import com.battlesbudz.jarvis.v2.display.OperatedFrameFeed
+import com.battlesbudz.jarvis.v2.display.FinishDisplayPolicy
+import com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper
+import com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState
 import com.battlesbudz.jarvis.v2.perception.OperatedObservation
 import com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
 import kotlinx.coroutines.CoroutineScope
@@ -55,11 +58,14 @@ class AndroidRecipeSession(
     // inherit RecipeDevice's false defaults here rather than claim dispatch.
     private val taskId = UUID.randomUUID().toString()
     private var identity: OperatedDisplayIdentity? = null
+    private var finished = false
+    private val launchedPackages = linkedSetOf<String>()
     private var frameFeed: OperatedFrameFeed? = null
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val textEntry = OperatedTextEntry(injector, AndroidKeyEventMapper)
 
     private fun ensureDisplay(appLabel: String): OperatedDisplayIdentity? {
+        if (finished) return null
         identity?.let { return it }
         val (width, height, dpi) = screenSize()
         val created = try {
@@ -96,7 +102,9 @@ class AndroidRecipeSession(
         }
         val label = RecipeFences.APP_LABELS.entries.firstOrNull { it.value == packageName }?.key ?: packageName
         val target = ensureDisplay(label) ?: return false
-        return launcher.launch(packageName, target)
+        val accepted = launcher.launch(packageName, target)
+        if (accepted) launchedPackages += packageName
+        return accepted
     }
 
     override suspend fun observe(): RecipeObservation? {
@@ -199,6 +207,40 @@ class AndroidRecipeSession(
         return textEntry.type(target.displayId, text).succeeded
     }
 
+    override suspend fun pressKey(key: String): Boolean {
+        val keyCode = CtrlKeys.keyCode(key) ?: return false
+        val target = identity ?: return false
+        val accepted = try { injector.inject(target.displayId, Bundle().apply {
+            putString("type", "key")
+            putInt("keyCode", keyCode)
+            putInt("metaState", CtrlKeys.metaState())
+        }) } catch (_: Exception) { false }
+        diagnostics("Recipe ctrl_key key=$key accepted=$accepted")
+        return accepted
+    }
+
+    override suspend fun clipboardWrite(text: String): Boolean {
+        val binder = PrivilegeHandoffState.helper.get()?.takeIf { it.isBinderAlive }
+        val helperAccepted = binder?.let { runCatching { IPrivilegeHelper.Stub.asInterface(it).setClipboardText(text) }.getOrDefault(false) } == true
+        val accepted = helperAccepted || phoneLocal.clipboardWriteSensitive(text)
+        diagnostics("Recipe clipboard_write route=${if (helperAccepted) "helper" else "phone_local"} accepted=$accepted")
+        return accepted
+    }
+
+    override suspend fun pasteFromClipboard(): Boolean = pressKey("ctrl_v")
+
+    private fun doFinish(keepOpen: Set<String>): String? {
+        val active = identity ?: return null
+        val plan = FinishDisplayPolicy.sort(launchedPackages, keepOpen, context.packageName, phoneLocal.launcherPackage())
+        val report = display.finish(plan)
+        identity = null
+        finished = true
+        diagnostics("Recipe $report")
+        return report
+    }
+
+    override suspend fun finishDisplay(keepOpenPackages: Set<String>): String? = doFinish(keepOpenPackages)
+
     override suspend fun key(key: RecipeKey): Boolean {
         val target = identity ?: return false
         val keyCode = when (key) {
@@ -211,12 +253,13 @@ class AndroidRecipeSession(
         })
     }
 
-    private fun startOnOperatedDisplay(intent: Intent, label: String): Boolean {
+    private fun startOnOperatedDisplay(intent: Intent, label: String, packageName: String? = null): Boolean {
         val target = ensureDisplay(label) ?: return false
         return try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val options = ActivityOptions.makeBasic().setLaunchDisplayId(target.displayId)
             context.startActivity(intent, options.toBundle())
+            if (packageName != null) launchedPackages += packageName
             true
         } catch (failure: Exception) {
             diagnostics("Recipe intent_failed label=$label error=${failure.message}")
@@ -227,7 +270,7 @@ class AndroidRecipeSession(
     override suspend fun intentView(packageName: String, uri: String): Boolean {
         if (!RecipeFences.validPackageName(packageName)) return false
         return startOnOperatedDisplay(
-            Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(packageName), packageName)
+            Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(packageName), packageName, packageName)
     }
 
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean {
@@ -252,7 +295,8 @@ class AndroidRecipeSession(
             addFlags(flags)
         } } catch (_: Exception) { return false }
         // Intents are delivered on the operated display when one can be created.
-        return startOnOperatedDisplay(intent, packageName ?: "Recipe intent")
+        val accepted = startOnOperatedDisplay(intent, packageName ?: "Recipe intent", packageName)
+        return accepted
     }
 
     // -- phone-local controls (shared with the main-screen device) -----------
@@ -278,6 +322,7 @@ class AndroidRecipeSession(
         frameFeed = null
         feedScope.cancel()
         phoneLocal.close()
+        if (identity != null) runCatching { doFinish(emptySet()) }
         runCatching { display.close() }
         identity = null
     }

@@ -152,7 +152,7 @@ object RecipeValidator {
         "write_audit", "ui_click_xy_percent", "ui_click_identity",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "finish_display",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
     val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
@@ -227,8 +227,11 @@ object RecipeValidator {
                 errors += "step $index: node_action has an unknown action"
             if (step.type == "global_action" && step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center"))
                 errors += "step $index: global_action has an unknown action"
-            if (step.type == "press_key" && step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous"))
+            if (step.type == "press_key" && step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous","ctrl_a","ctrl_c","ctrl_v","ctrl_x","ctrl_z"))
                 errors += "step $index: press_key has an unsupported key"
+            if (step.type == "finish_display") step.fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.forEach { packageName ->
+                if (!RecipeFences.validPackageName(packageName)) errors += "step $index: finish_display keep_open has invalid package syntax"
+            }
             if (step.type == "share_text" && step.fields["package"] in RecipeFences.SEND_SURFACES &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: sharing to a messaging surface requires class C per-action approval"

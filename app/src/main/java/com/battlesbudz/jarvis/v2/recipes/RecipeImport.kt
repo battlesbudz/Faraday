@@ -19,7 +19,7 @@ object RecipeImport {
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "finish_display",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -42,6 +42,9 @@ object RecipeImport {
         parsed.steps.forEachIndexed { index, step ->
             if (step.type !in executableSteps) errors += "step $index: '${step.type}' is not supported by the import interpreter"
             when (step.type) {
+                "finish_display" -> step.fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.forEach { packageName ->
+                    if (!RecipeFences.validPackageName(packageName)) errors += "step $index: finish_display keep_open has invalid package syntax"
+                }
                 "ui_click" -> if (step.fields["target"] !in uiTargets)
                     errors += "step $index: ui_click target must be one of ${uiTargets.sorted()}"
                 "wait_seconds" -> {
@@ -160,7 +163,7 @@ object RecipeImport {
                 "double_tap" -> if ((step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank() && (step.fields["x_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true || step.fields["y_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true)) errors += "step $index: double_tap needs text or valid x_percent/y_percent"
                 "clear_text", "read_screen" -> if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: ${step.type} surface has invalid package syntax"
                 "scroll" -> if (step.fields["direction"] !in setOf("up","down","left","right")) errors += "step $index: scroll direction must be up/down/left/right"
-                "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")) errors += "step $index: press_key key is unsupported"
+                "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous","ctrl_a","ctrl_c","ctrl_v","ctrl_x","ctrl_z")) errors += "step $index: press_key key is unsupported"
                 "wait_for" -> { val t=step.fields["text"]; val ms=step.fields["timeout_ms"]?.toLongOrNull(); if(t.isNullOrBlank() || ms==null || ms !in 0..30000) errors += "step $index: wait_for needs text and timeout_ms 0..30000" }
                 "share_text" -> { if(step.fields["text"].isNullOrBlank()) errors += "step $index: share_text needs non-blank text"; step.fields["package"]?.let { if(!allowedPackageValue(parsed,it,emptySet())) errors += "step $index: share_text package invalid"; if(it in RecipeFences.SEND_SURFACES && (parsed.recipeClass!=RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)) errors += "step $index: sharing to a messaging surface requires class C per-action approval" } }
                 "calendar_event" -> if(step.fields["title"].isNullOrBlank() || step.fields["begin_ms"]?.toLongOrNull()==null) errors += "step $index: calendar_event needs title and begin_ms"

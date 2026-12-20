@@ -36,6 +36,7 @@ private class FakeDevice : RecipeDevice {
     var apps: List<Pair<String,String>> = listOf("Demo" to "demo.app")
     var screenshots = 0
     var pasteClipboard = 0
+    val finishCalls = mutableListOf<Set<String>>()
     var onIntentView: ((String, String) -> Unit)? = null
     var tapTextResult = true
     var torch = false
@@ -74,6 +75,7 @@ private class FakeDevice : RecipeDevice {
     override suspend fun screenshot(): Boolean { screenshots++; return true }
     override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
     override suspend fun pasteFromClipboard(): Boolean { pasteClipboard++; return true }
+    override suspend fun finishDisplay(keepOpenPackages: Set<String>): String? { finishCalls += keepOpenPackages; return "finish_display recorded" }
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
     override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
     override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean { nodeActions += Triple(action,text,viewId); return true }
@@ -152,6 +154,7 @@ class RecipeEngineTest {
             "clear_text" to """{"clear_text":true}""",
             "scroll" to """{"scroll":{"direction":"up"}}""",
             "press_key" to """{"press_key":{"key":"enter"}}""",
+            "finish_display" to """{"finish_display":{"keep_open":"com.example.app"}}""",
             "wait_for" to """{"wait_for":{"text":"Dismiss","timeout_ms":500}}""",
             "read_screen" to """{"read_screen":true}""",
             "list_apps" to """{"list_apps":true}""",
@@ -194,6 +197,7 @@ class RecipeEngineTest {
                 "global_action" -> assertEquals(listOf("back"), device.globalActions)
                 "gesture" -> assertEquals(listOf(2), device.gestures.map { it.first.split(';').size })
                 "press_key" -> assertEquals(listOf("enter"), device.pressedKeys)
+                "finish_display" -> assertEquals(listOf(setOf("com.example.app")), device.finishCalls)
                 "wait_for", "read_screen", "list_apps" -> assertTrue(result.outcome is RecipeOutcome.Verified)
                 "calendar_event" -> assertEquals(listOf("android.intent.action.INSERT"),device.intents.map { it.first })
                 "show_alarms" -> assertEquals(listOf("android.intent.action.SHOW_ALARMS"),device.intents.map { it.first })

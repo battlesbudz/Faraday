@@ -342,7 +342,7 @@ class MainScreenRecipeDevice(
             val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                 ?: return false
             clipboard.setPrimaryClip(
-                android.content.ClipData.newPlainText("faraday-recipe", text))
+                SensitiveClipboard.clip(text))
             return node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         } finally {
             node.recycle()
@@ -403,8 +403,7 @@ class MainScreenRecipeDevice(
         }
     }
     override suspend fun clipboardWrite(text: String): Boolean {
-        val clipboard=context.getSystemService(android.content.ClipboardManager::class.java) ?: return false
-        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("faraday-macro",text)); return true
+        return phoneLocal.clipboardWriteSensitive(text)
     }
     override suspend fun pasteFromClipboard(): Boolean {
         val node=findLive { "editable" in it.flags && "focused" in it.flags } ?: findLive { "editable" in it.flags } ?: return false

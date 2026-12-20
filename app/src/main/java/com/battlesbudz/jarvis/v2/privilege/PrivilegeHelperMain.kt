@@ -25,6 +25,9 @@ import java.io.File
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.system.exitProcess
+import android.content.ClipboardManager
+import android.content.ComponentName
+import com.battlesbudz.jarvis.v2.recipes.SensitiveClipboard
 
 /** app_process entry point. Launched only by wireless ADB; the handoff nonce is supplied on stdin. */
 object PrivilegeHelperMain {
@@ -48,6 +51,7 @@ object PrivilegeHelperMain {
             override fun getPrivilegeState() = backend.state()
             override fun injectInput(displayId: Int, event: Bundle) = backend.injectInput(displayId, event)
             override fun moveTaskToDisplay(taskId: Int, displayId: Int) = backend.moveTaskToDisplay(taskId, displayId)
+            override fun movePackageTaskToDisplay(packageName: String, fromDisplayId: Int, toDisplayId: Int) = backend.movePackageTaskToDisplay(packageName, fromDisplayId, toDisplayId)
             override fun getClipboardText() = backend.getClipboardText()
             override fun setClipboardText(text: String) = backend.setClipboardText(text)
             override fun readFrame(displayId: Int) = backend.readFrame(displayId)
@@ -356,10 +360,49 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
             true
         }.getOrDefault(false)
     }
-    // S10 has not supplied its single-task lock yet. Keep both operations fail-closed until
-    // the caller can prove that lock is held; no ambient shell clipboard access is allowed.
-    fun getClipboardText(): String? = null
-    fun setClipboardText(text: String): Boolean { require(text.length <= 100_000); return false }
+    // One recipe run at a time is the lock; clips are marked sensitive so Android hides the preview popup.
+    fun getClipboardText(): String? {
+        return try {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return null
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        } catch (_: Exception) { null }
+    }
+    fun setClipboardText(text: String): Boolean {
+        if (text.length > 100_000) return false
+        return try {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+            clipboard.setPrimaryClip(SensitiveClipboard.clip(text))
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString() == text
+        } catch (_: Exception) { false }
+    }
+    fun movePackageTaskToDisplay(packageName: String, fromDisplayId: Int, toDisplayId: Int): Boolean {
+        if (!Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$").matches(packageName) ||
+            !ShellPrivilegePolicy.ownsDisplay(fromDisplayId, displays.keys) ||
+            (toDisplayId != 0 && !ShellPrivilegePolicy.ownsDisplay(toDisplayId, displays.keys))) return false
+        return runCatching {
+            val service = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+            val getter = service.javaClass.methods.filter { it.name == "getTasks" }.minByOrNull { it.parameterTypes.size } ?: return false
+            val args = getter.parameterTypes.map { type -> when (type) {
+                Int::class.javaPrimitiveType, Int::class.javaObjectType -> 100
+                Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
+                else -> null
+            } }.toTypedArray()
+            val tasks = getter.invoke(service, *args) as? List<*> ?: return false
+            val taskId = tasks.firstNotNullOfOrNull { item ->
+                if (item == null) null else runCatching {
+                    val cls = item.javaClass
+                    val id = cls.getField("taskId").getInt(item)
+                    val display = cls.getField("displayId").getInt(item)
+                    val components = listOf("baseActivity", "topActivity").mapNotNull { field ->
+                        runCatching { cls.getField(field).get(item) as? ComponentName }.getOrNull()
+                    }
+                    if (components.any { it.packageName == packageName } && display == fromDisplayId) id else null
+                }.getOrNull()
+            } ?: return false
+            service.javaClass.methods.first { it.name == "moveRootTaskToDisplay" && it.parameterTypes.size == 2 }.invoke(service, taskId, toDisplayId)
+            true
+        }.getOrDefault(false)
+    }
     private fun inputFallback(type: String, displayId: Int, data: Bundle): Boolean = when (type) {
         "key" -> runCommandSucceeded("input", "-d", "$displayId", "keyevent", "${data.getInt("keyCode")}")
         "tap" -> runCommandSucceeded("input", "-d", "$displayId", "tap", "${data.getFloat("x")}", "${data.getFloat("y")}")

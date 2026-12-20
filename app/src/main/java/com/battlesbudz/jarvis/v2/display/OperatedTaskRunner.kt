@@ -84,7 +84,7 @@ class OperatedTaskRunner(
             frameFeed?.stop()
             frameFeed = null
             feedScope.cancel()
-            runCatching { display.close() }
+            runCatching { diagnostics("TaskFinish " + display.finish(FinishDisplayPolicy.sort(emptyList(), emptySet(), context.packageName, null))) }
             activeTaskId = null
             if (OperatedTaskControls.runner === this) OperatedTaskControls.runner = null
             runCatching { OperatedTaskService.end(context, taskId) }

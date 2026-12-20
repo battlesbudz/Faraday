@@ -60,6 +60,7 @@ interface RecipeDevice {
     suspend fun notification(title: String, text: String): Boolean = false
     suspend fun screenshot(): Boolean = false
     suspend fun clipboardWrite(text: String): Boolean = false
+    suspend fun finishDisplay(keepOpenPackages: Set<String>): String? = null
     suspend fun pasteFromClipboard(): Boolean = false
     suspend fun longPressText(text: String): Boolean = false
     suspend fun tapPoint(x: Int, y: Int): Boolean = false
@@ -141,7 +142,7 @@ class RecipeExecutor(
             "ui_click_xy_percent", "ui_click_identity",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-            "show_alarms", "dial", "compose_email", "create_note", "reminder",
+            "show_alarms", "dial", "compose_email", "create_note", "reminder", "finish_display",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
         val SPOTIFY_CHROME_TEXTS = setOf(
@@ -152,7 +153,7 @@ class RecipeExecutor(
             "cancel", "clear", "back", "close", "not now", "maybe later")
         val NODE_ACTIONS = setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold")
         val GLOBAL_ACTIONS = setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center")
-        val PRESS_KEYS = setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")
+        val PRESS_KEYS = setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous","ctrl_a","ctrl_c","ctrl_v","ctrl_x","ctrl_z")
     }
 
     private fun log(line: String) {
@@ -492,6 +493,7 @@ class RecipeExecutor(
                 "double_tap" -> { val text=fields["text"] ?: fields["target_text"]; val ok=if(text!=null) device.tapText(text) && device.tapText(text) else { val x=fields["x_percent"]?.toDoubleOrNull()!!; val y=fields["y_percent"]?.toDoubleOrNull()!!; device.tapPercent(x,y) && device.tapPercent(x,y) }; if(ok) RecipeOutcome.DispatchedUnverified("Double tap dispatched.") else RecipeOutcome.Failed("Double tap failed.") }
                 "clear_text" -> { val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("clear_text surface is not foreground."); if(device.clearFocusedText()) RecipeOutcome.DispatchedUnverified("Focused editor cleared.") else RecipeOutcome.Failed("No focused editable field accepted empty text.") }
                 "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("scroll surface is not foreground."); val candidate=obs?.nodes?.firstOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction("scroll_$direction",candidate.text,candidate.viewId,fields); val ok=nodeOk || swipeForDirection(direction); if(ok) RecipeOutcome.DispatchedUnverified("Scroll $direction dispatched${if(nodeOk) " through a scroll node" else " as a swipe"}.") else RecipeOutcome.Failed("Scroll $direction failed.") }
+                "finish_display" -> { val keepOpen = fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet(); if (keepOpen.any { !RecipeFences.validPackageName(it) }) return RecipeOutcome.Blocked("finish_display keep_open has invalid package syntax."); val report = device.finishDisplay(keepOpen) ?: return RecipeOutcome.Failed("finish_display needs an operated display; this route has none to finish."); log("imported_step=$index $report"); RecipeOutcome.DispatchedUnverified(report) }
                 "press_key" -> { val k=fields["key"].orEmpty(); if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'."); if(device.pressKey(k)) RecipeOutcome.DispatchedUnverified("Key '$k' dispatched.") else RecipeOutcome.Failed("Key '$k' injection is unsupported by this device route.") }
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
                 "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
