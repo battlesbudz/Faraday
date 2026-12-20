@@ -458,6 +458,7 @@ class MainScreenRecipeDevice(
 
     // -- phone-local controls (shared readback implementation) ---------------
 
+    override suspend fun locationPing(): LocationPingResult = phoneLocal.locationPing()
     override fun torchState(): Boolean? = phoneLocal.torchState()
     override fun torch(state: String): TorchResult = phoneLocal.torch(state)
     override fun volumeLevel(): Int? = phoneLocal.volumeLevel()
