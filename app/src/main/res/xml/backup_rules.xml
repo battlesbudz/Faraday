@@ -2,10 +2,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="models" />
+        <exclude domain="file" path="unlock_credential.bin" />
         <exclude domain="sharedpref" path="chat_session.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="models" />
+        <exclude domain="file" path="unlock_credential.bin" />
         <exclude domain="sharedpref" path="chat_session.xml" />
     </device-transfer>
 </data-extraction-rules>

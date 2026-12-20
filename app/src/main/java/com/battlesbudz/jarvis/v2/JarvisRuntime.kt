@@ -533,7 +533,14 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             dedupe = recipeDedupeStore,
             evidenceSink = diagnosticRecorder::recordImportant,
             isLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true },
-            // The item 6 unlock seam remains unimplemented; locked outward writes fail closed.
+            unlockSeam = com.battlesbudz.jarvis.v2.actions.UnlockController(
+                store = com.battlesbudz.jarvis.v2.actions.AndroidUnlockCredentialStore.create(applicationContext),
+                entry = com.battlesbudz.jarvis.v2.actions.UnavailableUnlockEntryMechanism,
+                isLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true },
+                // The entry slice must supply last-touch from accessibility before entry can be enabled.
+                userActive = { false },
+                audit = { diagnosticRecorder.recordImportant(it) },
+            ),
             outwardPacer = com.battlesbudz.jarvis.v2.actions.OutwardPacer.shared,
             registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()))
         return try {
