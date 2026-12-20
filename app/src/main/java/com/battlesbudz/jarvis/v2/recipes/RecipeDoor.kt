@@ -6,11 +6,13 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import kotlin.concurrent.thread
 
 /**
@@ -79,6 +81,7 @@ class RecipeDoorHandler(
     private val token: String,
     private val runner: RecipeDoorRunner,
     private val diagnostics: (String) -> Unit = {},
+    private val recoveryRootProvider: (() -> File?)? = null,
 ) {
     data class Reply(val status: Int, val json: String)
 
@@ -95,12 +98,40 @@ class RecipeDoorHandler(
                 .put("recipes", runner.listRecipes().filter { it.status != RecipeStatus.BROKEN }.map { it.name })
                 .put("recipe_entries", recipeEntries())
                 .toString())
+            method == "GET" && path == "/recovery/latest" -> recoveryLatest()
+            method == "GET" && path.startsWith("/recovery/photo/") -> recoveryPhoto(path.removePrefix("/recovery/photo/"))
             method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
             method == "POST" && path == "/recipes/import" -> importRecipe(body)
             method == "POST" && path == "/recipe" -> runRecipe(body)
-            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, POST /recipes/import, GET /recovery/latest, or GET /recovery/photo/<name>."))
         }
     }
+
+    private fun recoveryLatest(): Reply {
+        val metadata = recoveryDirectories().asSequence().map { File(it, "metadata.json") }.firstOrNull { it.isFile }
+            ?: return Reply(404, errorJson("no_burst", "No recovery burst is available."))
+        val json = runCatching { metadata.readText() }.getOrNull()
+            ?: return Reply(404, errorJson("no_burst", "No recovery burst is available."))
+        diagnostics("Recovery door latest served")
+        return Reply(200, json)
+    }
+
+    private fun recoveryPhoto(name: String): Reply {
+        if (!isValidPhotoName(name)) return Reply(400, errorJson("invalid_photo_name", "Photo name is invalid."))
+        val file = recoveryDirectories().asSequence().map { File(it, name) }.firstOrNull { it.isFile }
+            ?: return Reply(404, errorJson("photo_not_found", "Photo was not found."))
+        if (file.length() > 8L * 1024 * 1024) return Reply(413, errorJson("photo_too_large", "Photo exceeds the 8 MB limit."))
+        val encoded = runCatching { Base64.getEncoder().encodeToString(file.readBytes()) }.getOrNull()
+            ?: return Reply(404, errorJson("photo_not_found", "Photo was not found."))
+        diagnostics("Recovery door photo served name=$name")
+        return Reply(200, JSONObject().put("name", name).put("base64", encoded).toString())
+    }
+
+    private fun recoveryDirectories(): List<File> = runCatching {
+        recoveryRootProvider?.invoke()?.listFiles()?.filter { it.isDirectory }
+            ?.sortedByDescending { it.name.removePrefix("burst-").toLongOrNull() ?: Long.MIN_VALUE }
+            .orEmpty()
+    }.getOrDefault(emptyList())
 
     private fun authorized(headers: Map<String, String>): Boolean {
         val presented = headers["authorization"]?.removePrefix("Bearer ")?.trim()

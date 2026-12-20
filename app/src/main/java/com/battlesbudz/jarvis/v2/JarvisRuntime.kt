@@ -627,6 +627,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             handler = com.battlesbudz.jarvis.v2.recipes.RecipeDoorHandler(
                 token = settings.token(applicationContext),
                 runner = runner,
+                recoveryRootProvider = { com.battlesbudz.jarvis.v2.recipes.recoveryRoot(applicationContext) },
                 diagnostics = diagnosticRecorder::recordImportant),
             diagnostics = diagnosticRecorder::recordImportant,
         ).also { it.start() }

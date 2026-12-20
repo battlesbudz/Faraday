@@ -392,6 +392,7 @@ internal fun VoiceCallScreen(
             enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting,
             onDoorChanged = onRecipeDoorChanged,
         )
+        RecoverySettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         Text("Code projects", style = MaterialTheme.typography.titleMedium)
         Text(
