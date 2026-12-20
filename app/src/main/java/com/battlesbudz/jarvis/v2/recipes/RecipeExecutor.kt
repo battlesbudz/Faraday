@@ -2,6 +2,8 @@ package com.battlesbudz.jarvis.v2.recipes
 
 import kotlinx.coroutines.delay
 
+private const val SYNTHETIC_ROW_BODY_TAP_FLAG = "synthetic_row_body_tap"
+
 /** Live bounds of a UI-tree node, when the accessibility read provides them. */
 data class RecipeBounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
@@ -57,6 +59,7 @@ interface RecipeDevice {
     suspend fun clipboardWrite(text: String): Boolean = false
     suspend fun pasteFromClipboard(): Boolean = false
     suspend fun longPressText(text: String): Boolean = false
+    suspend fun tapPoint(x: Int, y: Int): Boolean = false
     suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean = false
     suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean = false
     suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean = false
@@ -250,7 +253,7 @@ class RecipeExecutor(
                         "spotify-playlist-play-button" -> playlistPlayButton(observation)
                         else -> return RecipeOutcome.Blocked("Imported ui_click target is not allowlisted.")
                     } ?: return RecipeOutcome.Failed("Imported UI target '$target' was not readable.")
-                    val ok = node.bounds?.top?.let { top -> device.tapTextAt(node.text ?: "Play playlist", top) } ?: false
+                    val ok = tapSelectedNode(node)
                     log("imported_step=$index ui_click target=$target text=${node.text} bounds_top=${node.bounds?.top} tapped=$ok")
                     if (ok) RecipeOutcome.DispatchedUnverified("Tapped imported UI target once.") else RecipeOutcome.Failed("Imported UI target tap failed.")
                 }
@@ -550,7 +553,7 @@ class RecipeExecutor(
         // tap to this row; click-text on the query itself is forbidden
         // (proven to match the search field and open suggestions).
         val rowTop = row.bounds!!.top
-        if (!device.tapTextAt(row.text.orEmpty(), rowTop)) {
+        if (!tapSelectedNode(row)) {
             log("play_music result_click_failed")
             return RecipeOutcome.Failed(
                 "Spotify search for \"$query\" opened, but the first result could not be tapped; nothing was played.")
@@ -602,7 +605,8 @@ class RecipeExecutor(
             marker.contains("now playing") || marker.contains("now_playing") ||
                 marker.contains("now-playing") || marker.contains("nowplaying") ||
                 marker.contains("mini-player") || marker.contains("mini player") || marker.contains("mini_player") ||
-                marker.contains("miniplayer")
+                marker.contains("miniplayer") || marker.contains("player_bar") ||
+                marker.contains("player-bar") || marker.contains("player bar") || marker.contains("playerbar")
         }
         fun rejectionReason(node: RecipeNode): String? {
             val text = node.text?.trim().orEmpty()
@@ -645,7 +649,40 @@ class RecipeExecutor(
                     "view_id=${sanitize(node.viewId.orEmpty(), 80)} verdict=$verdict")
             }
         }
-        return chosen
+        if (chosen != null) return chosen
+        val anchorButton = observation.nodes.asSequence()
+            .filter { node ->
+                val bounds = node.bounds
+                "clickable" in node.flags && node.viewId.orEmpty().endsWith(":id/add_button") &&
+                    bounds != null && bounds.top >= anchorBottom &&
+                    bounds.top.toDouble() < screenBottom * 0.78 && bounds.left > 0 && !nowPlaying(node)
+            }
+            .sortedWith(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
+            .firstOrNull()
+        val buttonBounds = anchorButton?.bounds
+        if (buttonBounds != null) {
+            val tapX = buttonBounds.left / 2
+            val tapY = (buttonBounds.top + buttonBounds.bottom) / 2
+            if (tapX < buttonBounds.left) {
+                if (logCandidates)
+                    log("first_result_row anchor_button top=${buttonBounds.top} left=${buttonBounds.left} tap_x=$tapX tap_y=$tapY")
+                return RecipeNode(
+                    text = null,
+                    viewId = "synthetic_row_body_tap",
+                    className = anchorButton.className,
+                    flags = setOf(SYNTHETIC_ROW_BODY_TAP_FLAG),
+                    bounds = RecipeBounds(tapX, tapY, tapX, tapY),
+                )
+            }
+        }
+        return null
+    }
+
+    private suspend fun tapSelectedNode(node: RecipeNode): Boolean {
+        val bounds = node.bounds ?: return false
+        return if (SYNTHETIC_ROW_BODY_TAP_FLAG in node.flags)
+            device.tapPoint(bounds.left, bounds.top)
+        else device.tapTextAt(node.text ?: "Play playlist", bounds.top)
     }
 
     private fun playlistPlayButton(observation: RecipeObservation): RecipeNode? {

@@ -158,6 +158,19 @@ class AndroidRecipeSession(
         tapNode({ it.text.equals(text, true) && it.bounds != null &&
             kotlin.math.abs(it.bounds.top - top) <= 4 }, "text=$text top=$top")
 
+    override suspend fun tapPoint(x: Int, y: Int): Boolean {
+        val target = identity ?: return false
+        val accepted = try {
+            injector.inject(target.displayId, Bundle().apply {
+                putString("type", "tap")
+                putFloat("x", x.toFloat())
+                putFloat("y", y.toFloat())
+            })
+        } catch (_: Exception) { false }
+        diagnostics("Recipe tap_point x=$x y=$y accepted=$accepted")
+        return accepted
+    }
+
     override suspend fun tapEditor(hintContains: String?): Boolean {
         val observation = observe() ?: return false
         val editor = observation.editor(hintContains) ?: return false

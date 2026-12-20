@@ -22,6 +22,7 @@ private class FakeDevice : RecipeDevice {
     val intentUris = mutableListOf<String>()
     val intents = mutableListOf<Triple<String,String?,String?>>()
     val percentTaps = mutableListOf<Pair<Double,Double>>()
+    val pointTaps = mutableListOf<Pair<Int,Int>>()
     val longPressed = mutableListOf<String>()
     val toasts = mutableListOf<String>()
     val clipboard = mutableListOf<String>()
@@ -55,6 +56,7 @@ private class FakeDevice : RecipeDevice {
         tappedTexts += text; onTapText?.invoke(text); return tapTextResult
     }
     override suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean { percentTaps += xPercent to yPercent; return true }
+    override suspend fun tapPoint(x: Int, y: Int): Boolean { pointTaps += x to y; return true }
     override suspend fun longPressText(text: String): Boolean { longPressed += text; return true }
     override suspend fun toast(message: String): Boolean { toasts += message; return true }
     override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
@@ -509,6 +511,49 @@ class RecipeEngineTest {
         val result = executor(device).run("play-music", mapOf("query" to "lofi"))
         assertEquals(listOf("lofi mix"), device.tappedTexts)
         assertTrue(result.evidence.any { "anchor=none" in it })
+    }
+
+    @Test fun spotifyResultAnchorUsesFirstEligibleAddButtonRowBodyPoint() = runBlocking {
+        suspend fun runWith(nodes: List<RecipeNode>): Pair<FakeDevice, RecipeRunResult> {
+            val device = FakeDevice()
+            device.onIntentView = { _, _ -> device.nodes = nodes }
+            val result = executor(device).run("play-music", mapOf("query" to "lofi"))
+            return device to result
+        }
+
+        val (anchored, anchoredResult) = runWith(listOf(
+            node("lofi", bounds = RecipeBounds(0, 100, 500, 150)),
+            node("Add first to My Library", flags = setOf("clickable"),
+                viewId = "com.spotify.music:id/add_button", bounds = RecipeBounds(842, 200, 900, 326)),
+            node("Add second to My Library", flags = setOf("clickable"),
+                viewId = "com.spotify.music:id/add_button", bounds = RecipeBounds(842, 390, 900, 516)),
+            node("Add item", flags = setOf("clickable"), viewId = "com.spotify.music:id/add_to_button",
+                bounds = RecipeBounds(842, 900, 900, 970)),
+        ))
+        assertEquals(listOf(421 to 263), anchored.pointTaps)
+        assertTrue(anchoredResult.evidence.any { "first_result_row anchor_button top=200 left=842 tap_x=421 tap_y=263" in it })
+
+        val (rejected, rejectedResult) = runWith(listOf(
+            node("lofi", bounds = RecipeBounds(0, 300, 500, 350)),
+            node("Add above", flags = setOf("clickable"), viewId = "com.spotify.music:id/add_button",
+                bounds = RecipeBounds(842, 200, 900, 260)),
+            node("Add below", flags = setOf("clickable"), viewId = "com.spotify.music:id/add_button",
+                bounds = RecipeBounds(842, 790, 900, 850)),
+            node("Player", viewId = "com.spotify.music:id/now_playing_bar_layout",
+                bounds = RecipeBounds(0, 900, 900, 1000)),
+        ))
+        assertTrue(rejected.pointTaps.isEmpty())
+        assertTrue(rejectedResult.outcome is RecipeOutcome.Failed)
+
+        val (rowWins, _) = runWith(listOf(
+            node("lofi", bounds = RecipeBounds(0, 100, 500, 150)),
+            node("lofi radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 200, 700, 326)),
+            node("Add first to My Library", flags = setOf("clickable"),
+                viewId = "com.spotify.music:id/add_button", bounds = RecipeBounds(842, 200, 900, 326)),
+            node("Player", bounds = RecipeBounds(0, 900, 900, 1000)),
+        ))
+        assertEquals(listOf("lofi radio"), rowWins.tappedTexts)
+        assertTrue(rowWins.pointTaps.isEmpty())
     }
 
     @Test fun importedPlayMusicShapeClicksResultAndPlaylistOnceWithoutEditor() = runBlocking {

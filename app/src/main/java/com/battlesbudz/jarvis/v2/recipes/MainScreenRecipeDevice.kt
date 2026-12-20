@@ -256,6 +256,11 @@ class MainScreenRecipeDevice(
         tapNode({ it.text.equals(text, true) && it.bounds != null &&
             kotlin.math.abs(it.bounds.top - top) <= 4 }, "text=$text top=$top")
 
+    override suspend fun tapPoint(x: Int, y: Int): Boolean {
+        diagnostics("Recipe main_tap_point x=$x y=$y")
+        return dispatchTap(x.toFloat(), y.toFloat())
+    }
+
     override suspend fun tapEditor(hintContains: String?): Boolean {
         val observation = observe() ?: return false
         val editor = observation.editor(hintContains) ?: return false
