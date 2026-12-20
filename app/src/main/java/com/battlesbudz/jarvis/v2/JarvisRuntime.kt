@@ -596,6 +596,91 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     private val recipeImportStore by lazy {
         com.battlesbudz.jarvis.v2.recipes.RecipeImportStore(applicationContext)
     }
+    private val recipeScheduleStore by lazy {
+        com.battlesbudz.jarvis.v2.recipes.RecipeScheduleStore(
+            java.io.File(applicationContext.noBackupFilesDir, "recipe-schedules.json"))
+    }
+
+    internal fun scheduleRecipe(
+        recipe: String, slots: Map<String, String>, surface: String,
+        fireAtMs: Long, repeatDaily: Boolean,
+    ): com.battlesbudz.jarvis.v2.recipes.RecipeSchedule {
+        val schedule = com.battlesbudz.jarvis.v2.recipes.RecipeSchedule(
+            id = "sched-${System.currentTimeMillis().toString(36)}-${(0..9999).random()}",
+            recipe = recipe, slots = slots.toMap(), surface = surface, fireAtMs = fireAtMs,
+            repeatDaily = repeatDaily, createdAtMs = System.currentTimeMillis())
+        recipeScheduleStore.add(schedule)
+        com.battlesbudz.jarvis.v2.recipes.RecipeScheduleAlarm.arm(applicationContext, schedule)
+        diagnosticRecorder.recordImportant("Recipe schedule created id=${schedule.id} recipe=$recipe surface=$surface fire_at_ms=$fireAtMs repeat=${if (repeatDaily) "daily" else "once"}")
+        return schedule
+    }
+
+    internal fun listRecipeSchedules() = recipeScheduleStore.list()
+
+    internal fun cancelRecipeSchedule(id: String): Boolean {
+        if (!recipeScheduleStore.remove(id)) return false
+        com.battlesbudz.jarvis.v2.recipes.RecipeScheduleAlarm.cancel(applicationContext, id)
+        diagnosticRecorder.recordImportant("Recipe schedule cancelled id=$id")
+        return true
+    }
+
+    internal fun onRecipeScheduleAlarm(scheduleId: String, done: () -> Unit) {
+        runtimeScope.launch {
+            try {
+                val claimed = recipeScheduleStore.claimDue(scheduleId, System.currentTimeMillis(), java.time.ZoneId.systemDefault())
+                if (claimed == null) {
+                    diagnosticRecorder.recordImportant("Recipe schedule ignored (not due or already claimed) id=$scheduleId")
+                    rearmRecipeSchedules()
+                } else {
+                    diagnosticRecorder.recordImportant("Recipe schedule firing id=${claimed.id} recipe=${claimed.recipe}")
+                    // This is the manual/door run path, so every per-run gate, including class C approval, still applies at fire time.
+                    try {
+                        val result = runRecipeBlocking(claimed.recipe, claimed.slots, claimed.surface)
+                        diagnosticRecorder.recordImportant("Recipe schedule outcome id=${claimed.id} message=${result.outcome.message}")
+                    } finally {
+                        if (claimed.repeatDaily) rearmRecipeSchedules()
+                    }
+                }
+            } catch (e: Exception) {
+                diagnosticRecorder.recordImportant("Recipe schedule failure id=$scheduleId class=${e.javaClass.simpleName}")
+            } finally { done() }
+        }
+    }
+
+    internal fun rearmRecipeSchedules() {
+        val now = System.currentTimeMillis()
+        try {
+            recipeScheduleStore.dropStaleMissed(now).forEach { dropped ->
+                diagnosticRecorder.recordImportant("Recipe schedule missed by over 30 minutes while off; not run late id=${dropped.id} recipe=${dropped.recipe}")
+            }
+        } catch (e: Exception) {
+            diagnosticRecorder.recordImportant("Recipe schedule re-arm failure class=${e.javaClass.simpleName}")
+            return
+        }
+        val schedules = try { recipeScheduleStore.list() } catch (e: Exception) {
+            diagnosticRecorder.recordImportant("Recipe schedule re-arm failure class=${e.javaClass.simpleName}")
+            return
+        }
+        for (schedule in schedules) {
+            try {
+                var current = schedule
+                if (current.repeatDaily && current.fireAtMs <= now) {
+                    val next = current.copy(fireAtMs = com.battlesbudz.jarvis.v2.recipes.RecipeScheduleMath
+                        .nextDailyFireMs(current.fireAtMs, now, java.time.ZoneId.systemDefault()))
+                    recipeScheduleStore.remove(current.id)
+                    recipeScheduleStore.add(next)
+                    current = next
+                }
+                if (current.fireAtMs > now) {
+                    com.battlesbudz.jarvis.v2.recipes.RecipeScheduleAlarm.arm(applicationContext, current)
+                } else if (!current.repeatDaily) {
+                    onRecipeScheduleAlarm(current.id) {}
+                }
+            } catch (e: Exception) {
+                diagnosticRecorder.recordImportant("Recipe schedule re-arm failure id=${schedule.id} class=${e.javaClass.simpleName}")
+            }
+        }
+    }
 
     // -- Local recipe door: Scout pushes named recipes, skipping Gemma ------
     private var recipeDoorServer: com.battlesbudz.jarvis.v2.recipes.RecipeDoorServer? = null
@@ -617,6 +702,12 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll())
 
             override suspend fun importRecipe(jsonText: String) = recipeImportStore.importRecipe(jsonText)
+
+            override fun scheduleRecipe(recipe: String, slots: Map<String, String>, surface: String,
+                fireAtMs: Long, repeatDaily: Boolean) = this@JarvisRuntime.scheduleRecipe(
+                recipe, slots, surface, fireAtMs, repeatDaily)
+            override fun listRecipeSchedules() = this@JarvisRuntime.listRecipeSchedules()
+            override fun cancelRecipeSchedule(id: String) = this@JarvisRuntime.cancelRecipeSchedule(id)
 
             override fun accessibilityConnected(): Boolean =
                 io.droidmcp.accessibility.AccessibilityServiceHolder.isConnected()

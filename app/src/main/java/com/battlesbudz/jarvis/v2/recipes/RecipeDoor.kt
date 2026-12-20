@@ -33,6 +33,9 @@ import kotlin.concurrent.thread
  *   GET /health   -> {"result":"ok","accessibility_connected":true,
  *                     "accessibility_enabled":true,...}
  *   GET /recipes  -> {"result":"ok","recipes":[...]}
+ *   POST /recipes/schedule {"recipe":"flashlight","slots":{},"in_seconds":60}
+ *   GET /recipes/schedules -> {"result":"ok","schedules":[...]}
+ *   POST /recipes/schedule/cancel {"id":"sched-..."}
  * Auth: Authorization: Bearer <token> (or X-Recipe-Token). The door is
  * off until enabled in settings; the token is generated on first enable
  * and shown in settings for Scout's client config. Bind is all
@@ -73,6 +76,10 @@ interface RecipeDoorRunner {
     fun listRecipes(): List<Recipe> = RecipeRegistry.offered
     suspend fun importRecipe(jsonText: String): RecipeImportResult =
         RecipeImportResult(errors = listOf("recipe import is unavailable"))
+    fun scheduleRecipe(recipe: String, slots: Map<String, String>, surface: String,
+        fireAtMs: Long, repeatDaily: Boolean): RecipeSchedule? = null
+    fun listRecipeSchedules(): List<RecipeSchedule> = emptyList()
+    fun cancelRecipeSchedule(id: String): Boolean = false
 }
 
 class RecipeDoorHandler(
@@ -97,8 +104,11 @@ class RecipeDoorHandler(
                 .toString())
             method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
             method == "POST" && path == "/recipes/import" -> importRecipe(body)
+            method == "POST" && path == "/recipes/schedule" -> scheduleRecipe(body)
+            method == "GET" && path == "/recipes/schedules" -> schedulesJson()
+            method == "POST" && path == "/recipes/schedule/cancel" -> cancelSchedule(body)
             method == "POST" && path == "/recipe" -> runRecipe(body)
-            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, POST /recipes/import, POST /recipes/schedule, GET /recipes/schedules, or POST /recipes/schedule/cancel."))
         }
     }
 
@@ -165,6 +175,80 @@ class RecipeDoorHandler(
             .put("message", result.outcome.message)
             .put("evidence", JSONArray(result.evidence))
             .toString())
+    }
+
+    private fun scheduleRecipe(body: String): Reply {
+        val request = try { JSONObject(body) } catch (_: Exception) {
+            return Reply(400, errorJson("bad_json", "Request body must be a JSON object."))
+        }
+        val recipeName = request.optString("recipe").trim()
+        val surface = request.optString("surface").ifBlank { "main" }
+        if (surface !in setOf("main", "operated"))
+            return Reply(400, rejectedJson(recipeName, "schedule", "Surface must be \"main\" or \"operated\"."))
+        val recipe = runner.listRecipes().firstOrNull { it.name == recipeName }
+            ?: return Reply(400, rejectedJson(recipeName, "schedule", "Unknown recipe '$recipeName'. Known recipes: ${runner.listRecipes().joinToString { it.name }}."))
+        if (recipe.status == RecipeStatus.BROKEN)
+            return Reply(400, rejectedJson(recipeName, "schedule", "Recipe $recipeName is marked broken and is not offered."))
+        val slotsJson = request.optJSONObject("slots") ?: JSONObject()
+        val slots = mutableMapOf<String, String>()
+        val keys = slotsJson.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = slotsJson.opt(key)
+            slots[key] = when (value) {
+                is String -> value
+                is Number, is Boolean -> value.toString()
+                else -> return Reply(400, rejectedJson(recipeName, "schedule", "Slot '$key' must be a string, number, or boolean."))
+            }
+        }
+        when (val validation = RecipeInputs.validate(recipe, slots)) {
+            is RecipeInputValidation.Rejected -> return Reply(400, rejectedJson(recipeName, "schedule", validation.reason))
+            is RecipeInputValidation.Valid -> Unit
+        }
+        val hasAbsolute = request.has("fire_at_ms") && !request.isNull("fire_at_ms")
+        val hasRelative = request.has("in_seconds") && !request.isNull("in_seconds")
+        if (hasAbsolute == hasRelative)
+            return Reply(400, rejectedJson(recipeName, "schedule", "Provide exactly one of fire_at_ms or in_seconds."))
+        val now = System.currentTimeMillis()
+        val fireAtMs = try {
+            if (hasAbsolute) request.getLong("fire_at_ms") else {
+                val seconds = request.getDouble("in_seconds")
+                if (!seconds.isFinite() || seconds <= 0 || seconds > Long.MAX_VALUE / 1000.0) throw IllegalArgumentException()
+                now + (seconds * 1000).toLong()
+            }
+        } catch (_: Exception) {
+            return Reply(400, rejectedJson(recipeName, "schedule", "Fire time must be a valid number."))
+        }
+        RecipeScheduleMath.validateFireTime(fireAtMs, now)?.let {
+            return Reply(400, rejectedJson(recipeName, "schedule", it))
+        }
+        val repeat = request.optString("repeat", "once")
+        if (repeat !in setOf("once", "daily"))
+            return Reply(400, rejectedJson(recipeName, "schedule", "Repeat must be \"once\" or \"daily\"."))
+        val schedule = runner.scheduleRecipe(recipeName, slots, surface, fireAtMs, repeat == "daily")
+            ?: return Reply(500, errorJson("unavailable", "scheduling is unavailable"))
+        return Reply(200, JSONObject().put("result", "scheduled").put("id", schedule.id)
+            .put("recipe", schedule.recipe).put("surface", schedule.surface)
+            .put("fire_at_ms", schedule.fireAtMs).put("repeat", if (schedule.repeatDaily) "daily" else "once").toString())
+    }
+
+    private fun schedulesJson(): Reply {
+        val schedules = JSONArray()
+        runner.listRecipeSchedules().forEach { schedule ->
+            val slots = JSONObject()
+            schedule.slots.forEach { (key, value) -> slots.put(key, value) }
+            schedules.put(JSONObject().put("id", schedule.id).put("recipe", schedule.recipe)
+                .put("slots", slots).put("surface", schedule.surface).put("fire_at_ms", schedule.fireAtMs)
+                .put("repeat", if (schedule.repeatDaily) "daily" else "once"))
+        }
+        return Reply(200, JSONObject().put("result", "ok").put("schedules", schedules).toString())
+    }
+
+    private fun cancelSchedule(body: String): Reply {
+        val id = try { JSONObject(body).optString("id") } catch (_: Exception) { "" }
+        if (id.isBlank() || !runner.cancelRecipeSchedule(id))
+            return Reply(404, errorJson("unknown_schedule", "Unknown recipe schedule id."))
+        return Reply(200, JSONObject().put("result", "cancelled").put("id", id).toString())
     }
 
     private fun recipesJson(): String {
