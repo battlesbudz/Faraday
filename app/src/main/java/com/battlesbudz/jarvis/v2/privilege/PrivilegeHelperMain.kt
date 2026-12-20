@@ -21,9 +21,16 @@ import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Display
+import android.view.Surface
+import com.battlesbudz.jarvis.v2.display.DisplayMechanicsPolicy
+import android.os.Handler
+import android.os.SystemClock
 import java.io.File
-import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 /** app_process entry point. Launched only by wireless ADB; the handoff nonce is supplied on stdin. */
@@ -42,6 +49,7 @@ object PrivilegeHelperMain {
         val backend = ShellPrivilegeBackend(context, packageName, appUid)
         val binder = object : IPrivilegeHelper.Stub() {
             override fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int) = backend.createVirtualDisplay(name, width, height, densityDpi)
+            override fun createVirtualDisplayWithSurface(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface) = backend.createVirtualDisplayWithSurface(name, width, height, densityDpi, surface)
             override fun releaseVirtualDisplay(displayId: Int) = backend.releaseVirtualDisplay(displayId)
             override fun enableAccessibilityService(component: String) = backend.enableAccessibilityService(component)
             override fun grantPermission(permissionName: String) = backend.grantPermission(permissionName)
@@ -212,6 +220,7 @@ internal object OperatedDisplayFlags {
     const val TOUCH_FEEDBACK_DISABLED = 1 shl 13
     const val OWN_FOCUS = 1 shl 14
     const val DEVICE_DISPLAY_GROUP = 1 shl 15
+    const val STEAL_TOP_FOCUS_DISABLED = 1 shl 16
 
     fun forSdk(sdkInt: Int): Int {
         var flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
@@ -221,9 +230,12 @@ internal object OperatedDisplayFlags {
             DESTROY_CONTENT_ON_REMOVAL or SHOULD_SHOW_SYSTEM_DECORATIONS
         if (sdkInt >= 33) flags = flags or TRUSTED or OWN_DISPLAY_GROUP or
             ALWAYS_UNLOCKED or TOUCH_FEEDBACK_DISABLED
-        if (sdkInt >= 34) flags = flags or OWN_FOCUS or DEVICE_DISPLAY_GROUP
+        if (sdkInt >= 34) flags = flags or OWN_FOCUS or DEVICE_DISPLAY_GROUP or STEAL_TOP_FOCUS_DISABLED
         return flags
     }
+
+    fun untrustedFallback(sdkInt: Int): Int = forSdk(sdkInt) and
+        (TRUSTED or OWN_DISPLAY_GROUP or ALWAYS_UNLOCKED or OWN_FOCUS or DEVICE_DISPLAY_GROUP or STEAL_TOP_FOCUS_DISABLED).inv()
 }
 
 /** Shell-side enforcement duplicates the charter's closed AIDL and A7 symbolic permission set. */
@@ -231,24 +243,49 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
     private val displays = ConcurrentHashMap<Int, android.hardware.display.VirtualDisplay>()
     private val displayReaders = ConcurrentHashMap<Int, ImageReader>()
     private val frameCache = HelperFrameCache(System::currentTimeMillis)
+    private val keepAwakeExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "faraday-display-keep-awake").apply { isDaemon = true }
+    }
+    private val keepAwakeFutures = ConcurrentHashMap<Int, ScheduledFuture<*>>()
+    private val keepAwakeLogged = ConcurrentHashMap.newKeySet<Int>()
+
     fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int): Int {
         require(name.isNotBlank() && width in 1..8192 && height in 1..8192 && densityDpi in 1..1000)
-        // The display surface comes from an ImageReader retained for the display's
-        // lifetime (Mika's AgentDisplay route).
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        return createVirtualDisplayPath(name, width, height, densityDpi, reader.surface, reader)
+    }
+
+    fun createVirtualDisplayWithSurface(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface): Int {
+        require(name.isNotBlank() && width in 1..8192 && height in 1..8192 && densityDpi in 1..1000)
+        require(surface.isValid) { "The app-owned ImageReader surface is invalid." }
+        return createVirtualDisplayPath(name, width, height, densityDpi, surface, null)
+    }
+
+    private fun createVirtualDisplayPath(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface, reader: ImageReader?): Int {
+        val manager = try { shellDisplayManager() } catch (failure: Throwable) { reader?.close(); throw failure }
+        val fullFlags = OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT)
+        var usedFlags = fullFlags
         val display = try {
-            shellDisplayManager().createVirtualDisplay(name, width, height, densityDpi, reader.surface,
-                OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT))
-        } catch (failure: Throwable) {
-            reader.close()
-            System.err.println("faraday-helper stage=create-virtual-display-failed ${failure.javaClass.name}: ${failure.message}")
-            throw failure
+            manager.createVirtualDisplay(name, width, height, densityDpi, surface, fullFlags)
+        } catch (first: Throwable) {
+            System.err.println("faraday-helper stage=create-virtual-display-retry ${first.javaClass.name}: ${first.message}")
+            try {
+                usedFlags = OperatedDisplayFlags.untrustedFallback(Build.VERSION.SDK_INT)
+                manager.createVirtualDisplay(name, width, height, densityDpi, surface, usedFlags)
+            } catch (retry: Throwable) {
+                reader?.close()
+                System.err.println("faraday-helper stage=create-virtual-display-failed ${retry.javaClass.name}: ${retry.message}")
+                throw retry
+            }
         }
-        if (display == null) { reader.close(); return -1 }
-        displays[display.display.displayId] = display
-        displayReaders[display.display.displayId] = reader
-        System.err.println("faraday-helper stage=create-virtual-display-ok displayId=${display.display.displayId}")
-        return display.display.displayId
+        if (display == null) { reader?.close(); return -1 }
+        val id = display.display.displayId
+        displays[id] = display
+        if (reader != null) displayReaders[id] = reader
+        System.err.println("faraday-helper stage=create-virtual-display-ok displayId=$id width=$width height=$height densityDpi=$densityDpi flags=$usedFlags trusted=${usedFlags and OperatedDisplayFlags.TRUSTED != 0} surface=${if (reader == null) "app" else "helper"}")
+        applyDisplayMechanics(id)
+        scheduleKeepAwake(id)
+        return id
     }
 
     /**
@@ -268,7 +305,60 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         constructor.isAccessible = true
         return constructor.newInstance(context)
     }
+    private fun applyDisplayMechanics(displayId: Int) {
+        val windowingOk = runCatching {
+            val service = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)!!
+            service.javaClass.getMethod("setDisplayWindowingMode", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(service, displayId, DisplayMechanicsPolicy.WINDOWING_MODE_FULLSCREEN)
+        }.isSuccess
+        val imeOk = runCatching {
+            val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "window")
+            val stub = Class.forName("android.view.IWindowManager\$Stub")
+            val service = stub.getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)!!
+            service.javaClass.getMethod("setDisplayImePolicy", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(service, displayId, DisplayMechanicsPolicy.IME_POLICY_LOCAL)
+        }.isSuccess
+        System.err.println("faraday-helper stage=display-mechanics displayId=$displayId windowing=${if (windowingOk) "ok" else "fail"} ime=${if (imeOk) "ok" else "fail"}")
+    }
+
+    private fun scheduleKeepAwake(displayId: Int) {
+        val future = keepAwakeExecutor.scheduleAtFixedRate({
+            if (!DisplayMechanicsPolicy.shouldKeepAwake(displayId, displays.keys)) return@scheduleAtFixedRate
+            val ok = runCatching {
+                val manager = context.getSystemService(Context.POWER_SERVICE)!!
+                runCatching {
+                    manager.javaClass.getMethod("userActivity", Long::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                        .invoke(manager, SystemClock.uptimeMillis(), 0, 0)
+                }.getOrElse {
+                    manager.javaClass.getMethod("userActivity", Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                        .invoke(manager, SystemClock.uptimeMillis(), false)
+                }
+            }.isSuccess
+            if (keepAwakeLogged.add(displayId)) System.err.println("faraday-helper stage=keep-awake displayId=$displayId result=${if (ok) "ok" else "fail"}")
+        }, DisplayMechanicsPolicy.KEEP_AWAKE_INTERVAL_MS, DisplayMechanicsPolicy.KEEP_AWAKE_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        keepAwakeFutures.put(displayId, future)?.cancel(false)
+    }
+
+    private fun registerOrientationWatch() {
+        runCatching {
+            shellDisplayManager().registerDisplayListener(object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId !in displays.keys) return
+                    runCatching {
+                        val display = shellDisplayManager().getDisplay(displayId) ?: return@runCatching
+                        val mode = display.mode
+                        System.err.println("faraday-helper stage=display-orientation displayId=$displayId rotation=${display.rotation} width=${mode.physicalWidth} height=${mode.physicalHeight}")
+                    }
+                }
+            }, Handler(Looper.getMainLooper()))
+        }
+    }
+
     fun releaseVirtualDisplay(displayId: Int) {
+        keepAwakeFutures.remove(displayId)?.cancel(false)
+        keepAwakeLogged.remove(displayId)
         frameCache.invalidate(displayId)
         displays.remove(displayId)?.release()
         displayReaders.remove(displayId)?.close()
@@ -386,6 +476,9 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         @Volatile private var active: ShellPrivilegeBackend? = null
         fun releaseAll() {
             val backend = active ?: return
+            backend.keepAwakeFutures.values.forEach { it.cancel(false) }
+            backend.keepAwakeFutures.clear()
+            backend.keepAwakeLogged.clear()
             backend.displays.values.toList().forEach { runCatching { it.release() } }
             backend.displays.clear()
             backend.displayReaders.values.toList().forEach { runCatching { it.close() } }
@@ -393,5 +486,5 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
             backend.frameCache.clear()
         }
     }
-    init { active = this }
+    init { active = this; registerOrientationWatch() }
 }

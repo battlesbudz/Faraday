@@ -1,7 +1,11 @@
 package com.battlesbudz.jarvis.v2.display
 
+import android.graphics.PixelFormat
+import android.media.ImageReader
+import android.view.Surface
 import com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper
 import com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState
+import com.battlesbudz.jarvis.v2.privilege.RgbaFramePacker
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Public-to-v2 display contract consumed by operated-task and watch surfaces. */
@@ -17,24 +21,62 @@ fun interface DisplayEventListener { fun onEvent(event: OperatedDisplayEvent) }
 
 interface OperatedDisplayHelper {
     fun create(name: String, width: Int, height: Int, densityDpi: Int): Int
+    fun createWithSurface(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface): Int = -1
     fun release(displayId: Int)
     fun moveTask(taskId: Int, displayId: Int): Boolean
     fun readFrame(displayId: Int): DisplayFrameMailbox.Frame?
+}
+
+class AppFrameReader(width: Int, height: Int) : AutoCloseable {
+    private val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+    val surface: Surface = reader.surface
+    private var isClosed = false
+
+    @Synchronized fun readFrame(displayId: Int): DisplayFrameMailbox.Frame? = runCatching {
+        if (isClosed) return null
+        val image = reader.acquireLatestImage() ?: return null
+        try {
+            val plane = image.planes.firstOrNull() ?: return null
+            val packed = RgbaFramePacker.pack(plane.buffer, image.width, image.height,
+                plane.rowStride, plane.pixelStride, System.currentTimeMillis())
+            DisplayFrameMailbox.Frame(displayId, packed.width, packed.height, packed.rgba, packed.capturedAtMs)
+        } finally {
+            image.close()
+        }
+    }.getOrNull()
+
+    @Synchronized override fun close() {
+        if (isClosed) return
+        isClosed = true
+        runCatching { reader.close() }
+    }
 }
 
 /** Owns only a helper-created display. It intentionally has no main-display fallback. */
 class HelperOperatedDisplay(
     private val helperProvider: () -> OperatedDisplayHelper? = ::connectedHelper,
     private val listener: DisplayEventListener = DisplayEventListener {},
+    private val appReaderFactory: (Int, Int) -> AppFrameReader? = { w, h -> runCatching { AppFrameReader(w, h) }.getOrNull() },
 ) : AutoCloseable {
     @Volatile private var identity: OperatedDisplayIdentity? = null
     private val closed = AtomicBoolean(false)
+    @Volatile private var appReader: AppFrameReader? = null
 
     @Synchronized fun create(taskId: String, appName: String, width: Int, height: Int, densityDpi: Int): OperatedDisplayIdentity {
         check(identity == null && !closed.get()) { "An operated display is already active or this owner is closed." }
         require(taskId.isNotBlank() && appName.isNotBlank())
         val helper = helperProvider() ?: throw IllegalStateException("The app-control helper is unavailable. The task stopped.")
-        val id = helper.create("Faraday-$taskId", width, height, densityDpi)
+        val reader = runCatching { appReaderFactory(width, height) }.getOrNull()
+        val surfaceId = reader?.let {
+            runCatching { helper.createWithSurface("Faraday-$taskId", width, height, densityDpi, it.surface) }.getOrDefault(-1)
+        } ?: -1
+        val id = if (DisplayMechanicsPolicy.surfaceRouteAccepted(surfaceId)) {
+            appReader = reader
+            surfaceId
+        } else {
+            runCatching { reader?.close() }
+            if (surfaceId == 0) 0 else helper.create("Faraday-$taskId", width, height, densityDpi)
+        }
         check(id >= 0) { "The helper could not create the operated display." }
         return OperatedDisplayIdentity(id, taskId, appName).also {
             identity = it
@@ -48,6 +90,7 @@ class HelperOperatedDisplay(
     fun readFrame(): DisplayFrameMailbox.Frame? {
         val active = identity ?: return null
         if (active.displayId == 0) return null
+        appReader?.let { return it.readFrame(active.displayId) }
         val helper = helperProvider() ?: return null
         return helper.readFrame(active.displayId)
     }
@@ -68,22 +111,30 @@ class HelperOperatedDisplay(
 
     @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        val active = identity ?: return
+        val active = identity ?: run { closeAppReader(); return }
         identity = null
         // Keep the A2 fake/compatibility contract observable, but never issue a helper release
         // against Android's main display even if a broken helper reports id zero.
         if (active.displayId == 0) {
+            closeAppReader()
             listener.onEvent(OperatedDisplayEvent(active, OperatedDisplayEvent.Kind.ORPHANED, System.currentTimeMillis()))
             return
         }
         val helper = helperProvider()
         if (helper == null) {
+            closeAppReader()
             listener.onEvent(OperatedDisplayEvent(active, OperatedDisplayEvent.Kind.ORPHANED, System.currentTimeMillis()))
             return
         }
-        helper.release(active.displayId)
+        try {
+            helper.release(active.displayId)
+        } finally {
+            closeAppReader()
+        }
         listener.onEvent(OperatedDisplayEvent(active, OperatedDisplayEvent.Kind.RELEASED, System.currentTimeMillis()))
     }
+
+    private fun closeAppReader() { appReader?.let { runCatching { it.close() } }; appReader = null }
 
     companion object {
         private fun connectedHelper(): OperatedDisplayHelper? {
@@ -91,6 +142,8 @@ class HelperOperatedDisplay(
             val remote = IPrivilegeHelper.Stub.asInterface(binder)
             return object : OperatedDisplayHelper {
                 override fun create(name: String, width: Int, height: Int, densityDpi: Int) = remote.createVirtualDisplay(name, width, height, densityDpi)
+                override fun createWithSurface(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface) =
+                    runCatching { remote.createVirtualDisplayWithSurface(name, width, height, densityDpi, surface) }.getOrDefault(-1)
                 override fun release(displayId: Int) = remote.releaseVirtualDisplay(displayId)
                 override fun moveTask(taskId: Int, displayId: Int) = remote.moveTaskToDisplay(taskId, displayId)
                 override fun readFrame(displayId: Int) = runCatching {

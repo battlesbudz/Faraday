@@ -1,10 +1,12 @@
 package com.battlesbudz.jarvis.v2.privilege;
 
 import android.os.Bundle;
+import android.view.Surface;
 
-/** Closed shell helper contract. Additions require an A1 charter amendment. Battles approved readFrame on 2026-11-23. */
+/** Decision 12 (2026-12-20) approved the app-owned ImageReader surface route. */
 interface IPrivilegeHelper {
     int createVirtualDisplay(String name, int width, int height, int densityDpi);
+    int createVirtualDisplayWithSurface(String name, int width, int height, int densityDpi, in Surface surface);
     void releaseVirtualDisplay(int displayId);
     boolean enableAccessibilityService(String component);
     boolean grantPermission(String permissionName);

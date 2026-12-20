@@ -77,6 +77,16 @@ class OperatedDisplayTest {
         assertNull(display.readFrame())
     }
 
+    @Test fun missingAppReaderUsesHelperCreateAndBinderFrameRead() {
+        val frame = DisplayFrameMailbox.Frame(12, 1, 1, byteArrayOf(1, 2, 3, 4), 8)
+        val helper = FakeHelper(frame = frame)
+        val display = HelperOperatedDisplay({ helper }, appReaderFactory = { _, _ -> null })
+        display.create("task-helper-route", "YouTube", 800, 400, 420)
+        assertEquals(frame, display.readFrame())
+        assertEquals(listOf(12), helper.frameReads)
+        assertEquals("helper_binder", DisplayMechanicsPolicy.frameRoute(false))
+    }
+
     @Test fun frameReadNeverTargetsDisplayZero() {
         val helper = FakeHelper(0, DisplayFrameMailbox.Frame(0, 1, 1, byteArrayOf(1, 2, 3, 4), 1))
         val display = HelperOperatedDisplay({ helper })
