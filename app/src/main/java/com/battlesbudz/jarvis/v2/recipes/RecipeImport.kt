@@ -14,6 +14,7 @@ object RecipeImport {
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
         "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity",
+        "set_timer", "set_alarm",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
 
@@ -43,34 +44,50 @@ object RecipeImport {
                     if (seconds == null || seconds < 0 || seconds > 30)
                         errors += "step $index: wait_seconds must be between 0 and 30"
                 }
+                "set_timer" -> {
+                    val raw = step.fields["value"] ?: step.fields["seconds"]
+                    if (!validIntegerSlotOrLiteral(parsed, raw, 1, 86400))
+                        errors += "step $index: set_timer seconds must be an integer from 1 to 86400"
+                }
+                "set_alarm" -> {
+                    val raw = step.fields["value"] ?: step.fields["time"]
+                    val valid = if (raw != null) {
+                        val match = Regex("^(\\{[a-z][a-z0-9_]*}|[0-9]{1,2}):(\\{[a-z][a-z0-9_]*}|[0-9]{1,2})$").matchEntire(raw)
+                        if (match == null) false else {
+                            val hour = match.groupValues[1]
+                            val minute = match.groupValues[2]
+                            validIntegerSlotOrLiteral(parsed, hour, 0, 23) &&
+                                validIntegerSlotOrLiteral(parsed, minute, 0, 59)
+                        }
+                    } else validIntegerSlotOrLiteral(parsed, step.fields["hour"], 0, 23) &&
+                        validIntegerSlotOrLiteral(parsed, step.fields["minute"], 0, 59)
+                    if (!valid) errors += "step $index: set_alarm needs hour 0..23 and minute 0..59"
+                }
                 "intent_view" -> {
                     val packageName = step.fields["package"].orEmpty()
-                    if (!allowedPackageValue(parsed, packageName, RecipeFences.LAUNCHABLE_PACKAGES))
-                        errors += "step $index: intent_view package is not allowlisted"
+                    if (!allowedPackageValue(parsed, packageName, emptySet()))
+                        errors += "step $index: intent_view package has invalid package syntax"
                     if (step.fields["uri"].isNullOrBlank()) errors += "step $index: intent_view needs uri"
                 }
                 "launch_app" -> {
                     val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
-                    val launchValues = RecipeFences.LAUNCHABLE_PACKAGES + RecipeFences.APP_PACKAGES.keys
-                    if (!allowedPackageValue(parsed, value, launchValues))
-                        errors += "step $index: launch_app value is not allowlisted"
+                    if (!allowedPackageValue(parsed, value, emptySet(), friendlyNames = true))
+                        errors += "step $index: launch_app value must be a friendly app name or valid package"
                 }
-                "press_back" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], RecipeFences.PRESS_BACK_SURFACES))
-                    errors += "step $index: press_back surface is not allowlisted"
+                "press_back" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                    errors += "step $index: press_back surface has invalid package syntax"
                 "click_text" -> {
                     val surface = step.fields["surface"]
-                    if (!allowedSurfaceValue(parsed, surface, RecipeFences.CLICK_TEXT_SURFACES))
-                        errors += "step $index: click_text surface is not allowlisted"
+                    if (!allowedSurfaceValue(parsed, surface, emptySet()))
+                        errors += "step $index: click_text surface has invalid package syntax"
                     val text = step.fields["text"]
-                    if (text != null && !text.startsWith("{") &&
-                        !(surface == "com.spotify.music" && text in RecipeFences.SPOTIFY_CLICK_TEXTS))
-                        errors += "step $index: click_text must use an allowlisted exact text"
+                    if (text.isNullOrBlank()) errors += "step $index: click_text needs exact text"
                 }
-                "open_thread", "focus_field", "send_message" -> if (!allowedSurfaceValue(
+                "open_thread", "send_message" -> if (!allowedSurfaceValue(
                     parsed, step.fields["surface"], RecipeFences.SEND_SURFACES))
                     errors += "step $index: ${step.type} surface is not allowlisted"
-                "type_text" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], RecipeFences.TYPE_SURFACES))
-                    errors += "step $index: type_text surface is not allowlisted"
+                "focus_field", "type_text" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                    errors += "step $index: ${step.type} surface has invalid package syntax"
             }
             if (step.type == "send_message" && (parsed.recipeClass != RecipeClass.C ||
                     !parsed.approvalRequired || !parsed.approvalPerAction))
@@ -86,19 +103,41 @@ object RecipeImport {
         return if (errors.isEmpty()) Validation.Accepted(parsed) else Validation.Rejected(errors.distinct())
     }
 
-    private fun allowedPackageValue(recipe: Recipe, value: String, allowed: Set<String>): Boolean {
+    private fun allowedPackageValue(
+        recipe: Recipe, value: String, allowed: Set<String>, friendlyNames: Boolean = false,
+    ): Boolean {
+        fun valid(candidate: String): Boolean = candidate in allowed ||
+            (allowed.isEmpty() && RecipeFences.validPackageName(candidate)) ||
+            (friendlyNames && candidate.lowercase() in RecipeFences.APP_PACKAGES)
         return if (value.startsWith("{") && value.endsWith("}")) {
             val inputName = value.substring(1, value.length - 1)
-            val enum = recipe.input(inputName)?.enumValues ?: recipe.derivedInputs
-                .firstOrNull { it.name == inputName && it.transform == "app_package" }
-                ?.let { derived -> recipe.input(derived.from)?.enumValues?.mapNotNull(RecipeFences.APP_PACKAGES::get) }
-                ?: return false
-            enum.isNotEmpty() && enum.all { it in allowed }
-        } else value in allowed
+            val input = recipe.input(inputName)
+            val derived = recipe.derivedInputs.firstOrNull { it.name == inputName && it.transform == "app_package" }
+            val enum = input?.enumValues ?: derived
+                ?.let { spec -> recipe.input(spec.from)?.enumValues?.mapNotNull { candidate ->
+                    RecipeFences.APP_PACKAGES[candidate.lowercase()] ?: candidate.takeIf(RecipeFences::validPackageName)
+                } }
+            when {
+                enum != null -> enum.isNotEmpty() && enum.all(::valid)
+                derived != null -> true // The app_package transform rejects invalid runtime input.
+                input != null && allowed.isEmpty() -> true // Runtime package syntax is checked after expansion.
+                else -> false
+            }
+        } else valid(value)
     }
 
     private fun allowedSurfaceValue(recipe: Recipe, value: String?, allowed: Set<String>): Boolean =
         value != null && allowedPackageValue(recipe, value, allowed)
+
+    private fun validIntegerSlotOrLiteral(recipe: Recipe, raw: String?, min: Int, max: Int): Boolean {
+        if (raw == null) return false
+        if (raw.startsWith("{") && raw.endsWith("}")) {
+            val input = recipe.input(raw.substring(1, raw.length - 1)) ?: return false
+            return input.type == RecipeInputType.INTEGER || input.type == RecipeInputType.STRING
+        }
+        val value = raw.toIntOrNull() ?: return false
+        return value in min..max
+    }
 }
 
 data class RecipeImportResult(val name: String? = null, val version: Int? = null, val errors: List<String> = emptyList()) {

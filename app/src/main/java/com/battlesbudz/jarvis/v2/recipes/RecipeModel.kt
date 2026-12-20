@@ -78,12 +78,14 @@ data class Recipe(
 
 /**
  * Fences carried over from the proven registry. The executor enforces these
- * regardless of what any recipe or model output says: allowlisted apps,
- * surfaces and texts only, so a recipe can never express a dial, a delete,
- * a payment or a send outside the class C gate.
+ * regardless of what any recipe or model output says: valid package syntax
+ * for general foreground operations, with class-C messaging still fenced to
+ * approved messaging surfaces and exact per-action approval.
  */
 object RecipeFences {
-    /** open-app allowlist: friendly name -> verified package. No dialer/messages/mail. */
+    /** Friendly names remain conveniences; launch and foreground operations accept any syntactically valid Android package.
+     *  Class-C messaging remains restricted to SEND_SURFACES and exact per-action approval. */
+    /** Friendly app-name shortcuts. Direct package names use validPackageName below. */
     val APP_PACKAGES: Map<String, String> = linkedMapOf(
         "clock" to "com.sec.android.app.clockpackage",
         "camera" to "com.sec.android.app.camera",
@@ -105,30 +107,17 @@ object RecipeFences {
         "maps" to "Maps", "youtube" to "YouTube", "spotify" to "Spotify",
         "messenger" to "Messenger",
     )
-    /** Surfaces where typing is allowed (search + messaging). */
-    val TYPE_SURFACES = setOf(
-        "com.google.android.youtube", "com.spotify.music",
-        "com.google.android.apps.maps", "com.android.chrome", "com.whatsapp",
-        "com.facebook.orca", "org.telegram.messenger",
-        "org.thoughtcrime.securesms", "com.samsung.android.messaging",
-        "com.google.android.apps.messaging",
-    )
     /** Send is class C, messaging surfaces only, exact-approval gated. */
     val SEND_SURFACES = setOf(
         "com.whatsapp", "com.facebook.orca", "org.telegram.messenger",
         "org.thoughtcrime.securesms", "com.samsung.android.messaging",
         "com.google.android.apps.messaging",
     )
-    val CLICK_TEXT_SURFACES = SEND_SURFACES + "com.spotify.music"
-    val PRESS_BACK_SURFACES = SEND_SURFACES + "com.spotify.music"
-    /** Spotify click-text is an enum, never free text: the captured
-     *  playlist play identity only (v28 proof, 2026-12-17). Result rows are
-     *  selected by bounds below the search field, never by query text. */
-    val SPOTIFY_CLICK_TEXTS = setOf("Play playlist", "Playlists", "Songs", "Artists", "Albums", "Podcasts & Shows", "Episodes", "Genres & Moods")
     val TORCH_STATES = setOf("on", "off", "toggle")
     val VOLUME_DIRECTIONS = setOf("up", "down")
     val MEDIA_COMMANDS = setOf("Play", "Pause", "Play/Pause", "Next", "Previous", "Stop")
-    val BRIGHTNESS_LEVELS = setOf("25", "50", "75", "100")
+    /** Valid integer brightness percentages. */
+    fun validBrightnessLevel(value: String): Boolean = value.toIntOrNull()?.let { it in 0..100 } == true
     val INTENT_ACTIONS = setOf(
         "android.intent.action.VIEW",
         "android.media.action.MEDIA_PLAY_FROM_SEARCH",
@@ -138,8 +127,9 @@ object RecipeFences {
     )
     const val TEXT_MAX = 500
 
-    /** Every package a recipe may launch on the operated display. */
-    val LAUNCHABLE_PACKAGES: Set<String> = APP_PACKAGES.values.toSet() + SEND_SURFACES
+    /** Android package syntax used for app launches and foreground surfaces. */
+    val PACKAGE_NAME = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+    fun validPackageName(value: String): Boolean = PACKAGE_NAME.matches(value)
 }
 
 /** Strict recipe validation, mirroring pre_common.validate_recipe. */
@@ -207,13 +197,9 @@ object RecipeValidator {
                 continue
             }
             if (derived.transform == "app_package" || derived.transform == "app_label") {
-                val allowed = if (derived.transform == "app_package") RecipeFences.APP_PACKAGES.keys
-                    else RecipeFences.APP_LABELS.keys
                 val enum = source.enumValues.orEmpty()
-                val bad = enum.filter { it !in allowed }
-                if (enum.isEmpty() || bad.isNotEmpty())
-                    errors += "derived input ${derived.name}: ${derived.transform} source needs an enum " +
-                        "of allowlisted app names (bad: $bad)"
+                val bad = enum.filter { it !in RecipeFences.APP_PACKAGES.keys && !RecipeFences.validPackageName(it) }
+                if (bad.isNotEmpty()) errors += "derived input ${derived.name}: source contains invalid app names/packages (bad: $bad)"
             }
         }
         if (recipe.idempotency == RecipeIdempotency.RUN_ONCE && recipe.input("dedupe_key") == null)
@@ -341,10 +327,10 @@ object RecipeInputs {
             val source = values[spec.from] ?: continue
             derived[spec.name] = when (spec.transform) {
                 "url_encode" -> URLEncoder.encode(source, "UTF-8")
-                "app_package" -> RecipeFences.APP_PACKAGES[source]
-                    ?: return RecipeInputValidation.Rejected("App '$source' is not allowlisted.")
-                "app_label" -> RecipeFences.APP_LABELS[source]
-                    ?: return RecipeInputValidation.Rejected("App '$source' is not allowlisted.")
+                "app_package" -> RecipeFences.APP_PACKAGES[source.lowercase()]
+                    ?: source.takeIf(RecipeFences::validPackageName)
+                    ?: return RecipeInputValidation.Rejected("App/package '$source' has invalid package syntax.")
+                "app_label" -> RecipeFences.APP_LABELS[source.lowercase()] ?: source
                 else -> return RecipeInputValidation.Rejected("Unknown derived transform ${spec.transform}.")
             }
         }

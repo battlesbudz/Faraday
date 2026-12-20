@@ -11,12 +11,12 @@ package com.battlesbudz.jarvis.v2.recipes
 object RecipeRegistry {
     val all: List<Recipe> = listOf(
         Recipe(
-            name = "open-app", version = 6, title = "Open an allowlisted app by name",
+            name = "open-app", version = 6, title = "Open an app by friendly name or package",
             recipeClass = RecipeClass.B, status = RecipeStatus.PROVEN, idempotency = RecipeIdempotency.SAFE_TO_REPEAT, onFailure = RecipeOnFailure.ESCALATE,
             approvalRequired = false,
             approvalPerAction = false,
             inputs = listOf(
-                RecipeInput(name = "app", type = RecipeInputType.STRING, required = true, maxLength = 20, enumValues = listOf("clock", "camera", "gallery", "settings", "calendar", "calculator", "chrome", "photos", "maps", "youtube", "spotify", "messenger")),
+                RecipeInput(name = "app", type = RecipeInputType.STRING, required = true, maxLength = 255),
             ),
             derivedInputs = listOf(
                 RecipeDerivedInput("label", "app", "app_label"),
@@ -95,12 +95,12 @@ object RecipeRegistry {
             notes = "v17: VolumeIncrementDecrementAction m_volumeUp hard-coded branches (ruby-macrodroid evidenced). Adjusts current/default stream; no stream selection evidenced, media-only NOT claimed. Mute/set-level dropped: SetVolumeAction stream order unevidenced beyond index 6=Notification. Reply dispatched_unverified/volume_unverified.",
         ),
         Recipe(
-            name = "brightness", version = 1, title = "Set brightness to a discrete level",
+            name = "brightness", version = 1, title = "Set brightness percentage",
             recipeClass = RecipeClass.B, status = RecipeStatus.PROVEN, idempotency = RecipeIdempotency.SAFE_TO_REPEAT, onFailure = RecipeOnFailure.ESCALATE,
             approvalRequired = false,
             approvalPerAction = false,
             inputs = listOf(
-                RecipeInput(name = "level", type = RecipeInputType.STRING, required = true, maxLength = 3, enumValues = listOf("25", "50", "75", "100")),
+                RecipeInput(name = "level", type = RecipeInputType.STRING, required = true, maxLength = 32),
             ),
             steps = listOf(
                 RecipeStep("brightness", mapOf("level" to "{level}")),
@@ -111,7 +111,7 @@ object RecipeRegistry {
                 RecipeVerify("manual", "Battles sees brightness change to asked level"),
             ),
             provenAgainst = "Battles's Fold 6 router v17, 2026-12-17: brightness 25->100 swing dispatched and Battles confirmed he saw it.",
-            notes = "v17: SetBrightnessAction m_brightnessPercent literal branches 25/50/75/100 only (no magic text in numeric field, no near-black level). Reply dispatched_unverified/brightness_unverified.",
+            notes = "Brightness accepts integer percentages from 0 through 100. Reply dispatched_unverified/brightness_unverified.",
         ),
         Recipe(
             name = "go-home", version = 1, title = "Go to home screen",

@@ -21,6 +21,7 @@ private class FakeDevice : RecipeDevice {
     var intentViewResult = true
     val intentUris = mutableListOf<String>()
     val intents = mutableListOf<Triple<String,String?,String?>>()
+    val intentExtras = mutableListOf<Map<String, String>>()
     val percentTaps = mutableListOf<Pair<Double,Double>>()
     val pointTaps = mutableListOf<Pair<Int,Int>>()
     val longPressed = mutableListOf<String>()
@@ -33,6 +34,8 @@ private class FakeDevice : RecipeDevice {
     var torchReadback = true
     var volume = 5
     var volumeCap = 15
+    var volumeStepMoves = true
+    var scriptedVolumeLevels: MutableList<Int> = mutableListOf()
     var brightnessPercent: Int? = 50
     var writeSettings = true
     var homeForeground: String? = "com.sec.android.app.launcher"
@@ -61,7 +64,7 @@ private class FakeDevice : RecipeDevice {
     override suspend fun toast(message: String): Boolean { toasts += message; return true }
     override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
     override suspend fun pasteFromClipboard(): Boolean { pasteClipboard++; return true }
-    override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); return true }
+    override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
     override suspend fun tapEditor(hintContains: String?): Boolean = true
     override suspend fun tapSend(): Boolean { sendTaps++; onSend?.invoke(); return true }
     override suspend fun type(text: String): Boolean {
@@ -78,10 +81,10 @@ private class FakeDevice : RecipeDevice {
         torch = when (state) { "on" -> true; "off" -> false; else -> !torch }
         return TorchResult(true, if (torchReadback) torch else null)
     }
-    override fun volumeLevel(): Int = volume
+    override fun volumeLevel(): Int = if (scriptedVolumeLevels.isNotEmpty()) scriptedVolumeLevels.removeAt(0) else volume
     override fun volumeMax(): Int = volumeCap
     override fun volumeStep(direction: String): Boolean {
-        volume = if (direction == "up") minOf(volumeCap, volume + 1) else maxOf(0, volume - 1)
+        if (volumeStepMoves) volume = if (direction == "up") minOf(volumeCap, volume + 1) else maxOf(0, volume - 1)
         return true
     }
     override fun setBrightness(levelPercent: Int): BrightnessResult {
@@ -188,10 +191,12 @@ class RecipeEngineTest {
         assertTrue(bogus.outcome.message.contains("unknown_command"))
     }
 
-    @Test fun macroLaunchAndSendFencesBlockOrRequireApprovalToken() = runBlocking {
+    @Test fun macroLaunchAcceptsValidPackagesAndSendStillRequiresApprovalToken() = runBlocking {
         val launchRecipe=(MacroDroidMacro.parse(macroFixture("""{"m_classType":"LaunchActivityAction","m_packageToLaunch":"com.android.settings.secret"}""")) as MacroDroidMacro.Result.Accepted).recipe
-        val blockedLaunch=FakeDevice().let{d->d to RecipeExecutor(d,sleeper={},registry=listOf(launchRecipe)).run(launchRecipe.name,emptyMap())}
-        assertTrue(blockedLaunch.second.outcome is RecipeOutcome.Blocked);assertTrue(blockedLaunch.first.launched.isEmpty())
+        val acceptedLaunch=FakeDevice().let{d->d to RecipeExecutor(d,sleeper={},registry=listOf(launchRecipe)).run(launchRecipe.name,emptyMap())}
+        assertTrue(acceptedLaunch.second.outcome is RecipeOutcome.Verified);assertEquals(listOf("com.android.settings.secret"), acceptedLaunch.first.launched)
+        val invalidLaunch=(MacroDroidMacro.parse(macroFixture("""{"m_classType":"LaunchActivityAction","m_packageToLaunch":"bad-package"}""")) as MacroDroidMacro.Result.Accepted).recipe
+        assertTrue(RecipeExecutor(FakeDevice(),sleeper={},registry=listOf(invalidLaunch)).run(invalidLaunch.name,emptyMap()).outcome is RecipeOutcome.Blocked)
         val send="""{"m_classType":"UIInteractionAction","action":0,"uiInteractionConfiguration":{"type":"Click","clickOption":1,"textContent":"Send"}}"""
         val sendRecipe=(MacroDroidMacro.parse(macroFixture(send)) as MacroDroidMacro.Result.Accepted).recipe
         val noToken=FakeDevice().apply{foreground="com.facebook.orca"}
@@ -280,9 +285,53 @@ class RecipeEngineTest {
         assertTrue(RecipeImport.validate(badTarget) is RecipeImport.Validation.Rejected)
     }
 
-    @Test fun spotifyChipClickNamesRemainImportAllowlisted() {
+    @Test fun spotifyChipClickNamesRemainAcceptedExactText() {
         val json="""{"name":"spotify-chip","version":1,"title":"Spotify chip","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_text":{"surface":"com.spotify.music","text":"Episodes"}}],"verify":[{"manual":"read result"}]}"""
         assertTrue(RecipeImport.validate(json) is RecipeImport.Validation.Accepted)
+    }
+
+    @Test fun importsAcceptGeneralPackageSurfacesButKeepSendFence() {
+        fun recipe(step: String, inputs: String = "") = """{"name":"surface-check","version":1,"title":"Surface check","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{$inputs},"steps":[$step],"verify":[{"manual":"read result"}]}"""
+        val notes = "com.samsung.android.app.notes"
+        listOf(
+            """{"type_text":{"surface":"$notes","text":"hello"}}""",
+            """{"focus_field":{"surface":"$notes"}}""",
+            """{"press_back":{"surface":"$notes"}}""",
+            """{"click_text":{"surface":"$notes","text":"Save"}}""",
+            """{"launch_app":"$notes"}""",
+            """{"intent_view":{"package":"$notes","uri":"https://example.com"}}""",
+        ).forEach { assertTrue(RecipeImport.validate(recipe(it)) is RecipeImport.Validation.Accepted) }
+        assertTrue(RecipeImport.validate(recipe("""{"launch_app":"bad-package"}""")).let { it is RecipeImport.Validation.Rejected })
+
+        val sendInputs = """"surface":{"type":"string","required":true,"max_length":100,"enum":["com.spotify.music"]},"recipient":{"type":"string","required":true,"max_length":100},"text":{"type":"string","required":true,"max_length":100},"dedupe_key":{"type":"string","required":true,"max_length":100}"""
+        val send = recipe("""{"send_message":{"surface":"{surface}","recipient":"{recipient}","text":"{text}","dedupe_key":"{dedupe_key}"}}""", sendInputs)
+            .replace("\"class\":\"B\"", "\"class\":\"C\"")
+            .replace("\"required\":false,\"per_action\":false", "\"required\":true,\"per_action\":true")
+        assertTrue(RecipeImport.validate(send) is RecipeImport.Validation.Rejected)
+    }
+
+    @Test fun importedGeneralSurfaceActionsRequireMatchingForeground() = runBlocking {
+        val surface = "com.samsung.android.app.notes"
+        suspend fun execute(type: String, matching: Boolean): RecipeRunResult {
+            val device = FakeDevice().apply {
+                foreground = if (matching) surface else "com.android.launcher"
+                nodes = listOf(node("Save", flags = setOf("clickable")), node("", flags = setOf("editable")))
+            }
+            val fields = when (type) {
+                "click_text" -> mapOf("surface" to surface, "text" to "Save")
+                "type_text" -> mapOf("surface" to surface, "text" to "hello")
+                else -> mapOf("surface" to surface)
+            }
+            val recipe = Recipe("surface-action", 1, "Surface action", RecipeClass.B, RecipeStatus.DRAFT,
+                RecipeIdempotency.SAFE_TO_REPEAT, RecipeOnFailure.ESCALATE, false, false, emptyList(),
+                steps = listOf(RecipeStep(type, fields)),
+                verify = listOf(RecipeVerify("manual", "done")), source = "imported")
+            return RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        }
+        for (type in listOf("type_text", "focus_field", "press_back", "click_text")) {
+            assertTrue("$type should run on matching package", execute(type, true).outcome !is RecipeOutcome.Blocked && execute(type, true).outcome !is RecipeOutcome.Failed)
+            assertTrue("$type should fail on foreground mismatch", execute(type, false).outcome is RecipeOutcome.Failed)
+        }
     }
 
     @Test fun importedUiClickPollsPastTransientForeground() = runBlocking {
@@ -365,7 +414,14 @@ class RecipeEngineTest {
         assertEquals(listOf("com.sec.android.app.clockpackage"), device.launched)
     }
 
-    @Test fun openAppRejectsNonAllowlistedApp() = runBlocking {
+    @Test fun openAppAcceptsArbitraryValidPackage() = runBlocking {
+        val device = FakeDevice()
+        val result = executor(device).run("open-app", mapOf("app" to "com.samsung.android.app.notes"))
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(listOf("com.samsung.android.app.notes"), device.launched)
+    }
+
+    @Test fun openAppRejectsInvalidPackageInput() = runBlocking {
         val result = executor(FakeDevice()).run("open-app", mapOf("app" to "dialer"))
         assertTrue(result.outcome is RecipeOutcome.Failed)
     }
@@ -416,6 +472,18 @@ class RecipeEngineTest {
         assertTrue(atBound.outcome.message.contains("limit"))
     }
 
+    @Test fun volumeStepPollsStaleReadbackAndFailsWhenUnmoved() = runBlocking {
+        val delayed = FakeDevice().apply { scriptedVolumeLevels = mutableListOf(5, 5, 6) }
+        val moved = executor(delayed).run("volume-step", mapOf("direction" to "up"))
+        assertTrue(moved.outcome is RecipeOutcome.Verified)
+        assertTrue(moved.outcome.message.contains("5 to 6"))
+
+        val stuck = FakeDevice().apply { volume = 5; volumeStepMoves = false }
+        val failed = executor(stuck).run("volume-step", mapOf("direction" to "up"))
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertTrue(failed.outcome.message.contains("stayed at 5"))
+    }
+
     @Test fun brightnessBlockedWithoutWriteSettings() = runBlocking {
         val device = FakeDevice().apply { writeSettings = false }
         val result = executor(device).run("brightness", mapOf("level" to "75"))
@@ -423,8 +491,39 @@ class RecipeEngineTest {
         assertTrue(result.outcome.message.contains("Modify system settings"))
         val ok = executor(FakeDevice()).run("brightness", mapOf("level" to "75"))
         assertTrue(ok.outcome is RecipeOutcome.Verified)
-        val badLevel = executor(FakeDevice()).run("brightness", mapOf("level" to "10"))
-        assertTrue(badLevel.outcome is RecipeOutcome.Failed)
+        for (level in listOf("5", "0", "100"))
+            assertTrue("$level should be accepted", executor(FakeDevice()).run("brightness", mapOf("level" to level)).outcome is RecipeOutcome.Verified)
+        for (level in listOf("101", "-1", "abc", "5.5")) {
+            val badLevel = executor(FakeDevice()).run("brightness", mapOf("level" to level))
+            assertTrue("$level should be blocked", badLevel.outcome is RecipeOutcome.Blocked)
+            assertTrue(badLevel.outcome.message.contains("integer from 0 to 100"))
+        }
+    }
+
+    @Test fun importedTimerAndAlarmStepsDispatchTypedAlarmClockIntents() = runBlocking {
+        val timerJson = """{"name":"import-timer","version":1,"title":"Timer","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{"seconds":{"type":"integer","required":true,"min":1,"max":86400},"label":{"type":"string","required":false}},"steps":[{"set_timer":"{seconds}","label":"{label}"}],"verify":[{"manual":"timer"}]}"""
+        val alarmJson = """{"name":"import-alarm","version":1,"title":"Alarm","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{"hour":{"type":"integer","required":true,"min":0,"max":23},"minute":{"type":"integer","required":true,"min":0,"max":59}},"steps":[{"set_alarm":"{hour}:{minute}"}],"verify":[{"manual":"alarm"}]}"""
+        val timer = (RecipeImport.validate(timerJson) as RecipeImport.Validation.Accepted).recipe
+        val alarm = (RecipeImport.validate(alarmJson) as RecipeImport.Validation.Accepted).recipe
+        val d = FakeDevice()
+        val timerResult = RecipeExecutor(d, sleeper = {}, registry = listOf(timer)).run(timer.name, mapOf("seconds" to "90", "label" to "Tea"))
+        assertTrue(timerResult.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals("android.intent.action.SET_TIMER", d.intents.last().first)
+        assertEquals("\u00013:90", d.intentExtras.last()["android.intent.extra.alarm.LENGTH"])
+        assertEquals("\u00012:false", d.intentExtras.last()["android.intent.extra.alarm.SKIP_UI"])
+        assertEquals("Tea", d.intentExtras.last()["android.intent.extra.alarm.MESSAGE"])
+        val alarmResult = RecipeExecutor(d, sleeper = {}, registry = listOf(alarm)).run(alarm.name, mapOf("hour" to "7", "minute" to "30"))
+        assertTrue(alarmResult.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals("android.intent.action.SET_ALARM", d.intents.last().first)
+        assertEquals("\u00013:7", d.intentExtras.last()["android.intent.extra.alarm.HOUR"])
+        assertEquals("\u00013:30", d.intentExtras.last()["android.intent.extra.alarm.MINUTES"])
+    }
+
+    @Test fun importedTimerAndAlarmRejectOutOfRangeValues() = runBlocking {
+        val timerJson = """{"name":"import-timer-range","version":1,"title":"Timer","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"set_timer":90000}],"verify":[{"manual":"timer"}]}"""
+        val alarmJson = """{"name":"import-alarm-range","version":1,"title":"Alarm","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"set_alarm":"24:00"}],"verify":[{"manual":"alarm"}]}"""
+        assertTrue(RecipeImport.validate(timerJson) is RecipeImport.Validation.Rejected)
+        assertTrue(RecipeImport.validate(alarmJson) is RecipeImport.Validation.Rejected)
     }
 
     @Test fun goHomeAndMediaControlAreHonest() = runBlocking {

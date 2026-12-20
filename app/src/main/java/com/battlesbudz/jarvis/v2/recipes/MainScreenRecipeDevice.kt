@@ -37,7 +37,7 @@ class RecipeAccessibilityService : DroidMcpAccessibilityService()
  * global_action tools, plus the accessibility service holder for exact
  * tree reads/taps. Generic droid-mcp tools are never exposed to Gemma or
  * the local door; only this adapter calls them, behind the registry
- * fences (allowlisted packages, exact text, no password nodes).
+ * fences (valid package syntax, exact text, no password nodes).
  *
  * Exact-match discipline: droid-mcp's find_and_tap matches substrings,
  * which is too loose for recipe fences (click-text on a query matching
@@ -57,8 +57,8 @@ class MainScreenRecipeDevice(
     private fun service(): DroidMcpAccessibilityService? = AccessibilityServiceHolder.service
 
     override suspend fun launch(packageName: String): Boolean {
-        if (packageName !in RecipeFences.LAUNCHABLE_PACKAGES) {
-            diagnostics("Recipe main_launch_blocked package=$packageName reason=not_allowlisted")
+        if (!RecipeFences.validPackageName(packageName)) {
+            diagnostics("Recipe main_launch_blocked package=$packageName reason=invalid_package_syntax")
             return false
         }
         if (observe()?.foregroundPackage == packageName) return true
@@ -351,7 +351,7 @@ class MainScreenRecipeDevice(
     }
 
     override suspend fun intentView(packageName: String, uri: String): Boolean {
-        if (packageName !in RecipeFences.LAUNCHABLE_PACKAGES) return false
+        if (!RecipeFences.validPackageName(packageName)) return false
         val result = openDeepLink.execute(
             mapOf("uri" to uri, "package_name" to packageName))
         diagnostics("Recipe main_deep_link package=$packageName ok=${result.isSuccess}")

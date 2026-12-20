@@ -75,6 +75,10 @@ class AndroidRecipeSession(
     }
 
     override suspend fun launch(packageName: String): Boolean {
+        if (!RecipeFences.validPackageName(packageName)) {
+            diagnostics("Recipe launch_blocked package=$packageName reason=invalid_package_syntax")
+            return false
+        }
         when (taskLocation.location(packageName)) {
             TaskLocation.MAIN_DISPLAY -> {
                 diagnostics("Recipe launch_blocked package=$packageName reason=open_on_main_screen")
@@ -217,7 +221,7 @@ class AndroidRecipeSession(
     }
 
     override suspend fun intentView(packageName: String, uri: String): Boolean {
-        if (packageName !in RecipeFences.LAUNCHABLE_PACKAGES) return false
+        if (!RecipeFences.validPackageName(packageName)) return false
         return startOnOperatedDisplay(
             Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(packageName), packageName)
     }

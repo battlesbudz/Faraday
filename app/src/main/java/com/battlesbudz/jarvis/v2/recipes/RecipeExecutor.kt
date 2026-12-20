@@ -216,8 +216,8 @@ class RecipeExecutor(
                 }
                 "press_back" -> {
                     val surface = fields["surface"].orEmpty()
-                    if (surface !in RecipeFences.PRESS_BACK_SURFACES)
-                        return RecipeOutcome.Blocked("Imported press_back surface is not allowlisted.")
+                    if (!RecipeFences.validPackageName(surface))
+                        return RecipeOutcome.Blocked("Imported press_back surface is not a valid package name.")
                     val foreground = device.observe()?.foregroundPackage
                     if (foreground != surface && foreground != device.launcherPackage())
                         return RecipeOutcome.Failed("Press-back surface changed to $foreground; stopped.")
@@ -230,8 +230,8 @@ class RecipeExecutor(
                 }
                 "intent_view" -> {
                     val pkg = fields["package"].orEmpty()
-                    if (pkg !in RecipeFences.LAUNCHABLE_PACKAGES)
-                        return RecipeOutcome.Blocked("Imported intent package is not allowlisted.")
+                    if (!RecipeFences.validPackageName(pkg))
+                        return RecipeOutcome.Blocked("Imported intent package is not a valid package name.")
                     val uri = fields["uri"].orEmpty()
                     if (uri.isBlank() || !device.intentView(pkg, uri)) RecipeOutcome.Failed("VIEW intent was not accepted.")
                     else if (observeUntil(5) { it.foregroundPackage == pkg } != null) { readbackVerified = true; RecipeOutcome.Verified("Intent target foreground verified.") }
@@ -271,12 +271,47 @@ class RecipeExecutor(
                 }
                 "click_text" -> {
                     val surface = fields["surface"].orEmpty(); val text = fields["text"].orEmpty()
-                    if (surface !in RecipeFences.CLICK_TEXT_SURFACES) return RecipeOutcome.Blocked("click_text surface is not allowlisted.")
-                    if (surface == "com.spotify.music" && text !in RecipeFences.SPOTIFY_CLICK_TEXTS) return RecipeOutcome.Blocked("Spotify click text is not allowlisted.")
+                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("click_text surface is not a valid package name.")
+                    if (text.isBlank()) return RecipeOutcome.Blocked("click_text needs exact text.")
                     val observation = device.observe()
                     if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("click_text surface is not foreground.")
                     if (observation.nodes.none { (it.text == text || it.viewId == text) && "clickable" in it.flags }) return RecipeOutcome.Failed("Exact clickable text '$text' was not readable.")
                     if (device.tapText(text)) RecipeOutcome.DispatchedUnverified("Tapped '$text' once.") else RecipeOutcome.Failed("Tap '$text' failed.")
+                }
+                "set_timer" -> {
+                    val raw = fields["value"] ?: fields["seconds"] ?: ""
+                    val seconds = raw.toIntOrNull()
+                    if (seconds == null || seconds !in 1..86400)
+                        return RecipeOutcome.Blocked("set_timer seconds must be an integer from 1 to 86400.")
+                    val label = fields["label"].orEmpty().takeIf { it.isNotBlank() }
+                    val extras = linkedMapOf(
+                        "android.intent.extra.alarm.LENGTH" to "\u00013:$seconds",
+                        "android.intent.extra.alarm.SKIP_UI" to "\u00012:false",
+                    )
+                    if (label != null) extras["android.intent.extra.alarm.MESSAGE"] = label
+                    val accepted = device.sendIntent("android.intent.action.SET_TIMER", null, null, extras, 0)
+                    log("imported_step=$index set_timer seconds=$seconds label=${label?.take(40) ?: "none"} accepted=$accepted")
+                    if (accepted) RecipeOutcome.DispatchedUnverified("Timer intent dispatched.")
+                    else RecipeOutcome.Failed("Timer intent was rejected.")
+                }
+                "set_alarm" -> {
+                    val raw = fields["value"] ?: fields["time"]
+                    val parts = if (raw != null) raw.split(":", limit = 2) else emptyList()
+                    val hour = (parts.getOrNull(0) ?: fields["hour"]).orEmpty().toIntOrNull()
+                    val minute = (parts.getOrNull(1) ?: fields["minute"]).orEmpty().toIntOrNull()
+                    if (hour == null || hour !in 0..23 || minute == null || minute !in 0..59)
+                        return RecipeOutcome.Blocked("set_alarm requires hour 0..23 and minute 0..59.")
+                    val label = fields["label"].orEmpty().takeIf { it.isNotBlank() }
+                    val extras = linkedMapOf(
+                        "android.intent.extra.alarm.HOUR" to "\u00013:$hour",
+                        "android.intent.extra.alarm.MINUTES" to "\u00013:$minute",
+                        "android.intent.extra.alarm.SKIP_UI" to "\u00012:false",
+                    )
+                    if (label != null) extras["android.intent.extra.alarm.MESSAGE"] = label
+                    val accepted = device.sendIntent("android.intent.action.SET_ALARM", null, null, extras, 0)
+                    log("imported_step=$index set_alarm hour=$hour minute=$minute label=${label?.take(40) ?: "none"} accepted=$accepted")
+                    if (accepted) RecipeOutcome.DispatchedUnverified("Alarm intent dispatched.")
+                    else RecipeOutcome.Failed("Alarm intent was rejected.")
                 }
                 "torch" -> flashlight(mapOf("state" to (fields["state"] ?: fields["value"]).orEmpty()))
                 "volume_step" -> volumeStep(mapOf("direction" to (fields["direction"] ?: fields["value"]).orEmpty()))
@@ -295,14 +330,14 @@ class RecipeExecutor(
                 }
                 "focus_field" -> {
                     val surface = fields["surface"].orEmpty()
-                    if (surface !in RecipeFences.SEND_SURFACES) return RecipeOutcome.Blocked("focus_field surface is not allowlisted.")
+                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("focus_field surface is not a valid package name.")
                     if (device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("focus_field surface is not foreground.")
                     if (!device.tapEditor("message")) RecipeOutcome.Failed("Field could not be focused.")
                     else RecipeOutcome.DispatchedUnverified("Focused field.")
                 }
                 "type_text" -> {
                     val surface = fields["surface"].orEmpty()
-                    if (surface !in RecipeFences.TYPE_SURFACES) return RecipeOutcome.Blocked("type_text surface is not allowlisted.")
+                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("type_text surface is not a valid package name.")
                     if (device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("type_text surface is not foreground.")
                     val text = fields["value"] ?: fields["text"].orEmpty()
                     if (!device.type(text)) RecipeOutcome.Failed("Text was not accepted.") else {
@@ -343,8 +378,8 @@ class RecipeExecutor(
     }
 
     private suspend fun launchVerified(packageName: String, label: String): RecipeOutcome? {
-        if (packageName !in RecipeFences.LAUNCHABLE_PACKAGES)
-            return RecipeOutcome.Blocked("Package $packageName is not in the recipe launch allowlist; nothing ran.")
+        if (!RecipeFences.validPackageName(packageName))
+            return RecipeOutcome.Blocked("Package '$packageName' has invalid Android package syntax; nothing ran.")
         if (!device.launch(packageName))
             return RecipeOutcome.Failed("$label did not launch on the operated display.")
         val observation = observeUntil(12) { it.foregroundPackage == packageName }
@@ -436,32 +471,48 @@ class RecipeExecutor(
         else RecipeOutcome.Failed("Torch was asked for $state but read back ${if (after) "on" else "off"}.")
     }
 
-    private fun volumeStep(values: Map<String, String>): RecipeOutcome {
+    private suspend fun volumeStep(values: Map<String, String>): RecipeOutcome {
         val direction = values.getValue("direction")
         if (direction !in RecipeFences.VOLUME_DIRECTIONS)
             return RecipeOutcome.Blocked("Volume direction '$direction' is not allowed.")
         val before = device.volumeLevel()
         if (!device.volumeStep(direction))
             return RecipeOutcome.Failed("The volume $direction step was not accepted.")
-        val after = device.volumeLevel()
         val max = device.volumeMax()
-        log("volume_step direction=$direction before=$before after=$after max=$max")
-        if (before == null || after == null)
+        if (before == null) {
+            log("volume_step direction=$direction before=unreadable dispatched=true attempts=0 final=unreadable")
             return RecipeOutcome.DispatchedUnverified("Sent volume $direction; the level could not be read back.")
-        val moved = if (direction == "up") after > before else after < before
+        }
+        var after: Int? = null
+        var attempts = 0
+        for (attempt in 0 until 8) {
+            attempts++
+            after = device.volumeLevel()
+            val current = after
+            log("volume_step direction=$direction before=$before attempt=$attempts after=${current ?: "unreadable"} max=$max")
+            if (current == null) {
+                log("volume_step direction=$direction final=unreadable attempts=$attempts")
+                return RecipeOutcome.DispatchedUnverified("Sent volume $direction; the level could not be read back.")
+            }
+            val movedNow = if (direction == "up") current > before else current < before
+            if (movedNow) break
+            if (attempt < 7) sleeper(125)
+        }
+        val final = after ?: return RecipeOutcome.DispatchedUnverified("Sent volume $direction; the level could not be read back.")
+        log("volume_step direction=$direction final=$final attempts=$attempts max=$max")
+        val moved = if (direction == "up") final > before else final < before
         val atBound = if (direction == "up") max != null && before >= max else before <= 0
         return when {
-            moved -> RecipeOutcome.Verified("Volume stepped $direction ($before to $after).")
+            moved -> RecipeOutcome.Verified("Volume stepped $direction ($before to $final).")
             atBound -> RecipeOutcome.Verified("Volume was already at the $direction limit ($before), so it stayed there.")
-            else -> RecipeOutcome.Failed("Volume was asked to step $direction but stayed at $after.")
+            else -> RecipeOutcome.Failed("Volume was asked to step $direction but stayed at $final.")
         }
     }
 
     private fun brightness(values: Map<String, String>): RecipeOutcome {
         val level = values.getValue("level")
-        if (level !in RecipeFences.BRIGHTNESS_LEVELS)
-            return RecipeOutcome.Blocked("Brightness level '$level' is not allowed; only 25, 50, 75, 100.")
-        val target = level.toInt()
+        val target = level.toIntOrNull()?.takeIf { it in 0..100 }
+            ?: return RecipeOutcome.Blocked("Brightness level '$level' must be an integer from 0 to 100.")
         val result = device.setBrightness(target)
         log("brightness level=$target dispatched=${result.dispatched} after=${result.percentAfter} " +
             "write_settings=${result.writeSettingsGranted}")
