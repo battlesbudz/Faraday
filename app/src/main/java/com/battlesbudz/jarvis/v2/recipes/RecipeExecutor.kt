@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.recipes
 
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 private const val SYNTHETIC_ROW_BODY_TAP_FLAG = "synthetic_row_body_tap"
 
@@ -38,6 +39,12 @@ enum class RecipeKey { BACK, ENTER, SEARCH }
 /** Readback-bearing results: dispatched is never dressed up as verified. */
 data class TorchResult(val dispatched: Boolean, val stateAfter: Boolean?)
 data class BrightnessResult(val dispatched: Boolean, val percentAfter: Int?, val writeSettingsGranted: Boolean)
+data class LocationPingResult(
+    val latitude: Double?, val longitude: Double?, val accuracyMeters: Float?,
+    val provider: String?, val fixTimeMs: Long?, val batteryPercent: Int?,
+    val charging: Boolean?, val screenOn: Boolean?, val locked: Boolean?,
+    val permissionGranted: Boolean,
+)
 
 /**
  * The device surface recipes run against. Operated-display operations
@@ -59,6 +66,7 @@ interface RecipeDevice {
     suspend fun toast(message: String): Boolean = false
     suspend fun notification(title: String, text: String): Boolean = false
     suspend fun screenshot(): Boolean = false
+    suspend fun locationPing(): LocationPingResult? = null
     suspend fun clipboardWrite(text: String): Boolean = false
     suspend fun pasteFromClipboard(): Boolean = false
     suspend fun longPressText(text: String): Boolean = false
@@ -141,7 +149,7 @@ class RecipeExecutor(
             "ui_click_xy_percent", "ui_click_identity",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-            "show_alarms", "dial", "compose_email", "create_note", "reminder",
+            "show_alarms", "dial", "compose_email", "create_note", "reminder", "get_location",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
         val SPOTIFY_CHROME_TEXTS = setOf(
@@ -233,6 +241,24 @@ class RecipeExecutor(
         for ((index, step) in recipe.steps.withIndex()) {
             val fields = step.fields.mapValues { expand(it.value) }
             val outcome = when (step.type) {
+                "get_location" -> {
+                    val ping = device.locationPing()
+                    if (ping == null || !ping.permissionGranted)
+                        return RecipeOutcome.Blocked("Location permission is not granted or no location is available; nothing was sent anywhere.")
+                    fun state(value: Boolean?) = value?.toString() ?: "unknown"
+                    val stateFields = "battery_percent=${ping.batteryPercent ?: "unknown"} charging=${state(ping.charging)} " +
+                        "screen_on=${state(ping.screenOn)} locked=${state(ping.locked)}"
+                    if (ping.latitude == null || ping.longitude == null)
+                        return RecipeOutcome.Failed("No location fix is available; $stateFields")
+                    val fieldsLine = String.format(Locale.US,
+                        "location lat=%.6f lon=%.6f accuracy_m=%s provider=%s fix_time_ms=%s battery_percent=%s charging=%s screen_on=%s locked=%s",
+                        ping.latitude, ping.longitude,
+                        ping.accuracyMeters?.let { String.format(Locale.US, "%.0f", it) } ?: "unknown",
+                        ping.provider ?: "unknown", ping.fixTimeMs?.toString() ?: "unknown",
+                        ping.batteryPercent?.toString() ?: "unknown", state(ping.charging), state(ping.screenOn), state(ping.locked))
+                    log("imported_step=$index get_location $fieldsLine")
+                    RecipeOutcome.Verified(fieldsLine)
+                }
                 "toast" -> {
                     val message = fields["toast"] ?: fields["message"] ?: fields["text"] ?: fields["value"].orEmpty()
                     if (message.isBlank() || message.length > 500) return RecipeOutcome.Blocked("toast needs non-blank text up to 500 characters.")
