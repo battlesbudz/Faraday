@@ -155,7 +155,7 @@ class RecipeEngineTest {
         assertTrue("exclude_text_prefixes array rejected: ${(click as? RecipeImport.Validation.Rejected)?.errors}", click is RecipeImport.Validation.Accepted)
         assertEquals("Sponsored,Ad", (click as RecipeImport.Validation.Accepted).recipe.steps.single().fields["exclude_text_prefixes"])
 
-        val extras = RecipeImport.validate(recipe("structured-extras", """{"intent_view":{"uri":"https://example.com","extras":{"from":"recipe"}}}"""))
+        val extras = RecipeImport.validate(recipe("structured-extras", """{"intent_view":{"package":"com.spotify.music","uri":"https://example.com","extras":{"from":"recipe"}}}"""))
         assertTrue("intent_view extras object rejected: ${(extras as? RecipeImport.Validation.Rejected)?.errors}", extras is RecipeImport.Validation.Accepted)
         assertEquals("{\"from\":\"recipe\"}", (extras as RecipeImport.Validation.Accepted).recipe.steps.single().fields["extras"])
 
@@ -165,11 +165,11 @@ class RecipeEngineTest {
 
         val badPrefixes = RecipeImport.validate(recipe("bad-prefixes", """{"ui_click":{"target":"spotify-first-result-row","exclude_text_prefixes":["Sponsored",7]}}"""))
         assertTrue(badPrefixes is RecipeImport.Validation.Rejected)
-        assertTrue((badPrefixes as RecipeImport.Validation.Rejected).errors.any { it.contains("step 0") && it.contains("exclude_text_prefixes") })
+        assertTrue((badPrefixes as RecipeImport.Validation.Rejected).errors.any { it.contains("steps 0") && it.contains("exclude_text_prefixes") })
 
         val badAlarmTime = RecipeImport.validate(recipe("bad-alarm-time", """{"set_alarm":{"time":{"hour":7}}}"""))
         assertTrue(badAlarmTime is RecipeImport.Validation.Rejected)
-        assertTrue((badAlarmTime as RecipeImport.Validation.Rejected).errors.any { it.contains("step 0") && it.contains("time") })
+        assertTrue((badAlarmTime as RecipeImport.Validation.Rejected).errors.any { it.contains("steps 0") && it.contains("time") })
     }
 
     private fun executor(
