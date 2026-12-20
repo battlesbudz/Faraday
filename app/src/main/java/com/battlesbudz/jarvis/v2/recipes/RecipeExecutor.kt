@@ -403,7 +403,12 @@ class RecipeExecutor(
                     if (text.isBlank()) return RecipeOutcome.Blocked("click_text needs exact text.")
                     val observation = device.observe()
                     if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("click_text surface is not foreground.")
-                    if (observation.nodes.none { (it.text == text || it.viewId == text) && "clickable" in it.flags }) return RecipeOutcome.Failed("Exact clickable text '$text' was not readable.")
+                    if (observation.nodes.none { it.text == text || it.viewId == text }) {
+                        val readable = observation.nodes.mapNotNull { it.text?.trim()?.replace(Regex("[\\p{Cc}]"), "")?.takeIf { label -> label.isNotEmpty() } }
+                            .distinct().take(40).joinToString("|") { it.take(60) }
+                        log("click_text readable_labels=$readable")
+                        return RecipeOutcome.Failed("Exact clickable text '$text' was not readable.")
+                    }
                     if (device.tapText(text)) RecipeOutcome.DispatchedUnverified("Tapped '$text' once.") else RecipeOutcome.Failed("Tap '$text' failed.")
                 }
                 "set_timer" -> {
