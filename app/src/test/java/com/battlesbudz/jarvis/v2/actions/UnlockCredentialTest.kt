@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class UnlockCredentialTest {
     private class FakeCipher : UnlockCipher {
@@ -14,7 +15,7 @@ class UnlockCredentialTest {
     }
 
     private fun fixture(): Pair<File, UnlockCredentialStore> {
-        val dir = createTempDir(prefix = "unlock-test-")
+        val dir = Files.createTempDirectory("unlock-test-").toFile()
         val file = File(dir, UnlockCredentialStore.FILE_NAME)
         return file to UnlockCredentialStore(file, FakeCipher())
     }
@@ -98,7 +99,7 @@ class UnlockCredentialTest {
 
     @Test fun deleteRevokesFileAndKeyAndIsSafeWhenEmpty() {
         val cipher = FakeCipher()
-        val dir = createTempDir(prefix = "unlock-test-")
+        val dir = Files.createTempDirectory("unlock-test-").toFile()
         val file = File(dir, UnlockCredentialStore.FILE_NAME)
         val store = UnlockCredentialStore(file, cipher)
         store.set(UnlockCredentialKind.PIN, chars("6842"))
