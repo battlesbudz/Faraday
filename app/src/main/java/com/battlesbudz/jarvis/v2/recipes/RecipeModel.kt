@@ -442,7 +442,11 @@ object RecipeJson {
                     name = inputName,
                     type = type,
                     required = required ?: true,
-                    maxLength = (spec.opt("max_length") as? Number)?.toInt(),
+                    // String slots have a safe bounded default when a registry
+                    // omits max_length. An explicit value is still validated
+                    // against the normal 1..500 limit below.
+                    maxLength = (spec.opt("max_length") as? Number)?.toInt()
+                        ?: if (type == RecipeInputType.STRING) 500 else null,
                     pattern = spec.opt("pattern") as? String,
                     enumValues = spec.optJSONArray("enum")?.let { array ->
                         (0 until array.length()).map { array.optString(it) }

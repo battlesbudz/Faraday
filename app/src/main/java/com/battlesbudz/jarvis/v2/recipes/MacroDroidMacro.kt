@@ -75,7 +75,7 @@ object MacroDroidMacro {
             val n=v.optString("m_name"); if(n.isNotBlank()) vars[n]=when(v.optInt("m_type",2)){0->v.optInt("m_intValue").toString();1->v.optDouble("m_decimalValue").toString();3->v.optBoolean("m_booleanValue").toString();else->v.optString("m_stringValue")}
         } }
         recipe.inputs.forEach { vars[it.name]=values[it.name].orEmpty() }
-        var unknownLogged=false; var response:String?=null
+        var unknownLogged=false; var response:String?=null; var launchSucceeded=false
         suspend fun expand(s:String):String {
             val foreground = if ("{fg_app_package}" in s) device.observe()?.foregroundPackage.orEmpty() else ""
             return Regex("\\{([^{}]+)\\}").replace(s) { m -> val key=m.groupValues[1]; when {
@@ -110,7 +110,7 @@ object MacroDroidMacro {
             val ok=when(t){
                 "SetVariableAction"->{if(a.optBoolean("m_userPrompt"))return RecipeOutcome.Failed("macro asks for user prompt, unsupported");val v=a.optJSONObject("m_variable")?:return RecipeOutcome.Failed("SetVariable missing variable");val n=v.optString("m_name");vars[n]=when(v.optInt("m_type",2)){0->{val old=vars[n]?.toIntOrNull()?:v.optInt("m_intValue");val base=a.optInt("m_newIntValue");(if(a.optBoolean("m_intValueIncrement"))old+base else if(a.optBoolean("m_intValueDecrement"))old-base else base).toString()};1->a.optDouble("m_newDoubleValue").toString();3->a.optBoolean("m_newBooleanValue").toString();else->ex("m_newStringValue")};true}
                 "PauseAction"->{sleeper((a.optLong("m_delayInSeconds")*1000+a.optLong("m_delayInMilliSeconds")).coerceIn(0,30000));true}
-                "LaunchActivityAction"->{val p=ex("m_packageToLaunch").ifBlank{ex("m_launchByPackageName")};if(!RecipeFences.validPackageName(p))return RecipeOutcome.Blocked("Macro launch package $p is invalid");device.launch(p)}
+                "LaunchActivityAction"->{val p=ex("m_packageToLaunch").ifBlank{ex("m_launchByPackageName")};if(!RecipeFences.validPackageName(p))return RecipeOutcome.Blocked("Macro launch package $p is invalid");device.launch(p).also { launchSucceeded = it }}
                 "PressBackAction"->device.key(RecipeKey.BACK)
                 "LaunchHomeScreenAction"->device.goHome()
                 "ControlMediaAction"->{val x=a.optString("m_option");if(x !in RecipeFences.MEDIA_COMMANDS)return RecipeOutcome.Blocked("Macro media command $x is not allowlisted");device.media(x)}
@@ -135,6 +135,6 @@ object MacroDroidMacro {
         }
         val payload=response?.let{runCatching{JSONObject(it)}.getOrNull()};val result=payload?.optString("result")?.takeIf{it.isNotBlank()}?:vars["pre_result"].orEmpty();val error=payload?.optString("error")?.takeIf{it.isNotBlank()}?:vars["pre_error"].orEmpty();log("macro_final pre_result=${vars["pre_result"]} pre_error=${vars["pre_error"]}")
         val suffix=if(error.isBlank())"" else ": $error"
-        return when(result){"ok"->RecipeOutcome.Verified("Macro ${recipe.name} reported ok$suffix");"dispatched_unverified"->RecipeOutcome.DispatchedUnverified("Macro ${recipe.name} dispatched$suffix");"rejected"->RecipeOutcome.Failed("Macro rejected the command: ${error.ifBlank{"unspecified"}}");else->RecipeOutcome.DispatchedUnverified("Macro ${recipe.name} ran to completion; it reported no verifiable result$suffix")}
+        return when(result){"ok"->RecipeOutcome.Verified("Macro ${recipe.name} reported ok$suffix");"dispatched_unverified"->RecipeOutcome.DispatchedUnverified("Macro ${recipe.name} dispatched$suffix");"rejected"->RecipeOutcome.Failed("Macro rejected the command: ${error.ifBlank{"unspecified"}}");else->if(launchSucceeded) RecipeOutcome.Verified("Macro ${recipe.name} launched an app successfully$suffix") else RecipeOutcome.DispatchedUnverified("Macro ${recipe.name} ran to completion; it reported no verifiable result$suffix")}
     }
 }
