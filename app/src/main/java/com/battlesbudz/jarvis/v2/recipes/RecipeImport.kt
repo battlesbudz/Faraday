@@ -16,7 +16,7 @@ object RecipeImport {
         "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
-        "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
+        "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state", "app_function_list",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
@@ -116,6 +116,8 @@ object RecipeImport {
                 }
                 "clipboard_write" -> if (step.fields["text"] == null || step.fields["text"]!!.length > 10000) errors += "step $index: clipboard_write needs text up to 10000 characters"
                 "paste_clipboard", "dismiss_overlay", "probe_state" -> step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: ${step.type} surface has invalid package syntax" }
+                "app_function_list" -> if (!allowedPackageValue(parsed, step.fields["package"].orEmpty(), emptySet()))
+                    errors += "step $index: app_function_list needs a valid package or package input"
                 "launch_app" -> {
                     val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
                     if (!allowedPackageValue(parsed, value, emptySet(), friendlyNames = true))

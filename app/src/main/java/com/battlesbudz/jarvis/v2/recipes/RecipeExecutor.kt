@@ -59,6 +59,9 @@ interface RecipeDevice {
     suspend fun toast(message: String): Boolean = false
     suspend fun notification(title: String, text: String): Boolean = false
     suspend fun screenshot(): Boolean = false
+    /** Raw helper response JSON; the default is an explicit refusal when no helper route exists. */
+    suspend fun listAppFunctions(packageName: String): String =
+        "{\"exitCode\":-1,\"stdout\":\"\",\"stderr\":\"helper unavailable\"}"
     suspend fun clipboardWrite(text: String): Boolean = false
     suspend fun pasteFromClipboard(): Boolean = false
     suspend fun longPressText(text: String): Boolean = false
@@ -137,7 +140,7 @@ class RecipeExecutor(
             "set_timer", "set_alarm", "torch", "ui_click", "take_picture", "swipe", "type_text",
             "send_message", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
-            "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
+            "dismiss_overlay", "click_text", "probe_state", "app_function_list", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
@@ -326,6 +329,29 @@ class RecipeExecutor(
                     val matches=surface==null || observation.foregroundPackage==surface
                     log("imported_step=$index probe_state foreground=${observation.foregroundPackage} nodes=${observation.nodes.size} surface_match=$matches")
                     if(matches) RecipeOutcome.Verified("Observed ${observation.foregroundPackage} with ${observation.nodes.size} nodes.") else RecipeOutcome.Failed("Foreground ${observation.foregroundPackage} did not match $surface.")
+                }
+                "app_function_list" -> {
+                    val packageName = fields["package"]
+                        ?: return RecipeOutcome.Failed("app_function_list needs a package.")
+                    if (!RecipeFences.validPackageName(packageName))
+                        return RecipeOutcome.Blocked("app_function_list package is not a valid package name.")
+                    val response = try { org.json.JSONObject(device.listAppFunctions(packageName)) }
+                    catch (failure: Exception) {
+                        return RecipeOutcome.Failed("app_function_list returned an invalid helper response: ${failure.message ?: failure.javaClass.simpleName}")
+                    }
+                    val exitCode = response.optInt("exitCode", -1)
+                    val stdout = response.optString("stdout", "")
+                    val stderr = response.optString("stderr", "")
+                    val serviceMissing = "Can't find service" in stdout || "Can't find service" in stderr
+                    if (exitCode != 0 || serviceMissing) {
+                        val errorText = if (serviceMissing) {
+                            (listOf(stderr, stdout).firstOrNull { "Can't find service" in it } ?: "Can't find service")
+                        } else stderr.ifBlank { stdout.ifBlank { "exit code $exitCode" } }
+                        RecipeOutcome.Failed("app_function_list failed: $errorText")
+                    } else {
+                        val retainedStdout = stdout.take(4000)
+                        RecipeOutcome.Verified("AppFunction list exitCode=$exitCode stdout=${retainedStdout}${if (stdout.length > retainedStdout.length) "…[truncated]" else ""}")
+                    }
                 }
                 "launch_app" -> {
                     val raw = fields["value"] ?: fields["app"] ?: fields["package"].orEmpty()

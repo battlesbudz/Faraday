@@ -23,6 +23,8 @@ import io.droidmcp.accessibility.DroidMcpAccessibilityService
 import io.droidmcp.accessibility.GlobalActionTool
 import io.droidmcp.apps.LaunchAppTool
 import io.droidmcp.intent.OpenDeepLinkTool
+import com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper
+import com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.security.MessageDigest
 import kotlin.coroutines.resume
@@ -72,6 +74,17 @@ class MainScreenRecipeDevice(
         val result = launchApp.execute(mapOf("package_name" to packageName))
         diagnostics("Recipe main_launch package=$packageName ok=${result.isSuccess}")
         return result.isSuccess
+    }
+
+    override suspend fun listAppFunctions(packageName: String): String {
+        val binder = PrivilegeHandoffState.helper.get()
+            ?: return "{\"exitCode\":-1,\"stdout\":\"\",\"stderr\":\"helper unavailable\"}"
+        return try {
+            IPrivilegeHelper.Stub.asInterface(binder).runAppFunctionCommand("list", packageName, "", "")
+        } catch (failure: Throwable) {
+            org.json.JSONObject().put("exitCode", -1).put("stdout", "")
+                .put("stderr", failure.message ?: failure.javaClass.simpleName).toString()
+        }
     }
 
     override suspend fun observe(): RecipeObservation? {

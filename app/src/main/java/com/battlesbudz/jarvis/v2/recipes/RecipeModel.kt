@@ -148,7 +148,7 @@ object RecipeValidator {
         "open_thread", "focus_field", "press_back", "volume_step",
         "media_control", "go_home", "screenshot", "brightness",
         "long_press_text", "clipboard_write", "paste_clipboard",
-        "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
+        "dismiss_overlay", "click_text", "probe_state", "app_function_list", "wait_seconds",
         "write_audit", "ui_click_xy_percent", "ui_click_identity",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
@@ -221,6 +221,8 @@ object RecipeValidator {
             if (step.type == "media_play_from_search" &&
                 (step.fields["package"].isNullOrBlank() || step.fields["query"].isNullOrBlank()))
                 errors += "step $index: media_play_from_search needs package and query strings"
+            if (step.type == "app_function_list" && step.fields["package"].isNullOrBlank())
+                errors += "step $index: app_function_list needs a package string or input"
             if (step.type == "send_message" && recipe.recipeClass != RecipeClass.C)
                 errors += "step $index: send_message is class C only"
             if (step.type == "node_action" && step.fields["action"] !in setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold"))

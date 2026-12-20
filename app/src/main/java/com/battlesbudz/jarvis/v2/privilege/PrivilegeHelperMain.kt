@@ -21,6 +21,7 @@ import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Display
+import org.json.JSONObject
 import java.io.File
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
@@ -51,6 +52,9 @@ object PrivilegeHelperMain {
             override fun getClipboardText() = backend.getClipboardText()
             override fun setClipboardText(text: String) = backend.setClipboardText(text)
             override fun readFrame(displayId: Int) = backend.readFrame(displayId)
+            override fun runAppFunctionCommand(operation: String, packageName: String, functionId: String, parametersJson: String): String =
+                try { this@PrivilegeHelperMain.runAppFunctionCommand(operation, packageName, functionId, parametersJson) }
+                catch (failure: Throwable) { commandResult(-1, "", failure.message ?: failure.javaClass.simpleName) }
             override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
                 if (code in IBinder.FIRST_CALL_TRANSACTION..IBinder.LAST_CALL_TRANSACTION && Binder.getCallingUid() != appUid)
                     throw SecurityException("helper accepts calls only from its paired app uid")
@@ -63,6 +67,36 @@ object PrivilegeHelperMain {
             .apply { isDaemon = true; start() }
         Looper.loop()
     }
+
+    /** Runs only the two allowlisted cmd app_function argument vectors. */
+    private fun runAppFunctionCommand(operation: String, packageName: String, functionId: String, parametersJson: String): String {
+        val invalid = AppFunctionCommandValidation.invalidReason(operation, packageName, functionId, parametersJson)
+        if (invalid != null) return "ERROR invalid_input: $invalid"
+        return try {
+            val command = if (operation == "list") {
+                listOf("cmd", "app_function", "list-app-functions", "--package", packageName)
+            } else {
+                listOf("cmd", "app_function", "execute-app-function", "--package", packageName,
+                    "--function", functionId, "--parameters", parametersJson)
+            }
+            val process = ProcessBuilder(command).start()
+            val stdoutFuture = java.util.concurrent.CompletableFuture.supplyAsync { process.inputStream.bufferedReader().use { it.readText() } }
+            val stderrFuture = java.util.concurrent.CompletableFuture.supplyAsync { process.errorStream.bufferedReader().use { it.readText() } }
+            val finished = process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroy()
+                if (!process.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
+                stdoutFuture.cancel(true); stderrFuture.cancel(true)
+                return commandResult(-1, "", "timed out after 30 seconds")
+            }
+            commandResult(process.exitValue(), stdoutFuture.get(2, java.util.concurrent.TimeUnit.SECONDS), stderrFuture.get(2, java.util.concurrent.TimeUnit.SECONDS))
+        } catch (failure: Throwable) {
+            commandResult(-1, "", failure.message ?: failure.javaClass.simpleName)
+        }
+    }
+
+    private fun commandResult(exitCode: Int, stdout: String, stderr: String): String = JSONObject()
+        .put("exitCode", exitCode).put("stdout", stdout).put("stderr", stderr).toString()
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "NewApi")
     private fun attach(packageName: String, appUid: Int, certPin: String, nonce: String, binder: IBinder) {
