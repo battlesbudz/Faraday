@@ -54,6 +54,7 @@ private class FakeDevice : RecipeDevice {
     var onObserve: (() -> Unit)? = null
     var observationForegrounds: List<String> = emptyList()
     val workspaceFiles = mutableMapOf<String, String>("doc.txt" to "readable content")
+    val profile = mutableMapOf<String, String>()
     val workspaceWrites = mutableListOf<Triple<String, String, Boolean>>()
     val workspaceShares = mutableListOf<Pair<String, String?>>()
 
@@ -123,6 +124,12 @@ private class FakeDevice : RecipeDevice {
         return FileVerbResult(true, "Wrote ${workspaceFiles[path]!!.length} characters to $path.")
     }
     override fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = FileVerbResult(true, "notes.txt:1: $query found")
+    override fun editProfile(field: String, value: String): FileVerbResult {
+        if (ProfileStore.validate(field, value).isNotEmpty() || field !in ProfileStore.FIELDS) return FileVerbResult(false, "Profile field is invalid.")
+        if (value.isEmpty()) profile.remove(field) else profile[field] = value
+        val matches = if (value.isEmpty()) field !in profile else profile[field] == value
+        return if (matches) FileVerbResult(true, "Profile field $field ${if (value.isEmpty()) "removed" else "set"} (read back).") else FileVerbResult(false, "Profile field $field could not be verified.")
+    }
     override fun shareWorkspaceFile(path: String, packageName: String?): Boolean { workspaceShares += path to packageName; return true }
     override fun brightnessLevel(): Int? = brightnessPercent
     override fun setVolumeLevel(level: Int): Boolean { volume = level.coerceIn(0, volumeCap); return true }
@@ -1082,5 +1089,51 @@ class RecipeEngineTest {
         val result = executor(FakeDevice()).run("wipe-phone", emptyMap())
         assertTrue(result.outcome is RecipeOutcome.Failed)
         assertTrue(result.evidence.isNotEmpty())
+    }
+
+    @Test fun profileEditRequiresClassCApprovalAndKeepsValueOutOfEvidence() = runBlocking {
+        fun profileRecipe(cls: RecipeClass = RecipeClass.C, approved: Boolean = true, value: String = "Secret Profile Value") = Recipe(
+            name="profile-edit-test", version=1, title="Profile edit", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=approved, approvalPerAction=approved, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("profile_edit", mapOf("field" to "preferred_name", "value" to value))),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val device = FakeDevice(); var exact: Map<String, String>? = null
+        val recipe = profileRecipe()
+        val result = executor(device, RecipeApprovalGate { _, values -> exact = values; true }, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals("Secret Profile Value", device.profile["preferred_name"])
+        assertEquals("preferred_name", exact!!["profile_field"])
+        assertEquals("Secret Profile Value", exact!!["profile_value"])
+        assertFalse(result.evidence.any { "Secret Profile Value" in it })
+
+        val declinedDevice = FakeDevice()
+        val declined = executor(declinedDevice, RecipeApprovalGate { _, _ -> false }, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(declined.outcome is RecipeOutcome.Declined)
+        assertTrue(declinedDevice.profile.isEmpty())
+        assertTrue(RecipeValidator.validate(profileRecipe(RecipeClass.B, false)).any { "class C per-action approval" in it })
+    }
+
+    @Test fun bundledScriptStepsVerifyAndDoNotLogInput() = runBlocking {
+        fun scriptRecipe(script: String, input: String?) = Recipe(
+            name="bundled-script-test", version=1, title="Bundled script", recipeClass=RecipeClass.B, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=false, approvalPerAction=false, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("run_bundled_script", buildMap { put("script", script); if (input != null) put("input", input) })),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val input = "private script input"
+        val echo = scriptRecipe("echo_input", input)
+        val echoResult = executor(FakeDevice(), registry=listOf(echo)).run(echo.name, emptyMap())
+        assertTrue(echoResult.outcome is RecipeOutcome.Verified)
+        assertTrue(echoResult.outcome.message.contains(input))
+        assertFalse(echoResult.evidence.any { input in it })
+        val sum = scriptRecipe("sum_to", "10")
+        assertTrue(executor(FakeDevice(), registry=listOf(sum)).run(sum.name, emptyMap()).outcome.message.contains("55"))
+
+        fun importJson(type: String, fields: String, cls: String = "B", approved: Boolean = false) = """{"name":"bundle-check","version":1,"title":"Bundle","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approved,"per_action":$approved},"inputs":{},"steps":[{"$type":$fields}],"verify":[{"manual":"done"}]}"""
+        assertTrue(RecipeImport.validate(importJson("run_bundled_script", "{\"script\":\"unknown\"}")) is RecipeImport.Validation.Rejected)
+        val badProfileImport = RecipeImport.validate(importJson("profile_edit", "{\"field\":\"unknown\",\"value\":\"x\"}", "C", true))
+        assertTrue(badProfileImport is RecipeImport.Validation.Rejected)
+        assertTrue((badProfileImport as RecipeImport.Validation.Rejected).errors.any { "profile_edit field is not allowlisted" in it })
     }
 }

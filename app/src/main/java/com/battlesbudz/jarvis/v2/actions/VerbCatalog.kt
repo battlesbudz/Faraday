@@ -88,7 +88,7 @@ object VerbCatalog {
         VerbEntry("KeepOpen", VerbCategory.WEB, VerbAccess.WRITE, "branch feature/input-finish-9-10: finish_display keep_open", VerbStatus.BUILT, "Keeps an app open after a task; keeping a web page open is still missing."),
 
         VerbEntry("RunCommand", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "base: run_in_sandbox tool", VerbStatus.BUILT, "One approved sandbox shell command per call."),
-        VerbEntry("RunBundledScript", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "partial: run_in_sandbox can run a script file", VerbStatus.MISSING, "No bundled-script registry or verb."),
+        VerbEntry("RunBundledScript", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "branch feature/profile-bundled-verbs: run_bundled_script recipe step", VerbStatus.BUILT, "Runs only code-bundled JarvisScript registry entries with log/input host functions; no file, network, or shell access. Arbitrary scripts remain separate RunScript/run_in_sandbox surfaces."),
         VerbEntry("ReadFile", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "branch feature/file-settings-verbs: read_file step (workspace-confined, redacted)", VerbStatus.BUILT, "Reads text files inside the Faraday workspace only."),
         VerbEntry("WriteFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "branch feature/file-settings-verbs: write_file step (workspace-confined, class C approval)", VerbStatus.BUILT, "Writes text files inside the Faraday workspace only, after exact approval."),
         VerbEntry("SearchFiles", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "branch feature/file-settings-verbs: search_files step (workspace-confined, redacted)", VerbStatus.BUILT, "Searches text files inside the Faraday workspace only."),
@@ -108,7 +108,7 @@ object VerbCatalog {
         VerbEntry("SkillSave", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.WRITE, "branch feature/knowledge-packs: pack store save", VerbStatus.BUILT, "Not on this base."),
         VerbEntry("MemorySearch", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.READ, "base: memory retrieval (hybrid lexical and semantic)", VerbStatus.BUILT, "Retrieval exists; not yet a model verb."),
         VerbEntry("MemorySave", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.WRITE, "base: automatic memory and memory store", VerbStatus.BUILT, "Saving exists; not yet a model verb."),
-        VerbEntry("ProfileEdit", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.WRITE, "none", VerbStatus.MISSING, "No profile-edit verb."),
+        VerbEntry("ProfileEdit", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.WRITE, "branch feature/profile-bundled-verbs: profile_edit recipe step", VerbStatus.BUILT, "Edits allowlisted fields in workspace profile.txt after exact class-C approval and readback; not yet injected into model context or the memory store."),
         VerbEntry("HistoryRead", VerbCategory.KNOWLEDGE_MEMORY, VerbAccess.READ, "base: conversation history", VerbStatus.BUILT, "History exists; not yet a model verb."),
 
         VerbEntry("ScheduleTask", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.WRITE, "branch feature/triggers-scheduling: recipe schedules; base create_reminder tool", VerbStatus.BUILT, "In-app scheduling is on the branch."),

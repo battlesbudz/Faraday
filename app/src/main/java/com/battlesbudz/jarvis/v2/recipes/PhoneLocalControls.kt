@@ -125,6 +125,11 @@ class PhoneLocalControls(private val context: Context) : AutoCloseable {
         return WorkspaceFiles.search(root, query, subPath)
     }
 
+    fun editProfile(field: String, value: String): FileVerbResult {
+        val root = workspaceRoot(); root.mkdirs()
+        return ProfileStore.edit(root, field, value)
+    }
+
     fun shareWorkspaceFile(path: String, packageName: String?): Boolean = try {
         val root = workspaceRoot()
         val source = WorkspaceFiles.resolve(root, path) ?: return false

@@ -262,6 +262,7 @@ class AndroidRecipeSession(
     override fun readWorkspaceFile(path: String): FileVerbResult = phoneLocal.readWorkspaceFile(path)
     override fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult = phoneLocal.writeWorkspaceFile(path, text, append)
     override fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = phoneLocal.searchWorkspaceFiles(query, subPath)
+    override fun editProfile(field: String, value: String): FileVerbResult = phoneLocal.editProfile(field, value)
     override fun shareWorkspaceFile(path: String, packageName: String?): Boolean = phoneLocal.shareWorkspaceFile(path, packageName)
     override fun brightnessLevel(): Int? = phoneLocal.brightnessLevel()
     override fun setVolumeLevel(level: Int): Boolean = phoneLocal.setVolumeLevel(level)

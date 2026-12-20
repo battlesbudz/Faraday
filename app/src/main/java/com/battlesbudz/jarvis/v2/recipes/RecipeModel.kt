@@ -154,6 +154,7 @@ object RecipeValidator {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+        "profile_edit", "run_bundled_script",
         "ask_user", "handle_obstacle", "end_not_done",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
@@ -234,9 +235,21 @@ object RecipeValidator {
             if (step.type == "share_text" && step.fields["package"] in RecipeFences.SEND_SURFACES &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: sharing to a messaging surface requires class C per-action approval"
-            if (step.type in setOf("write_file", "share_file", "settings_set") &&
+            if (step.type in setOf("write_file", "share_file", "settings_set", "profile_edit") &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: ${step.type} requires class C per-action approval"
+            if (step.type == "profile_edit") {
+                val field = step.fields["field"]
+                val value = step.fields["value"]
+                if (field.isNullOrBlank() || value == null) errors += "step $index: profile_edit needs field and value"
+                else ProfileStore.validate(field, value).forEach { errors += "step $index: profile_edit $it" }
+            }
+            if (step.type == "run_bundled_script") {
+                val script = step.fields["script"]
+                val input = step.fields["input"]
+                if (script.isNullOrBlank()) errors += "step $index: run_bundled_script needs script"
+                else BundledScripts.validate(script, input).forEach { errors += "step $index: run_bundled_script $it" }
+            }
             val path = step.fields["path"]
             val literalPath = path?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
             if (step.type in setOf("read_file", "write_file", "share_file")) {

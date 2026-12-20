@@ -89,6 +89,7 @@ interface RecipeDevice {
     fun readWorkspaceFile(path: String): FileVerbResult = FileVerbResult(false, "File reading is not available on this device route.")
     fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult = FileVerbResult(false, "File writing is not available on this device route.")
     fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = FileVerbResult(false, "File search is not available on this device route.")
+    fun editProfile(field: String, value: String): FileVerbResult = FileVerbResult(false, "Profile editing is not available on this device route.")
     fun shareWorkspaceFile(path: String, packageName: String?): Boolean = false
     fun brightnessLevel(): Int? = null
     fun setVolumeLevel(level: Int): Boolean = false
@@ -150,6 +151,7 @@ class RecipeExecutor(
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
             "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+            "profile_edit", "run_bundled_script",
             "ask_user", "handle_obstacle", "end_not_done",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
@@ -198,6 +200,8 @@ class RecipeExecutor(
             val fields = when (step.type) {
                 "write_file" -> listOf("text")
                 "search_files" -> listOf("query")
+                "profile_edit" -> listOf("value")
+                "run_bundled_script" -> listOf("input")
                 "ask_user" -> listOf("question", "options")
                 "handle_obstacle" -> listOf("obstacle")
                 "end_not_done" -> listOf("reason")
@@ -206,7 +210,7 @@ class RecipeExecutor(
             fields.flatMap { key -> Regex("\\{([a-z][a-z0-9_]*)}").findAll(step.fields[key].orEmpty()).map { it.groupValues[1] }.toList() }
         }.toSet()
         val logValues = values.mapValues { (name, value) -> if (name in hiddenSlots) "[redacted]" else value }
-        if (recipe.steps.any { it.type in setOf("ask_user", "handle_obstacle", "end_not_done") }) contentOutcome = true
+        if (recipe.steps.any { it.type in setOf("ask_user", "handle_obstacle", "end_not_done", "profile_edit", "run_bundled_script") }) contentOutcome = true
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, logValues)}")
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
@@ -305,6 +309,15 @@ class RecipeExecutor(
                     log("imported_step=$index search_files query_length=${query.length} ok=${result.ok}")
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                 }
+                "run_bundled_script" -> {
+                    val script = fields["script"].orEmpty()
+                    val input = fields["input"]
+                    val errors = BundledScripts.validate(script, input)
+                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("run_bundled_script ${errors.joinToString()}")
+                    val result = BundledScripts.run(script, input)
+                    log("imported_step=$index run_bundled_script script=$script input_length=${input.orEmpty().length} ok=${result.ok}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
                 "settings_list" -> {
                     val torch = device.torchState()?.let { if (it) "on" else "off" } ?: "unknown"
                     val brightness = device.brightnessLevel()?.let { "$it%" } ?: "unknown"
@@ -312,16 +325,28 @@ class RecipeExecutor(
                     val message = listOf("torch: $torch (${FaradaySettings.describe("torch")})", "brightness: $brightness (${FaradaySettings.describe("brightness")})", "volume: $volume (${FaradaySettings.describe("volume")})").joinToString("\n")
                     RecipeOutcome.Verified(message)
                 }
-                "write_file", "share_file", "settings_set" -> {
+                "write_file", "share_file", "settings_set", "profile_edit" -> {
                     if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
                         return RecipeOutcome.Blocked("${step.type} requires class C per-action approval.")
                     val approvalValues = when (step.type) {
                         "write_file" -> mapOf("write_path" to fields["path"].orEmpty(), "write_text" to fields["text"].orEmpty(), "write_append" to ((fields["append"]?.toBooleanStrictOrNull() ?: false).toString()))
                         "share_file" -> mapOf("share_path" to fields["path"].orEmpty(), "share_package" to fields["package"].orEmpty())
+                        "profile_edit" -> mapOf("profile_field" to fields["field"].orEmpty(), "profile_value" to fields["value"].orEmpty())
                         else -> mapOf("setting" to fields["setting"].orEmpty(), "setting_value" to fields["value"].orEmpty())
+                    }
+                    if (step.type == "profile_edit") {
+                        val field = fields["field"].orEmpty(); val value = fields["value"]
+                        if (value == null || ProfileStore.validate(field, value).isNotEmpty() || field !in ProfileStore.FIELDS)
+                            return RecipeOutcome.Blocked("profile_edit field or value is invalid.")
                     }
                     val gate = approvals ?: return RecipeOutcome.Blocked("${step.type} needs an exact approval gate.")
                     if (!gate.awaitApproval(recipe, slots + approvalValues)) return RecipeOutcome.Declined("Battles declined ${step.type}.")
+                    if (step.type == "profile_edit") {
+                        val field = fields["field"].orEmpty(); val value = fields["value"] ?: return RecipeOutcome.Blocked("profile_edit needs a value.")
+                        val result = device.editProfile(field, value)
+                        log("imported_step=$index profile_edit field=$field value_length=${value.length} ok=${result.ok}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else {
                     when (step.type) {
                         "write_file" -> {
                             val path = fields["path"].orEmpty(); val text = fields["text"] ?: return RecipeOutcome.Blocked("write_file needs text.")
@@ -354,6 +379,7 @@ class RecipeExecutor(
                                 }
                             }
                         }
+                    }
                     }
                 }
                 "toast" -> {
@@ -629,8 +655,8 @@ class RecipeExecutor(
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
             }
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
-            terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set") }
-            if (step.type == "read_file" || step.type == "search_files")
+            terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set", "profile_edit", "run_bundled_script") }
+            if (step.type in setOf("read_file", "search_files", "profile_edit", "run_bundled_script"))
                 log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
             else log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
