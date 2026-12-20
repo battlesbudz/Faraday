@@ -59,7 +59,7 @@ class UnlockCredentialTest {
     }
 
     @Test fun redactorTracksSetAndDelete() {
-        val value = "Q7M4V9"
+        val value = "739152"
         val (_, store) = fixture()
         try {
             store.set(UnlockCredentialKind.PIN, chars(value))
