@@ -19,6 +19,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticRecorderTest {
+    @Test fun redactedTraceExportMasksSecretsAndIncludesPermissions() {
+        val recorder = DiagnosticRecorder(preferences(), "test")
+        recorder.recordImportant("recipe door_token=supersecretvalue outcome=Completed")
+        assertTrue(recorder.snapshot().contains("Permissions Faraday asks for (19)"))
+        val export = recorder.redactedTraceExport()
+        assertFalse(export.contains("supersecretvalue"))
+        assertTrue(export.contains(com.battlesbudz.jarvis.v2.actions.CredentialBoundary.REDACTED))
+        assertTrue(export.contains("Permissions Faraday asks for (19)"))
+    }
+
     @Test fun exactPromptSurvivesEventChatterAndProcessRestoreAndClearsAtNewCall() {
         val prefs = preferences()
         val recorder = DiagnosticRecorder(prefs, "test")

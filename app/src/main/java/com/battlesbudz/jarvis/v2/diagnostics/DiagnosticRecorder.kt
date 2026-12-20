@@ -213,8 +213,12 @@ class DiagnosticRecorder(
         return buildString {
             append(body).append("\n\n").append(backendSection)
             if (section != null) append("\n\n").append(section)
+            append("\n\n").append(TraceExport.permissionAndBackupSection())
         }
     }
+
+    // The share-safe twin of snapshot(); the raw snapshot stays for Battles's own copy-diagnostics use.
+    fun redactedTraceExport(): String = TraceExport.traceExport(snapshot(), System.currentTimeMillis())
 
     /**
      * Structured twin of [snapshot] for the Save diagnostics export: the same
@@ -238,6 +242,12 @@ class DiagnosticRecorder(
                 put("recentAudioEvents", JSONArray().also { array -> entries.takeLast(256).forEach(array::put) })
                 put("engineBackends", EngineBackendLog.json())
                 put("liveSection", section ?: org.json.JSONObject.NULL)
+                put("permissions", org.json.JSONArray().also { array ->
+                    TraceExport.PERMISSIONS.forEach { item ->
+                        array.put(org.json.JSONObject().put("name", item.name).put("kind", item.kind).put("why", item.why))
+                    }
+                })
+                put("backupPosture", org.json.JSONArray().also { array -> TraceExport.BACKUP_POSTURE.forEach(array::put) })
             }
         }
     }
