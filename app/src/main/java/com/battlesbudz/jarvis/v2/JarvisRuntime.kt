@@ -85,6 +85,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -500,6 +504,195 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         slots: Map<String, String>,
         surface: String,
     ): com.battlesbudz.jarvis.v2.recipes.RecipeRunResult {
+        if (surface == "operated") {
+            val display = com.battlesbudz.jarvis.v2.display.HelperOperatedDisplay()
+            val registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll())
+            val recipe = registry.firstOrNull { it.name == recipeName }
+            val firstLaunchFields = recipe?.steps?.firstOrNull { it.type == "launch_app" }?.fields
+            val registryTarget = (firstLaunchFields?.get("value") ?: firstLaunchFields?.get("app")
+                ?: firstLaunchFields?.get("package"))?.takeIf {
+                    it.contains('.') && it.none(Char::isWhitespace)
+                }
+            val target = registryTarget
+            val mainBefore = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
+                .displayForegroundPackages()[0]
+            val whitelist = try {
+                getSystemService(android.os.PowerManager::class.java)
+                    ?.isIgnoringBatteryOptimizations(packageName) ?: "ABSENT"
+            } catch (_: Exception) { "ABSENT" }
+            val startMs = System.currentTimeMillis()
+            val appLabel = target ?: recipeName
+            fun record(line: String) = diagnosticRecorder.recordImportant("Piece1 $line")
+            record("start recipe=$recipeName surface=operated app=${target ?: "unknown"} batteryWhitelist=$whitelist")
+            record("main_before displayId=0 foreground=${mainBefore ?: "none"}")
+
+            val session = com.battlesbudz.jarvis.v2.recipes.AndroidRecipeSession(
+                context = applicationContext,
+                display = display,
+                observations = com.battlesbudz.jarvis.v2.actions.OperatedObservationReader(
+                    com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService::observeCurrent),
+                liveNodes = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService::observeLiveNodes,
+                injector = com.battlesbudz.jarvis.v2.actions.HelperOperatedInputInjector {
+                    val binder = com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState.helper.get()
+                        ?.takeIf { it.isBinderAlive } ?: return@HelperOperatedInputInjector null
+                    com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper.Stub.asInterface(binder)
+                },
+                launcher = com.battlesbudz.jarvis.v2.display.AndroidOperatedAppLauncher(applicationContext),
+                taskLocation = com.battlesbudz.jarvis.v2.display.AccessibilityTaskLocationProvider(
+                    ownDisplayId = { display.current()?.displayId }),
+                screenSize = {
+                    val metrics = android.util.DisplayMetrics()
+                    applicationContext.getSystemService(android.view.WindowManager::class.java)
+                        .defaultDisplay.getRealMetrics(metrics)
+                    Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+                },
+                diagnostics = diagnosticRecorder::recordImportant,
+                onDisplayCreated = { id, width, height, dpi ->
+                    com.battlesbudz.jarvis.v2.display.OperatedRunWatch.update { it.copy(displayId = id) }
+                    record("display_created displayId=$id width=$width height=$height densityDpi=$dpi")
+                },
+            )
+            val executor = com.battlesbudz.jarvis.v2.recipes.RecipeExecutor(
+                device = session, approvals = recipeApprovalGate(), dedupe = recipeDedupeStore,
+                evidenceSink = diagnosticRecorder::recordImportant, registry = registry)
+            val watch = com.battlesbudz.jarvis.v2.display.OperatedRunWatch
+            watch.publish(com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State(
+                recipeName, appLabel, -1, null, startMs, false))
+            val taskId = "$recipeName-$startMs"
+            val previousRunner = com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner
+            val runner = object : com.battlesbudz.jarvis.v2.display.OperatedTaskControls.Runner {
+                override fun pause(taskId: String) {
+                    diagnosticRecorder.recordImportant("OperatedTask pause_noop taskId=$taskId")
+                }
+                override fun handBack(taskId: String) {
+                    diagnosticRecorder.recordImportant("OperatedTask hand_back_noop taskId=$taskId")
+                }
+                override fun stop(taskId: String) { watch.requestStop() }
+            }
+            com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner = runner
+            var result: com.battlesbudz.jarvis.v2.recipes.RecipeRunResult? = null
+            var spilled = false
+            var spillChecks = 0
+            var frameCount = 0
+            var frameBytes = 0L
+            var maxFrameBytes = 0L
+            var lastBitmap: android.graphics.Bitmap? = null
+            var displayId = -1
+            var foregroundReported = false
+            val spillFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+            try {
+                try {
+                    com.battlesbudz.jarvis.v2.display.OperatedTaskService.start(
+                        applicationContext, taskId, appLabel, recipeName)
+                } catch (failure: Exception) {
+                    diagnosticRecorder.recordImportant("OperatedTask service_start_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+                }
+                watch.onStop = {
+                    watch.update { it.copy(stopRequested = true) }
+                }
+                result = kotlinx.coroutines.runBlocking {
+                    coroutineScope {
+                        val job = async { executor.run(recipeName, slots) }
+                        watch.onStop = {
+                            watch.update { it.copy(stopRequested = true) }
+                            job.cancel()
+                        }
+                        if (watch.state.value?.stopRequested == true) job.cancel()
+                        val framePump = launch {
+                            while (isActive) {
+                                val bitmap = session.currentFrameBitmap()
+                                if (bitmap != null && bitmap !== lastBitmap) {
+                                    lastBitmap = bitmap
+                                    val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
+                                    frameCount++
+                                    frameBytes += bytes
+                                    maxFrameBytes = maxOf(maxFrameBytes, bytes)
+                                    watch.update { it.copy(bitmap = bitmap) }
+                                }
+                                delay(200)
+                            }
+                        }
+                        val spillWatch = launch {
+                            while (isActive) {
+                                delay(500)
+                                spillChecks++
+                                val foregrounds = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
+                                    .displayForegroundPackages()
+                                val currentTarget = session.lastLaunchPackage ?: target
+                                val main = foregrounds[0]
+                                val id = session.operatedDisplayId ?: -1
+                                displayId = id
+                                if (id >= 0 && !foregroundReported) {
+                                    record("foreground displayId=$id package=${foregrounds[id] ?: "none"} mainForeground displayId=0 package=${main ?: "none"}")
+                                    foregroundReported = true
+                                }
+                                if (session.launchBlockReason != "open_on_main_screen" && mainBefore != currentTarget &&
+                                    watch.isSpill(currentTarget, main)) {
+                                    spilled = true
+                                    spillFlag.set(true)
+                                    record("spill displayId=0 package=$main")
+                                    job.cancel()
+                                    break
+                                }
+                            }
+                        }
+                        try {
+                            try { job.await() } catch (_: kotlinx.coroutines.CancellationException) {
+                                com.battlesbudz.jarvis.v2.recipes.RecipeRunResult(
+                                    com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.Failed("Stopped by Battles."),
+                                    listOf("Piece1 stop requested=true stepReached=none"))
+                            }
+                        } finally {
+                            framePump.cancel()
+                            spillWatch.cancel()
+                        }
+                    }
+                }
+            } finally {
+                spilled = spilled || spillFlag.get()
+                runCatching { session.close() }.onFailure { failure ->
+                    diagnosticRecorder.recordImportant("OperatedTask session_close_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+                }
+                displayId = session.operatedDisplayId ?: displayId
+                val mainAfter = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
+                    .displayForegroundPackages()[0]
+                val pkg = session.lastLaunchPackage
+                val outcome = result?.outcome
+                if (pkg != null) {
+                    val ok = session.lastLaunchSucceeded == true
+                    record("launch displayId=${if (session.launchBlockReason == "open_on_main_screen") 0 else session.operatedDisplayId ?: -1} package=$pkg ok=$ok error=${session.lastLaunchError ?: "none"}")
+                }
+                if (displayId >= 0 && !foregroundReported) {
+                    val foregrounds = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService.displayForegroundPackages()
+                    record("foreground displayId=$displayId package=${foregrounds[displayId] ?: "none"} mainForeground displayId=0 package=${mainAfter ?: "none"}")
+                }
+                record("spill_check displayId=0 foreground=${mainAfter ?: "none"} spilled=$spilled checks=$spillChecks")
+                val duration = System.currentTimeMillis() - startMs
+                record("frames displayId=${displayId} count=$frameCount avgBytes=${if (frameCount == 0) 0 else frameBytes / frameCount} maxBytes=$maxFrameBytes durationMs=$duration")
+                val stopped = watch.state.value?.stopRequested == true
+                record("stop requested=$stopped stepReached=none")
+                record("main_after displayId=0 foreground=${mainAfter ?: "none"}")
+                val kind = when {
+                    spilled -> "spilled"
+                    stopped -> "stopped"
+                    session.launchBlockReason == "open_on_main_screen" -> "refused"
+                    outcome is com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.Verified ||
+                        outcome is com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.DispatchedUnverified -> "finished"
+                    else -> "failed"
+                }
+                val pass = kind == "finished" || kind == "stopped" || kind == "refused"
+                record("done pass=$pass outcome=$kind failedStep=${if (kind == "failed") "none" else "none"}")
+                try {
+                    com.battlesbudz.jarvis.v2.display.OperatedTaskService.end(applicationContext, taskId)
+                } catch (failure: Exception) {
+                    diagnosticRecorder.recordImportant("OperatedTask service_end_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+                }
+                if (com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner === runner)
+                    com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner = previousRunner
+                watch.clear()
+            }
+            return checkNotNull(result)
+        }
         val device: com.battlesbudz.jarvis.v2.recipes.RecipeDevice = if (surface == "operated") {
             val display = com.battlesbudz.jarvis.v2.display.HelperOperatedDisplay()
             com.battlesbudz.jarvis.v2.recipes.AndroidRecipeSession(
