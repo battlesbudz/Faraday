@@ -12,6 +12,8 @@ class RecipeDoorTest {
         var lastSlots: Map<String, String> = emptyMap()
         var lastSurface: String? = null
         var importedText: String? = null
+        var browserResult = BrowserReadResult(ok = true, title = "Example", text = "Page text",
+            finalUrl = "https://example.com/final", host = "virtual_display")
         override suspend fun run(
             recipe: String, slots: Map<String, String>, surface: String,
         ): RecipeRunResult {
@@ -21,6 +23,7 @@ class RecipeDoorTest {
         }
         override fun accessibilityConnected(): Boolean = true
         override suspend fun importRecipe(jsonText: String): RecipeImportResult { importedText=jsonText; return RecipeImportResult("imported-demo", 2) }
+        override suspend fun browserRead(url: String): BrowserReadResult = browserResult
     }
 
     private fun handler(runner: FakeRunner) = RecipeDoorHandler("secret-token", runner)
@@ -118,5 +121,39 @@ class RecipeDoorTest {
         val runner=FakeRunner();val raw="""{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[],"m_triggerList":[],"m_actionList":[{"m_classType":"SetVariableAction"}]}}"""
         val reply=handler(runner).handle("POST","/recipes/import",auth,raw)
         assertEquals(200,reply.status);assertEquals(raw,runner.importedText)
+    }
+
+    @Test fun browserReadReturnsPageData() = runBlocking {
+        val reply = handler(FakeRunner()).handle("POST", "/browser/read", auth,
+            """{"url":"https://example.com/"}""")
+        assertEquals(200, reply.status)
+        val json = JSONObject(reply.json)
+        assertEquals("ok", json.getString("result"))
+        assertEquals("Example", json.getString("title"))
+        assertEquals("Page text", json.getString("text"))
+        assertEquals("https://example.com/final", json.getString("final_url"))
+        assertEquals("virtual_display", json.getString("host"))
+    }
+
+    @Test fun browserReadReturnsRunnerError() = runBlocking {
+        val runner = FakeRunner().apply { browserResult = BrowserReadResult(ok = false, error = "page failed") }
+        val reply = handler(runner).handle("POST", "/browser/read", auth,
+            """{"url":"https://example.com/"}""")
+        assertEquals(200, reply.status)
+        val json = JSONObject(reply.json)
+        assertEquals("error", json.getString("result"))
+        assertEquals("page failed", json.getString("error"))
+    }
+
+    @Test fun browserReadRequiresUrl() = runBlocking {
+        val reply = handler(FakeRunner()).handle("POST", "/browser/read", auth, "{}")
+        assertEquals(400, reply.status)
+        assertEquals("rejected", JSONObject(reply.json).getString("result"))
+    }
+
+    @Test fun browserReadRequiresAuthorization() = runBlocking {
+        val reply = handler(FakeRunner()).handle("POST", "/browser/read", emptyMap(),
+            """{"url":"https://example.com/"}""")
+        assertEquals(401, reply.status)
     }
 }
