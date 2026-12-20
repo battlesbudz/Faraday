@@ -71,6 +71,7 @@ object HiddenBrowser {
         var presentation: Presentation? = null
         var webView: WebView? = null
         var host = DETACHED_FALLBACK
+        var result: HiddenBrowserResult
         try {
             val displayHost = runCatching {
                 val reader = ImageReader.newInstance(1080, 1920, android.graphics.PixelFormat.RGBA_8888, 2)
@@ -104,7 +105,7 @@ object HiddenBrowser {
             if (webView == null) webView = newWebView(context)
             val view = webView ?: error("WebView unavailable")
 
-            suspendCancellableCoroutine { continuation ->
+            result = suspendCancellableCoroutine { continuation ->
                 val handler = Handler(Looper.getMainLooper())
                 var completed = false
                 var settle: Runnable? = null
@@ -185,7 +186,7 @@ object HiddenBrowser {
                 view.loadUrl(url)
             }
         } catch (e: Exception) {
-            HiddenBrowserResult(ok = false, host = host,
+            result = HiddenBrowserResult(ok = false, host = host,
                 error = e.message?.takeIf { it.isNotBlank() } ?: "hidden browser failed")
         } finally {
             runCatching { webView?.stopLoading() }
@@ -194,6 +195,7 @@ object HiddenBrowser {
             runCatching { virtualDisplay?.release() }
             runCatching { imageReader?.close() }
         }
+        return result
     }
 
     @SuppressLint("SetJavaScriptEnabled")
