@@ -51,6 +51,13 @@ interface RecipeDevice {
     suspend fun launch(packageName: String): Boolean
     suspend fun observe(): RecipeObservation?
     suspend fun tapText(text: String): Boolean
+    /** Optional exact node tap. False means the requested node was absent. */
+    suspend fun tapIfPresent(contentDescription: String?, text: String?): Boolean {
+        val observation = observe() ?: return false
+        val target = contentDescription ?: text ?: return false
+        val present = observation.nodes.any { it.text == target }
+        return present && tapText(target)
+    }
     /** Tap the node with this exact text at (approximately) this top edge:
      *  first-result selection must not land on a same-text node elsewhere. */
     suspend fun tapTextAt(text: String, top: Int): Boolean = tapText(text)
@@ -138,7 +145,7 @@ class RecipeExecutor(
             "send_message", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
-            "ui_click_xy_percent", "ui_click_identity",
+            "ui_click_xy_percent", "ui_click_identity", "click_if_present",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
@@ -424,6 +431,34 @@ class RecipeExecutor(
                     if (desc.isBlank()) RecipeOutcome.Blocked("ui_click_identity needs content_description.")
                     else if (device.tapText(desc)) RecipeOutcome.DispatchedUnverified("Tapped identity once.")
                     else RecipeOutcome.Failed("Identity tap failed.")
+                }
+                "click_if_present" -> {
+                    val surface = fields["surface"].orEmpty()
+                    val description = fields["content_description"]
+                    val text = fields["text"]
+                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("click_if_present surface is not a valid package name.")
+                    if ((description.isNullOrBlank() && text.isNullOrBlank()) ||
+                        (description != null && text != null) ||
+                        fields.keys.any { it !in setOf("surface", "content_description", "text") })
+                        return RecipeOutcome.Blocked("click_if_present needs exactly one non-blank content_description or text.")
+                    val observation = device.observe()
+                    if (observation?.foregroundPackage != surface)
+                        return RecipeOutcome.Failed("click_if_present surface is not foreground.")
+                    val target = description ?: text!!
+                    val present = observation.nodes.any { it.text == target }
+                    if (!present) {
+                        log("imported_step=$index click_if_present=absent")
+                        RecipeOutcome.DispatchedUnverified("Optional target was absent; continued.")
+                    } else {
+                        val tapped = device.tapIfPresent(description, text)
+                        if (tapped) {
+                            log("imported_step=$index click_if_present=clicked")
+                            RecipeOutcome.DispatchedUnverified("Tapped optional target once.")
+                        } else {
+                            log("imported_step=$index click_if_present=tap_failed")
+                            RecipeOutcome.Failed("Optional target tap failed.")
+                        }
+                    }
                 }
                 "click_text" -> {
                     val surface = fields["surface"].orEmpty(); val text = fields["text"].orEmpty()
