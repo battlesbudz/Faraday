@@ -669,7 +669,7 @@ class RecipeEngineTest {
     @Test fun spotifyAddButtonViewIdAnchorStillWorksAndRejectsUnsafeRegions() = runBlocking {
         val json = """{"name":"spotify-row-id","version":1,"title":"Spotify row","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click":{"target":"spotify-first-result-row"}}],"verify":[{"manual":"read result"}]}"""
         val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
-        fun run(nodes: List<RecipeNode>): FakeDevice {
+        suspend fun run(nodes: List<RecipeNode>): FakeDevice {
             val d = FakeDevice().apply { foreground = "com.spotify.music"; this.nodes = nodes }
             RecipeExecutor(d, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
             return d
