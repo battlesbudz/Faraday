@@ -493,7 +493,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 applicationContext.getSystemService(android.view.WindowManager::class.java)
                     .defaultDisplay.getRealMetrics(metrics)
                 Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
-            })
+            },
+            onBeforeStart = { prepareForOperatedTaskStart() })
         val outcome = runner.run(request)
         approvalAttempt?.let { created ->
             val ledger = com.battlesbudz.jarvis.v2.actions.ToolTaskLedger(phoneActionStore)
