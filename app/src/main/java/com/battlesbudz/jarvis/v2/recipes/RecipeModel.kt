@@ -253,8 +253,11 @@ object RecipeValidator {
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: sharing to a messaging surface requires class C per-action approval"
             if (step.type == "repeat_until") {
-                val allowedFields = setOf("action", "verify_text", "verify_identity", "surface", "max_attempts")
-                if (step.fields.keys != allowedFields)
+                val requiredFields = setOf("action", "surface", "max_attempts")
+                val verificationFields = setOf("verify_text", "verify_identity")
+                if (!step.fields.keys.containsAll(requiredFields) ||
+                    step.fields.keys.any { it !in requiredFields && it !in verificationFields } ||
+                    step.fields.keys.intersect(verificationFields).size != 1)
                     errors += "step $index: repeat_until needs exactly action, one verify_text or verify_identity, surface, and max_attempts"
                 val verifyCount = listOf("verify_text", "verify_identity").count { !step.fields[it].isNullOrBlank() }
                 if (verifyCount != 1) errors += "step $index: repeat_until needs exactly one non-blank verify_text or verify_identity"
