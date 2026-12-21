@@ -98,6 +98,41 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     com.battlesbudz.jarvis.v2.actions.ReminderScheduling {
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private data class HeldOperatedRecipe(
+        val session: com.battlesbudz.jarvis.v2.recipes.AndroidRecipeSession,
+        val taskId: String,
+        val runner: com.battlesbudz.jarvis.v2.display.OperatedTaskControls.Runner,
+        val previousRunner: com.battlesbudz.jarvis.v2.display.OperatedTaskControls.Runner?,
+        val framePump: Job,
+    )
+    private val operatedKeepAliveLock = Any()
+    @Volatile private var heldOperatedRecipe: HeldOperatedRecipe? = null
+
+    internal fun prepareForOperatedTaskStart() {
+        closeHeldOperatedRecipe(reason = "replaced")
+    }
+
+    private fun closeHeldOperatedRecipe(expected: HeldOperatedRecipe? = null, reason: String) {
+        val held = synchronized(operatedKeepAliveLock) {
+            val current = heldOperatedRecipe ?: return
+            if (expected != null && current !== expected) return
+            heldOperatedRecipe = null
+            current
+        }
+        held.framePump.cancel()
+        runCatching { held.session.close() }.onFailure { failure ->
+            diagnosticRecorder.recordImportant("OperatedTask session_close_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+        }
+        try {
+            com.battlesbudz.jarvis.v2.display.OperatedTaskService.end(applicationContext, held.taskId)
+        } catch (failure: Exception) {
+            diagnosticRecorder.recordImportant("OperatedTask service_end_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+        }
+        if (com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner === held.runner)
+            com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner = held.previousRunner
+        com.battlesbudz.jarvis.v2.display.OperatedRunWatch.clear()
+        diagnosticRecorder.recordImportant("Piece1 keepalive_${reason} displayId=${held.session.operatedDisplayId ?: -1} package=${held.session.lastLaunchPackage ?: "unknown"}")
+    }
     internal val privilegeSupervisor = com.battlesbudz.jarvis.v2.privilege.PrivilegeSupervisor.get(applicationContext)
     private val voiceCallState = VoiceCallState()
     private val voiceMemoryDelivery = VoiceMemoryDeliveryOwner()
@@ -499,12 +534,15 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         return com.battlesbudz.jarvis.v2.actions.ExecutionResult(succeeded, result.outcome.message)
     }
 
+    @Synchronized
     internal fun runRecipeBlocking(
         recipeName: String,
         slots: Map<String, String>,
         surface: String,
     ): com.battlesbudz.jarvis.v2.recipes.RecipeRunResult {
         if (surface == "operated") {
+            // Release a previously held display before any task-location checks for the new run.
+            closeHeldOperatedRecipe(reason = "replaced")
             val display = com.battlesbudz.jarvis.v2.display.HelperOperatedDisplay()
             val registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll())
             val recipe = registry.firstOrNull { it.name == recipeName }
@@ -573,10 +611,25 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             var result: com.battlesbudz.jarvis.v2.recipes.RecipeRunResult? = null
             var spilled = false
             var spillChecks = 0
-            var frameCount = 0
-            var frameBytes = 0L
-            var maxFrameBytes = 0L
+            val frameCount = java.util.concurrent.atomic.AtomicLong(0)
+            val frameBytes = java.util.concurrent.atomic.AtomicLong(0)
+            val maxFrameBytes = java.util.concurrent.atomic.AtomicLong(0)
             var lastBitmap: android.graphics.Bitmap? = null
+            val framePump = runtimeScope.launch {
+                while (isActive) {
+                    val bitmap = session.currentFrameBitmap()
+                    if (bitmap != null && bitmap !== lastBitmap) {
+                        lastBitmap = bitmap
+                        val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
+                        frameCount.incrementAndGet()
+                        frameBytes.addAndGet(bytes)
+                        maxFrameBytes.updateAndGet { maxOf(it, bytes) }
+                        watch.update { it.copy(bitmap = bitmap) }
+                    }
+                    delay(200)
+                }
+            }
+            var keepAliveHeld = false
             var displayId = -1
             var foregroundReported = false
             val spillFlag = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -598,20 +651,6 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                             job.cancel()
                         }
                         if (watch.state.value?.stopRequested == true) job.cancel()
-                        val framePump = launch {
-                            while (isActive) {
-                                val bitmap = session.currentFrameBitmap()
-                                if (bitmap != null && bitmap !== lastBitmap) {
-                                    lastBitmap = bitmap
-                                    val bytes = bitmap.width.toLong() * bitmap.height.toLong() * 4L
-                                    frameCount++
-                                    frameBytes += bytes
-                                    maxFrameBytes = maxOf(maxFrameBytes, bytes)
-                                    watch.update { it.copy(bitmap = bitmap) }
-                                }
-                                delay(200)
-                            }
-                        }
                         val spillWatch = launch {
                             while (isActive) {
                                 delay(500)
@@ -643,16 +682,12 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                                     listOf("Piece1 stop requested=true stepReached=none"))
                             }
                         } finally {
-                            framePump.cancel()
                             spillWatch.cancel()
                         }
                     }
                 }
             } finally {
                 spilled = spilled || spillFlag.get()
-                runCatching { session.close() }.onFailure { failure ->
-                    diagnosticRecorder.recordImportant("OperatedTask session_close_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
-                }
                 displayId = session.operatedDisplayId ?: displayId
                 val mainAfter = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
                     .displayForegroundPackages()[0]
@@ -668,7 +703,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 }
                 record("spill_check displayId=0 foreground=${mainAfter ?: "none"} spilled=$spilled checks=$spillChecks")
                 val duration = System.currentTimeMillis() - startMs
-                record("frames displayId=${displayId} count=$frameCount avgBytes=${if (frameCount == 0) 0 else frameBytes / frameCount} maxBytes=$maxFrameBytes durationMs=$duration")
+                val framesSeen = frameCount.get()
+                record("frames displayId=${displayId} count=$framesSeen avgBytes=${if (framesSeen == 0L) 0 else frameBytes.get() / framesSeen} maxBytes=${maxFrameBytes.get()} durationMs=$duration")
                 val stopped = watch.state.value?.stopRequested == true
                 record("stop requested=$stopped stepReached=none")
                 record("main_after displayId=0 foreground=${mainAfter ?: "none"}")
@@ -682,14 +718,35 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 }
                 val pass = kind == "finished" || kind == "stopped" || kind == "refused"
                 record("done pass=$pass outcome=$kind failedStep=${if (kind == "failed") "none" else "none"}")
-                try {
-                    com.battlesbudz.jarvis.v2.display.OperatedTaskService.end(applicationContext, taskId)
-                } catch (failure: Exception) {
-                    diagnosticRecorder.recordImportant("OperatedTask service_end_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+                keepAliveHeld = com.battlesbudz.jarvis.v2.display.OperatedKeepAliveDecision.shouldHold(
+                    successfulOutcome = outcome is com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.Verified ||
+                        outcome is com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.DispatchedUnverified,
+                    spilled = spilled,
+                    stopped = stopped,
+                    launchSucceeded = session.lastLaunchSucceeded == true,
+                )
+                if (keepAliveHeld) {
+                    val held = HeldOperatedRecipe(session, taskId, runner, previousRunner, framePump)
+                    synchronized(operatedKeepAliveLock) { heldOperatedRecipe = held }
+                    watch.onStop = {
+                        watch.update { it.copy(stopRequested = true) }
+                        closeHeldOperatedRecipe(expected = held, reason = "stopped")
+                    }
+                    record("keepalive_held displayId=${session.operatedDisplayId ?: -1} package=${session.lastLaunchPackage ?: "unknown"}")
+                } else {
+                    framePump.cancel()
+                    runCatching { session.close() }.onFailure { failure ->
+                        diagnosticRecorder.recordImportant("OperatedTask session_close_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+                    }
+                    try {
+                        com.battlesbudz.jarvis.v2.display.OperatedTaskService.end(applicationContext, taskId)
+                    } catch (failure: Exception) {
+                        diagnosticRecorder.recordImportant("OperatedTask service_end_failed error=${failure.javaClass.simpleName}:${failure.message ?: "none"}")
+                    }
+                    if (com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner === runner)
+                        com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner = previousRunner
+                    watch.clear()
                 }
-                if (com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner === runner)
-                    com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner = previousRunner
-                watch.clear()
             }
             return checkNotNull(result)
         }
