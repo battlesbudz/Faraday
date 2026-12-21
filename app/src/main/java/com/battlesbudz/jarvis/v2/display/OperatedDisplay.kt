@@ -17,6 +17,9 @@ fun interface DisplayEventListener { fun onEvent(event: OperatedDisplayEvent) }
 
 interface OperatedDisplayHelper {
     fun create(name: String, width: Int, height: Int, densityDpi: Int): Int
+    fun createVariant(name: String, width: Int, height: Int, densityDpi: Int, variant: Int): Int = create(name, width, height, densityDpi)
+    fun launchOnDisplay(component: String, displayId: Int): String = "helper_unavailable"
+    fun findTaskId(packageName: String): Int = -1
     fun release(displayId: Int)
     fun moveTask(taskId: Int, displayId: Int): Boolean
     fun readFrame(displayId: Int): DisplayFrameMailbox.Frame?
@@ -28,13 +31,19 @@ class HelperOperatedDisplay(
     private val listener: DisplayEventListener = DisplayEventListener {},
 ) : AutoCloseable {
     @Volatile private var identity: OperatedDisplayIdentity? = null
+    @Volatile private var dimensions: Triple<Int, Int, Int> = Triple(1, 1, 1)
     private val closed = AtomicBoolean(false)
 
-    @Synchronized fun create(taskId: String, appName: String, width: Int, height: Int, densityDpi: Int): OperatedDisplayIdentity {
+    @Synchronized fun create(taskId: String, appName: String, width: Int, height: Int, densityDpi: Int): OperatedDisplayIdentity =
+        createInternal(taskId, appName, width, height, densityDpi, 0)
+
+    private fun createInternal(taskId: String, appName: String, width: Int, height: Int, densityDpi: Int, variant: Int): OperatedDisplayIdentity {
         check(identity == null && !closed.get()) { "An operated display is already active or this owner is closed." }
         require(taskId.isNotBlank() && appName.isNotBlank())
         val helper = helperProvider() ?: throw IllegalStateException("The app-control helper is unavailable. The task stopped.")
-        val id = helper.create("Faraday-$taskId", width, height, densityDpi)
+        dimensions = Triple(width, height, densityDpi)
+        val id = if (variant == 0) helper.create("Faraday-$taskId", width, height, densityDpi)
+            else helper.createVariant("Faraday-$taskId", width, height, densityDpi, variant)
         check(id >= 0) { "The helper could not create the operated display." }
         return OperatedDisplayIdentity(id, taskId, appName).also {
             identity = it
@@ -42,7 +51,30 @@ class HelperOperatedDisplay(
         }
     }
 
+    /** Replaces the helper-owned display and identity for launch fallback; frame readers resolve the current ID dynamically. */
+    @Synchronized fun recreateVariant(previous: OperatedDisplayIdentity, variant: Int): OperatedDisplayIdentity? {
+        if (identity != previous || closed.get()) return null
+        val helper = helperProvider() ?: return null
+        val (width, height, dpi) = dimensions
+        val id = runCatching { helper.createVariant("Faraday-${previous.ownerTaskId}", width, height, dpi, variant) }.getOrNull() ?: return null
+        if (id <= 0) return null
+        val replacement = OperatedDisplayIdentity(id, previous.ownerTaskId, previous.appName)
+        identity = replacement
+        runCatching { helper.release(previous.displayId) }
+        listener.onEvent(OperatedDisplayEvent(previous, OperatedDisplayEvent.Kind.RELEASED, System.currentTimeMillis()))
+        listener.onEvent(OperatedDisplayEvent(replacement, OperatedDisplayEvent.Kind.CREATED, System.currentTimeMillis()))
+        return replacement
+    }
+
+    fun launchOnDisplay(component: String, displayId: Int): String {
+        if (identity?.displayId != displayId || displayId <= 0) return "display_not_owned"
+        return helperProvider()?.launchOnDisplay(component, displayId) ?: "helper_unavailable"
+    }
+
+    fun findTaskId(packageName: String): Int = helperProvider()?.findTaskId(packageName) ?: -1
+
     fun current(): OperatedDisplayIdentity? = identity
+    fun bounds(): android.graphics.Rect = synchronized(this) { android.graphics.Rect(0, 0, dimensions.first, dimensions.second) }
 
     /** Reads frames only from the currently owned helper display. */
     fun readFrame(): DisplayFrameMailbox.Frame? {
@@ -91,6 +123,9 @@ class HelperOperatedDisplay(
             val remote = IPrivilegeHelper.Stub.asInterface(binder)
             return object : OperatedDisplayHelper {
                 override fun create(name: String, width: Int, height: Int, densityDpi: Int) = remote.createVirtualDisplay(name, width, height, densityDpi)
+                override fun createVariant(name: String, width: Int, height: Int, densityDpi: Int, variant: Int) = remote.createVirtualDisplayWithFlags(name, width, height, densityDpi, variant)
+                override fun launchOnDisplay(component: String, displayId: Int) = remote.launchOnDisplay(component, displayId)
+                override fun findTaskId(packageName: String) = remote.findTaskId(packageName)
                 override fun release(displayId: Int) = remote.releaseVirtualDisplay(displayId)
                 override fun moveTask(taskId: Int, displayId: Int) = remote.moveTaskToDisplay(taskId, displayId)
                 override fun readFrame(displayId: Int) = runCatching {
