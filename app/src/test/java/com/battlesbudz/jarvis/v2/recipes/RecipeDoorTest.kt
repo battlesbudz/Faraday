@@ -34,7 +34,7 @@ class RecipeDoorTest {
         override suspend fun browserRead(url: String): BrowserReadResult = browserResult
     }
 
-    private fun handler(runner: FakeRunner) = RecipeDoorHandler("secret-token", runner)
+    private fun handler(runner: RecipeDoorRunner) = RecipeDoorHandler("secret-token", runner)
     private val auth = mapOf("authorization" to "Bearer secret-token")
 
     private class BlockingRunner : RecipeDoorRunner {
