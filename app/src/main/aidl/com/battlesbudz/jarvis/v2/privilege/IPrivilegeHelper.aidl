@@ -2,10 +2,13 @@ package com.battlesbudz.jarvis.v2.privilege;
 
 import android.os.Bundle;
 
-/** Closed shell helper contract. Additions require an A1 charter amendment. Battles approved readFrame on 2026-11-23. */
+/** Closed shell helper contract. Narrow operated-launch additions approved by Battles on 2026-12-20; readFrame approved 2026-11-23. */
 interface IPrivilegeHelper {
     int createVirtualDisplay(String name, int width, int height, int densityDpi);
+    int createVirtualDisplayWithFlags(String name, int width, int height, int densityDpi, int flagsVariant);
     void releaseVirtualDisplay(int displayId);
+    String launchOnDisplay(String component, int displayId);
+    int findTaskId(String packageName);
     boolean enableAccessibilityService(String component);
     boolean grantPermission(String permissionName);
     String getPrivilegeState();
