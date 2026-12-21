@@ -24,7 +24,18 @@ data class OperatedLaunchAttempt(val rung: OperatedLaunchRung, val outcome: Stri
 
 /** Pure decision/evidence helpers, deliberately free of Android types for local JVM tests. */
 object OperatedLaunchLadder {
+    enum class VerifyOutcome(val wireName: String) { CONFIRMED("confirmed"), BOUNCED_TO_MAIN("bounced_to_main"), NEVER_APPEARED("never_appeared"), STILL_LOADING_TIMEOUT("still_loading_timeout") }
     val sequence = OperatedLaunchRung.values().toList()
+    fun verifyWindowMs(rung: OperatedLaunchRung): Long = if (rung == OperatedLaunchRung.EXPLICIT) 8_000L else 5_000L
+    fun shouldRecreateStaleDisplay(foregroundHasDisplay: Boolean, frameReadSucceeded: Boolean, helperAvailable: Boolean): Boolean =
+        !foregroundHasDisplay && !frameReadSucceeded && !helperAvailable
+    fun classifyVerify(targetPackage: String, operatedPackage: String?, mainPackage: String?, operatedShowsLauncher: Boolean, bouncedForMs: Long): VerifyOutcome = when {
+        operatedPackage == targetPackage -> VerifyOutcome.CONFIRMED
+        operatedShowsLauncher && mainPackage == targetPackage && bouncedForMs >= 1_000L -> VerifyOutcome.BOUNCED_TO_MAIN
+        operatedShowsLauncher -> VerifyOutcome.STILL_LOADING_TIMEOUT
+        else -> VerifyOutcome.NEVER_APPEARED
+    }
+    fun launcherLike(packageName: String?): Boolean = packageName == null || packageName.contains("launcher", ignoreCase = true) || packageName.contains("home", ignoreCase = true)
     fun shouldContinue(attempt: OperatedLaunchAttempt): Boolean = !attempt.success
     fun exhausted(attempts: List<OperatedLaunchAttempt>): Boolean =
         sequence.all { rung -> attempts.any { it.rung == rung } } && attempts.none { it.success }
@@ -39,7 +50,7 @@ class AndroidOperatedAppLauncher(
     private val diagnostics: (String) -> Unit = {},
     private val foregroundPackages: () -> Map<Int, String> = OperatedTreeAccessibilityService::displayForegroundPackages,
     private val pollMs: Long = 100L,
-    private val verifyTimeoutMs: Long = 1_500L,
+    private val verifyTimeoutMs: Long? = null,
 ) : OperatedAppLauncher {
     private var launchBounds: Rect? = null
     override fun launch(packageName: String, identity: OperatedDisplayIdentity): Boolean =
@@ -62,18 +73,38 @@ class AndroidOperatedAppLauncher(
         var target = initial
         launchBounds = display?.bounds()
         val attempts = mutableListOf<OperatedLaunchAttempt>()
-        fun verify(): Boolean {
-            val deadline = android.os.SystemClock.uptimeMillis() + verifyTimeoutMs
+        fun verify(rung: OperatedLaunchRung, before: Map<Int, String>): Pair<OperatedLaunchLadder.VerifyOutcome, Boolean> {
+            val deadline = android.os.SystemClock.uptimeMillis() + (verifyTimeoutMs ?: OperatedLaunchLadder.verifyWindowMs(rung))
+            var mainBounceSince = -1L
+            var matchingSince = -1L
             do {
-                if (foregroundPackages()[target.displayId] == packageName) return true
-                try { Thread.sleep(pollMs) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return false }
+                val now = android.os.SystemClock.uptimeMillis()
+                val state = foregroundPackages()
+                if (state[target.displayId] == packageName) {
+                    if (before[target.displayId] != packageName) return OperatedLaunchLadder.VerifyOutcome.CONFIRMED to true
+                    if (matchingSince < 0) matchingSince = now
+                    if (now - matchingSince >= 300L) return OperatedLaunchLadder.VerifyOutcome.CONFIRMED to true
+                } else matchingSince = -1L
+                val launcherVisible = OperatedLaunchLadder.launcherLike(state[target.displayId])
+                if (launcherVisible && state[0] == packageName) {
+                    if (mainBounceSince < 0) mainBounceSince = now
+                    if (now - mainBounceSince >= 1_000L) return OperatedLaunchLadder.VerifyOutcome.BOUNCED_TO_MAIN to false
+                } else mainBounceSince = -1L
+                try { Thread.sleep(pollMs) } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return OperatedLaunchLadder.VerifyOutcome.NEVER_APPEARED to false
+                }
             } while (android.os.SystemClock.uptimeMillis() < deadline)
-            return false
+            val state = foregroundPackages()
+            val outcome = OperatedLaunchLadder.classifyVerify(packageName, state[target.displayId], state[0], OperatedLaunchLadder.launcherLike(state[target.displayId]),
+                if (mainBounceSince < 0) 0 else android.os.SystemClock.uptimeMillis() - mainBounceSince)
+            return outcome to false
         }
         fun record(rung: OperatedLaunchRung, mainMustBeFreed: Boolean = false, action: () -> String): Boolean {
+            val before = foregroundPackages()
             val raw = try { action() } catch (failure: Exception) { "error_${failure.javaClass.simpleName.lowercase()}" }
             val mainFreed = if (!mainMustBeFreed) true else {
-                val deadline = android.os.SystemClock.uptimeMillis() + verifyTimeoutMs
+                val deadline = android.os.SystemClock.uptimeMillis() + (verifyTimeoutMs ?: OperatedLaunchLadder.verifyWindowMs(rung))
                 var freed = false
                 do {
                     if (foregroundPackages()[0] != packageName) { freed = true; break }
@@ -81,12 +112,12 @@ class AndroidOperatedAppLauncher(
                 } while (android.os.SystemClock.uptimeMillis() < deadline)
                 freed
             }
-            val foreground = verify()
+            val (verifyOutcome, foreground) = verify(rung, before)
             val success = foreground && mainFreed
-            val result = if (success) "foreground_confirmed" else if (raw.startsWith("issued")) "foreground_not_confirmed" else raw
+            val result = if (success) "${OperatedLaunchLadder.VerifyOutcome.CONFIRMED.wireName}" else if (raw.startsWith("issued")) verifyOutcome.wireName else raw
             val attempt = OperatedLaunchAttempt(rung, result, success)
             attempts += attempt
-            diagnostics(OperatedLaunchLadder.evidence(attempt) + " displayId=${target.displayId} package=$packageName")
+            diagnostics(OperatedLaunchLadder.evidence(attempt) + " verify=${verifyOutcome.wireName} preDisplay=${before[target.displayId] ?: "none"} preMain=${before[0] ?: "none"} displayId=${target.displayId} package=$packageName")
             return success
         }
         if (record(OperatedLaunchRung.EXPLICIT) { launcher?.let { launchComponent(it, target, false) } ?: "no_launcher_activity" }) return true
@@ -126,7 +157,7 @@ class AndroidOperatedAppLauncher(
             if (record(OperatedLaunchRung.ALTERNATE_ACTIVITY) { launchComponent(component, target, false) }) return true
         }
         val reason = OperatedLaunchLadder.refusal(attempts)
-        diagnostics("launch_ladder exhausted reason=foreground_not_confirmed displayId=${target.displayId} package=$packageName")
+        diagnostics("launch_ladder exhausted reason=foreground_not_confirmed displayId=${target.displayId} package=$packageName display_suspect=true")
         throw IllegalStateException(reason)
     }
 
