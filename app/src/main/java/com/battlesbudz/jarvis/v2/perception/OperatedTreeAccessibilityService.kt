@@ -113,7 +113,7 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
                                 val next = try { parent.parent } catch (_: RuntimeException) { null }
                                 parent.recycle()
                                 parent = next
-                            } catch (_: RuntimeException) { parent.recycle(); complete = false; break }
+                            } catch (_: RuntimeException) { parent?.recycle(); complete = false; break }
                         }
                         parent?.recycle()
                     }
@@ -205,7 +205,7 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
                             }
                             val next = try { parent.parent } catch (_: RuntimeException) { null }
                             parent.recycle(); parent = next
-                        } catch (_: RuntimeException) { parent.recycle(); complete = false; break }
+                        } catch (_: RuntimeException) { parent?.recycle(); complete = false; break }
                     }
                     parent?.recycle()
                 }
