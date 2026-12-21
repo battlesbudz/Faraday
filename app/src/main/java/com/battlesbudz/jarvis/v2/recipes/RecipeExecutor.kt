@@ -840,11 +840,12 @@ class RecipeExecutor(
         fun rejectionReason(node: RecipeNode): String? {
             val text = node.text?.trim().orEmpty()
             val bounds = node.bounds ?: return "below_results_region"
+            val isAddButton = node.viewId.orEmpty().endsWith(":id/add_button")
             return when {
                 "editable" in node.flags || "password" in node.flags -> "editable"
                 text.equals(query, true) -> "query"
                 text.lowercase() in SPOTIFY_CHROME_TEXTS -> "chrome"
-                text.startsWith("Add ", true) || text.startsWith("Remove ", true) ||
+                isAddButton || text.startsWith("Add ", true) || text.startsWith("Remove ", true) ||
                     text.contains("to My Library", true) || text.contains("More options", true) -> "action_row"
                 text.lowercase().startsWith("connect to a device") || text.lowercase().startsWith("connect a device") ||
                     (node.viewId.orEmpty().contains("connect", true) && node.viewId.orEmpty().contains("device", true)) -> "player_bar"
@@ -897,8 +898,10 @@ class RecipeExecutor(
             val tapY = (buttonBounds.top + buttonBounds.bottom) / 2
             if (tapX < buttonBounds.left) {
                 if (logCandidates)
-                    log("first_result_row anchor_button anchor_source=${if (anchorButton.viewId.orEmpty().endsWith(":id/add_button")) "view_id" else "add_text"} " +
-                        "button_bounds=${buttonBounds.left},${buttonBounds.top},${buttonBounds.right},${buttonBounds.bottom} tap_x=$tapX tap_y=$tapY")
+                    log("first_result_row anchor_button top=${buttonBounds.top} left=${buttonBounds.left} " +
+                        "tap_x=$tapX tap_y=$tapY " +
+                        "anchor_source=${if (anchorButton.viewId.orEmpty().endsWith(":id/add_button")) "view_id" else "add_text"} " +
+                        "button_bounds=${buttonBounds.left},${buttonBounds.top},${buttonBounds.right},${buttonBounds.bottom}")
                 return RecipeNode(
                     text = null,
                     viewId = "synthetic_row_body_tap",
