@@ -136,6 +136,26 @@ object RecipeFences {
     fun validPackageName(value: String): Boolean = PACKAGE_NAME.matches(value)
 }
 
+/** Pure spill policy shared by the runtime watcher and JVM tests. */
+object ImeSpillDecision {
+    enum class Result { CLEAR, CONTAINED, RETRY, ESCALATE }
+
+    fun isImeForeground(mainForeground: String?, imePackage: String?): Boolean {
+        if (mainForeground.isNullOrBlank()) return false
+        if (!imePackage.isNullOrBlank() && mainForeground == imePackage) return true
+        val packageLower = mainForeground.lowercase()
+        return listOf("inputmethod", "keyboard", "honeyboard", "swiftkey", "gboard", "latinime")
+            .any { packageLower.contains(it) }
+    }
+
+    fun decide(imeDetected: Boolean, imeGoneAfterDismiss: Boolean, retries: Int, maxRetries: Int = 3): Result = when {
+        !imeDetected -> Result.CLEAR
+        imeGoneAfterDismiss -> Result.CONTAINED
+        retries < maxRetries -> Result.RETRY
+        else -> Result.ESCALATE
+    }
+}
+
 /** Strict recipe validation, mirroring pre_common.validate_recipe. */
 object RecipeValidator {
     private val NAME_RE = Regex("^[a-z][a-z0-9-]{1,63}$")
@@ -150,7 +170,7 @@ object RecipeValidator {
         "long_press_text", "clipboard_write", "paste_clipboard",
         "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
         "write_audit", "ui_click_xy_percent", "ui_click_identity", "click_if_present",
-        "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+        "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll", "repeat_until",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
     )
@@ -232,6 +252,44 @@ object RecipeValidator {
             if (step.type == "share_text" && step.fields["package"] in RecipeFences.SEND_SURFACES &&
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: sharing to a messaging surface requires class C per-action approval"
+            if (step.type == "repeat_until") {
+                val allowedFields = setOf("action", "verify_text", "verify_identity", "surface", "max_attempts")
+                if (step.fields.keys != allowedFields)
+                    errors += "step $index: repeat_until needs exactly action, one verify_text or verify_identity, surface, and max_attempts"
+                val verifyCount = listOf("verify_text", "verify_identity").count { !step.fields[it].isNullOrBlank() }
+                if (verifyCount != 1) errors += "step $index: repeat_until needs exactly one non-blank verify_text or verify_identity"
+                val surface = step.fields["surface"]
+                if (surface.isNullOrBlank() || !RecipeFences.validPackageName(surface))
+                    errors += "step $index: repeat_until surface must be a valid package name"
+                val attempts = step.fields["max_attempts"]?.toIntOrNull()
+                if (attempts == null || attempts !in 1..20)
+                    errors += "step $index: repeat_until max_attempts must be an integer from 1 to 20"
+                val nested = parseRepeatAction(step.fields["action"])
+                if (nested == null) errors += "step $index: repeat_until action must be one single step object"
+                else if (nested.type == "repeat_until")
+                    errors += "step $index: repeat_until action cannot recurse"
+                else if (nested.type !in REPEAT_ACTION_TYPES)
+                    errors += "step $index: repeat_until action '${nested.type}' is not allowed"
+                else {
+                    val nestedAllowed = when (nested.type) {
+                        "press_back" -> nested.fields.keys.all { it == "surface" }
+                        "click_text" -> nested.fields.keys.all { it in setOf("surface", "text") } && !nested.fields["text"].isNullOrBlank()
+                        "ui_click_identity" -> nested.fields.keys == setOf("content_description") && !nested.fields["content_description"].isNullOrBlank()
+                        "click_if_present" -> nested.fields.keys.all { it in setOf("surface", "text", "content_description") } &&
+                            (nested.fields["text"].isNullOrBlank() xor nested.fields["content_description"].isNullOrBlank())
+                        "wait_seconds" -> nested.fields.keys.size == 1 && (nested.fields["value"] ?: nested.fields["seconds"])
+                            ?.toDoubleOrNull()?.let { it in 0.0..30.0 } == true
+                        else -> false
+                    }
+                    if (!nestedAllowed) errors += "step $index: repeat_until action fields are invalid"
+                    if (nested.fields.values.flatMap { PLACEHOLDER_RE.findAll(it).map { match -> match.groupValues[1] }.toList() }.any { it !in declared })
+                        errors += "step $index: repeat_until action has an undeclared placeholder"
+                    nested.fields["surface"]?.let { nestedSurface ->
+                        if (!nestedSurface.startsWith("{") && nestedSurface != surface)
+                            errors += "step $index: repeat_until action surface must match repeat_until surface"
+                    }
+                }
+            }
             placeholders(step.fields.values).forEach { placeholder ->
                 if (placeholder !in declared)
                     errors += "step $index: placeholder {$placeholder} is not a declared input"
@@ -264,6 +322,28 @@ object RecipeValidator {
         if (recipe.status == RecipeStatus.PROVEN && recipe.provenAgainst.isNullOrBlank())
             errors += "proven recipes must record proven_against (app/OS version)"
         return errors
+    }
+
+    private val REPEAT_ACTION_TYPES = setOf("press_back", "click_text", "ui_click_identity", "click_if_present", "wait_seconds")
+
+    /** Decode the one-key object carried by repeat_until.action. */
+    internal fun parseRepeatAction(raw: String?): RecipeStep? {
+        return try {
+            val obj = raw?.let(::JSONObject) ?: return null
+            val keys = obj.keys().asSequence().toList()
+            if (keys.size != 1) return null
+            val type = keys.single()
+            val value = obj.opt(type) as? JSONObject ?: return null
+            val fields = linkedMapOf<String, String>()
+            val iterator = value.keys()
+            while (iterator.hasNext()) {
+                val key = iterator.next()
+                val item = value.opt(key)
+                if (item !is String && item !is Number && item !is Boolean) return null
+                fields[key] = item.toString()
+            }
+            RecipeStep(type, fields)
+        } catch (_: Throwable) { null }
     }
 
     private fun placeholders(values: Collection<String>): Set<String> =
@@ -531,7 +611,7 @@ object RecipeJson {
                             errors += "steps $index: field $key must be a string, number, or boolean"
                             null
                         }
-                        is JSONObject -> if ((type == "intent_view" && key == "extras") ||
+                        is JSONObject -> if (type == "repeat_until" && key == "action" || (type == "intent_view" && key == "extras") ||
                             (type == "ui_click_identity" && key == "xy_point")) {
                             key to fieldValue.toString()
                         } else {
