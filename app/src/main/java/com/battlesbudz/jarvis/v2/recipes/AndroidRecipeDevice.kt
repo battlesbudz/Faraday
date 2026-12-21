@@ -58,6 +58,7 @@ class AndroidRecipeSession(
     private val taskId = UUID.randomUUID().toString()
     private var identity: OperatedDisplayIdentity? = null
     private var frameFeed: OperatedFrameFeed? = null
+    private var displaySuspect = false
     var operatedDisplayId: Int? = null
         private set
     var lastLaunchPackage: String? = null
@@ -74,8 +75,32 @@ class AndroidRecipeSession(
     private val textEntry = OperatedTextEntry(injector, AndroidKeyEventMapper)
 
     private fun ensureDisplay(appLabel: String): OperatedDisplayIdentity? {
-        identity?.let { return it }
         val (width, height, dpi) = screenSize()
+        identity?.let { cached ->
+            val foregroundHasDisplay = OperatedTreeAccessibilityService.displayForegroundPackages().containsKey(cached.displayId)
+            val frameReadSucceeded = runCatching { display.readFrame() != null }.getOrDefault(false)
+            val helperAvailable = display.helperConfirmsLive(cached)
+            val stale = displaySuspect || com.battlesbudz.jarvis.v2.display.OperatedLaunchLadder.shouldRecreateStaleDisplay(
+                foregroundHasDisplay, frameReadSucceeded, helperAvailable)
+            if (!stale) return cached
+            val replacement = display.recreateStale(cached)
+            if (replacement == null) {
+                frameFeed?.stop()
+                frameFeed = null
+                identity = null
+                operatedDisplayId = null
+                diagnostics("Recipe display_recreate_stale_failed displayId=${cached.displayId} app=$appLabel")
+                return null
+            }
+            frameFeed?.stop()
+            identity = replacement
+            operatedDisplayId = replacement.displayId
+            displaySuspect = false
+            OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
+            diagnostics("Recipe display_recreated_stale displayId=${replacement.displayId} previousDisplayId=${cached.displayId} app=$appLabel")
+            onDisplayCreated(replacement.displayId, width, height, dpi)
+            return replacement
+        }
         val created = try {
             display.create(taskId, appLabel, width, height, dpi)
         } catch (failure: IllegalStateException) {
@@ -88,6 +113,7 @@ class AndroidRecipeSession(
         }
         identity = created
         operatedDisplayId = created.displayId
+        displaySuspect = false
         OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
         diagnostics("Recipe display_created displayId=${created.displayId} app=$appLabel")
         onDisplayCreated(created.displayId, width, height, dpi)
@@ -124,6 +150,8 @@ class AndroidRecipeSession(
                 launcher.launchWithLadder(packageName, target, display) { replacement ->
                     identity = replacement
                     operatedDisplayId = replacement.displayId
+                    frameFeed?.stop()
+                    OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
                     diagnostics("Recipe display_recreated displayId=${replacement.displayId} app=$label")
                     val (width, height, dpi) = screenSize()
                     onDisplayCreated(replacement.displayId, width, height, dpi)
@@ -136,6 +164,7 @@ class AndroidRecipeSession(
             }
             launched
         } catch (failure: Exception) {
+            if (failure.message?.contains("exhausted", ignoreCase = true) == true) displaySuspect = true
             lastLaunchError = failure.message ?: "Operated-display launch failed."
             launchBlockReason = lastLaunchError
             diagnostics("Recipe launch_exhausted displayId=${operatedDisplayId ?: -1} package=$packageName reason=${lastLaunchError}")
