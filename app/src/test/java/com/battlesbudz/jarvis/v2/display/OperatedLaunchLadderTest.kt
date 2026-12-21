@@ -29,4 +29,29 @@ class OperatedLaunchLadderTest {
         assertEquals("launch_ladder rung=explicit_component outcome=foreground_not_confirmed",
             OperatedLaunchLadder.evidence(attempts.first()))
     }
+
+    @Test fun verifyWindowsGiveColdStartMoreTimeAndLaterRungsFiveSeconds() {
+        assertEquals(8_000L, OperatedLaunchLadder.verifyWindowMs(OperatedLaunchRung.EXPLICIT))
+        OperatedLaunchLadder.sequence.drop(1).forEach {
+            assertEquals(5_000L, OperatedLaunchLadder.verifyWindowMs(it))
+        }
+    }
+
+    @Test fun verifyClassificationSeparatesConfirmationBounceAndLoading() {
+        assertEquals(OperatedLaunchLadder.VerifyOutcome.CONFIRMED,
+            OperatedLaunchLadder.classifyVerify("com.example.app", "com.example.app", "com.android.launcher", false, 0))
+        assertEquals(OperatedLaunchLadder.VerifyOutcome.BOUNCED_TO_MAIN,
+            OperatedLaunchLadder.classifyVerify("com.example.app", "com.android.launcher", "com.example.app", true, 1_000))
+        assertEquals(OperatedLaunchLadder.VerifyOutcome.STILL_LOADING_TIMEOUT,
+            OperatedLaunchLadder.classifyVerify("com.example.app", null, "com.android.launcher", true, 0))
+        assertEquals(OperatedLaunchLadder.VerifyOutcome.NEVER_APPEARED,
+            OperatedLaunchLadder.classifyVerify("com.example.app", "com.android.settings", "com.android.launcher", false, 0))
+    }
+
+    @Test fun staleDisplayRequiresEveryLivenessSignalToBeAbsent() {
+        assertTrue(OperatedLaunchLadder.shouldRecreateStaleDisplay(false, false, false))
+        assertFalse(OperatedLaunchLadder.shouldRecreateStaleDisplay(true, false, false))
+        assertFalse(OperatedLaunchLadder.shouldRecreateStaleDisplay(false, true, false))
+        assertFalse(OperatedLaunchLadder.shouldRecreateStaleDisplay(false, false, true))
+    }
 }
