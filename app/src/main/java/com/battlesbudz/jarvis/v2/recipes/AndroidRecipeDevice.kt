@@ -50,6 +50,7 @@ class AndroidRecipeSession(
     private val screenSize: () -> Triple<Int, Int, Int>,
     private val diagnostics: (String) -> Unit = {},
     private val onDisplayCreated: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    private val prepareMainIme: suspend () -> Boolean = { true },
 ) : RecipeDevice, AutoCloseable {
     // This operated-display route only exposes snapshot nodes and tap/text
     // injection; it cannot perform AccessibilityNodeInfo actions or inject
@@ -269,8 +270,11 @@ class AndroidRecipeSession(
 
     override suspend fun type(text: String): Boolean {
         val target = identity ?: return false
+        if (!prepareForTyping()) return false
         return textEntry.type(target.displayId, text).succeeded
     }
+
+    override suspend fun prepareForTyping(): Boolean = prepareMainIme()
 
     override suspend fun key(key: RecipeKey): Boolean {
         val target = identity ?: return false
