@@ -48,6 +48,8 @@ data class BrightnessResult(val dispatched: Boolean, val percentAfter: Int?, val
  * drive the same state machines against a fake.
  */
 interface RecipeDevice {
+    /** Hook for session-scoped work that must stop when a recipe begins. */
+    fun onRecipeStarting() = Unit
     suspend fun launch(packageName: String): Boolean
     suspend fun observe(): RecipeObservation?
     suspend fun tapText(text: String): Boolean
@@ -72,6 +74,8 @@ interface RecipeDevice {
     suspend fun tapPoint(x: Int, y: Int): Boolean = false
     suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean = false
     suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean = false
+    /** Element-bounds-derived vertical drag; default false keeps unsupported devices honest. */
+    suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean = false
     suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean = false
     suspend fun nodeAction(action: String, text: String?, viewId: String?, args: Map<String, String>): Boolean = false
     suspend fun globalAction(action: String): Boolean = false
@@ -147,7 +151,7 @@ class RecipeExecutor(
             "send_message", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
-            "ui_click_xy_percent", "ui_click_identity", "click_if_present",
+            "ui_click_xy_percent", "ui_click_identity", "click_if_present", "drag_element",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event", "repeat_until",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
@@ -174,6 +178,7 @@ class RecipeExecutor(
 
     suspend fun run(name: String, slots: Map<String, String>): RecipeRunResult {
         evidence.clear()
+        device.onRecipeStarting()
         val recipe = registry.firstOrNull { it.name == name }
             ?: return finish(RecipeOutcome.Failed(
                 "Unknown recipe '$name'. Known recipes: ${registry.joinToString { it.name }}."))
@@ -461,6 +466,26 @@ class RecipeExecutor(
                             RecipeOutcome.Failed("Optional target tap failed.")
                         }
                     }
+                }
+                "drag_element" -> {
+                    val surface = fields["surface"].orEmpty()
+                    val description = fields["content_description"]
+                    val text = fields["text"]
+                    val direction = fields["direction"].orEmpty()
+                    if (!RecipeFences.validPackageName(surface) ||
+                        (description.isNullOrBlank() && text.isNullOrBlank()) ||
+                        (description != null && text != null) || direction !in setOf("up", "down") ||
+                        fields.keys.any { it !in setOf("surface", "content_description", "text", "direction") })
+                        return RecipeOutcome.Blocked("drag_element fields are invalid.")
+                    val observation = device.observe()
+                    if (observation?.foregroundPackage != surface)
+                        return RecipeOutcome.Failed("drag_element surface is not foreground.")
+                    val target = observation.nodes.firstOrNull {
+                        (if (description != null) it.text == description else it.text == text) && it.bounds != null
+                    } ?: return RecipeOutcome.Failed("drag_element target was not found with bounds.")
+                    if (device.dragElement(target.bounds!!, direction))
+                        RecipeOutcome.DispatchedUnverified("Dragged the exact element $direction.")
+                    else RecipeOutcome.Failed("Element drag failed.")
                 }
                 "click_text" -> {
                     val surface = fields["surface"].orEmpty(); val text = fields["text"].orEmpty()

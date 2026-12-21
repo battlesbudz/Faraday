@@ -805,6 +805,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 if (keepAliveHeld) {
                     val held = HeldOperatedRecipe(session, taskId, runner, previousRunner, framePump)
                     synchronized(operatedKeepAliveLock) { heldOperatedRecipe = held }
+                    session.startAdSkipKeepAliveChecks()
                     watch.onStop = {
                         watch.update { it.copy(stopRequested = true) }
                         closeHeldOperatedRecipe(expected = held, reason = "stopped")

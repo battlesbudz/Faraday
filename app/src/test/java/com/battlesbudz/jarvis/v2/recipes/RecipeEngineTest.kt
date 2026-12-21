@@ -29,6 +29,8 @@ private class FakeDevice : RecipeDevice {
     val notifications = mutableListOf<Pair<String,String>>()
     val clipboard = mutableListOf<String>()
     val swipes = mutableListOf<List<Any>>()
+    val elementDrags = mutableListOf<Pair<RecipeBounds, String>>()
+    var elementDragSucceeds = true
     val nodeActions = mutableListOf<Triple<String,String?,String?>>()
     val globalActions = mutableListOf<String>()
     val gestures = mutableListOf<Pair<String,Long>>()
@@ -80,6 +82,7 @@ private class FakeDevice : RecipeDevice {
     override suspend fun pasteFromClipboard(): Boolean { pasteClipboard++; return true }
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
     override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
+    override suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean { elementDrags += bounds to direction; return elementDragSucceeds }
     override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean { nodeActions += Triple(action,text,viewId); return true }
     override suspend fun globalAction(action:String):Boolean { globalActions += action; return true }
     override suspend fun gesturePercent(paths:String,durationMs:Long):Boolean { gestures += paths to durationMs; return true }
@@ -127,6 +130,29 @@ private fun node(
 ) = RecipeNode(text, viewId, cls, flags, bounds, actions)
 
 class RecipeEngineTest {
+    @Test fun dragElementRequiresIdentityFieldsAndDispatchesOnlyBoundedExactNodes() = runBlocking {
+        fun import(fields: String) = RecipeImport.validate(
+            """{"name":"drag-target","version":1,"title":"Drag target","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"drag_element":{$fields}}],"verify":[{"manual":"done"}]}""")
+        val valid = import("\"surface\":\"com.example.app\",\"text\":\"Feed\",\"direction\":\"up\"")
+        assertTrue(valid is RecipeImport.Validation.Accepted)
+        val recipe = (valid as RecipeImport.Validation.Accepted).recipe
+        val bounds = RecipeBounds(100, 200, 300, 260)
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(node("Feed", bounds = bounds))
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf(bounds to "up"), device.elementDrags)
+
+        val missing = FakeDevice().apply { foreground = "com.example.app" }
+        val failed = RecipeExecutor(missing, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertTrue(failed.outcome.message.contains("not found"))
+        val coordinates = import("\"surface\":\"com.example.app\",\"text\":\"Feed\",\"direction\":\"up\",\"x\":\"50\"")
+        assertTrue(coordinates is RecipeImport.Validation.Rejected)
+    }
+
     private val exactSetAlarmV3 = """{"app":"com.sec.android.app.clockpackage","approval":{"per_action":false,"required":false},"class":"B","exec":{"extra1_name":"android.intent.extra.alarm.HOUR","extra1_value":"{hour}","extra2_name":"android.intent.extra.alarm.MINUTES","extra2_value":"{minute}","intent_action":"android.intent.action.SET_ALARM","intent_data":"","message":"{label}","op":"intent","package":"com.sec.android.app.clockpackage","verify_package":"com.sec.android.app.clockpackage"},"idempotency":"safe_to_repeat","inputs":{"hour":{"max":23,"min":0,"required":true,"type":"integer"},"label":{"default":"","max_length":60,"required":false,"type":"string"},"minute":{"max":59,"min":0,"required":true,"type":"integer"}},"name":"set-alarm","notes":"Router v7 typed-extra branch: HOUR/MINUTES int extras (EXTRA_TYPE_INT=3), SKIP_UI boolean false, MESSAGE string. Android AlarmClock docs: HOUR Integer 0-23, MINUTES 0-59, requires SET_ALARM permission held by MacroDroid - unverified until proof. Clock foreground verify in v7; foreground does not prove alarm saved, manual confirm decides proven. Draft pending proof. v7 proof 2026-12-16: verified ok (Clock foreground, 07:00). Draft until Battles confirms alarm saved.","on_failure":"escalate","status":"draft","steps":[{"set_alarm":"{hour}:{minute}"},{"wait_seconds":3},{"write_audit":true}],"title":"Set an alarm in the Clock app","verify":[{"foreground_package":"com.sec.android.app.clockpackage"},{"manual":"Battles sees the alarm set in Clock"}],"version":3}"""
 
     @Test fun exactSetAlarmV3AndCanonicalV4ParseWithoutThrowing() {

@@ -321,6 +321,7 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         if (displays.isNotEmpty()) "present" else "present; helper active, no owned virtual displays"
     fun injectInput(displayId: Int, data: Bundle): Boolean {
         if (!ShellPrivilegePolicy.ownsDisplay(displayId, displays.keys)) return false
+        if (data.getString("type") == "drag") return injectDragInput(displayId, data)
         val now = android.os.SystemClock.uptimeMillis()
         val type = data.getString("type")
         val event = when (type) {
@@ -356,6 +357,53 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         } finally {
             if (event is MotionEvent) event.recycle()
         }
+    }
+    private fun injectDragInput(displayId: Int, data: Bundle): Boolean {
+        if (!data.containsKey("x") || !data.containsKey("y") ||
+            !data.containsKey("endX") || !data.containsKey("endY")) return false
+        val startX = data.getInt("x").toFloat()
+        val startY = data.getInt("y").toFloat()
+        val endX = data.getInt("endX").toFloat()
+        val endY = data.getInt("endY").toFloat()
+        val duration = data.getLong("durationMs", 450).coerceIn(50, 2_000)
+        val manager = inputManager()
+        val method = manager.javaClass.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+        val downTime = android.os.SystemClock.uptimeMillis()
+        fun motion(action: Int, x: Float, y: Float, eventTime: Long): MotionEvent {
+            val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
+            try {
+                event.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(event, displayId)
+                return event
+            } catch (failure: Throwable) {
+                event.recycle()
+                throw failure
+            }
+        }
+        val down = motion(MotionEvent.ACTION_DOWN, startX, startY, downTime)
+        try {
+            if (!(method.invoke(manager, down, 0) as Boolean)) return false
+        } finally { down.recycle() }
+        val steps = (duration / 16).toInt().coerceAtLeast(1)
+        var movesSent = true
+        try {
+            for (step in 1 until steps) {
+                val fraction = step.toFloat() / steps
+                val move = motion(MotionEvent.ACTION_MOVE,
+                    startX + (endX - startX) * fraction,
+                    startY + (endY - startY) * fraction,
+                    downTime + duration * step / steps)
+                val sent = try { method.invoke(manager, move, 0) as Boolean }
+                    finally { move.recycle() }
+                if (!sent) { movesSent = false; break }
+                android.os.SystemClock.sleep((duration / steps).coerceAtLeast(1))
+            }
+        } catch (_: Throwable) {
+            movesSent = false
+        }
+        val up = motion(MotionEvent.ACTION_UP, endX, endY, downTime + duration)
+        val upSent = try { method.invoke(manager, up, 0) as Boolean } catch (_: Throwable) { false }
+            finally { up.recycle() }
+        return movesSent && upSent
     }
     fun launchOnDisplay(component: String, displayId: Int): String {
         if (!validComponent(component) || !ShellPrivilegePolicy.ownsDisplay(displayId, displays.keys)) return "rejected"

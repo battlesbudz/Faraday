@@ -173,6 +173,7 @@ object RecipeValidator {
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll", "repeat_until",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "drag_element",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
     val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
@@ -243,6 +244,14 @@ object RecipeValidator {
                 errors += "step $index: media_play_from_search needs package and query strings"
             if (step.type == "send_message" && recipe.recipeClass != RecipeClass.C)
                 errors += "step $index: send_message is class C only"
+            if (step.type == "drag_element") {
+                val fields = step.fields
+                val targetCount = listOf("text", "content_description").count { !fields[it].isNullOrBlank() }
+                if (fields.keys.any { it !in setOf("surface", "text", "content_description", "direction") } ||
+                    !allowedSurfaceValue(recipe, fields["surface"], emptySet()) || targetCount != 1 ||
+                    fields["direction"] !in setOf("up", "down"))
+                    errors += "step $index: drag_element needs a valid surface, exactly one text or content_description, and direction up/down"
+            }
             if (step.type == "node_action" && step.fields["action"] !in setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold"))
                 errors += "step $index: node_action has an unknown action"
             if (step.type == "global_action" && step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center"))
