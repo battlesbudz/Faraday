@@ -21,7 +21,7 @@ object RecipeImport {
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
     )
-    private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button")
+    private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button", "spotify-playlist-deeplink")
 
     fun parse(json: String): Imported? = when (val result = validate(json)) {
         is Validation.Accepted -> result.recipe.let(::Imported)

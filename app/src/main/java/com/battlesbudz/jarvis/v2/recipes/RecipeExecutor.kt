@@ -372,6 +372,18 @@ class RecipeExecutor(
                 }
                 "ui_click" -> {
                     val expected = "com.spotify.music"
+                    if (fields["target"] == "spotify-playlist-deeplink") {
+                        val playlistId = fields["playlist"]?.let(SpotifyPlaylistLink::parsePlaylistId)
+                            ?: return RecipeOutcome.Blocked("Spotify playlist link is missing or invalid; nothing was opened.")
+                        val uri = SpotifyPlaylistLink.playlistUri(playlistId)
+                        if (!device.intentView(expected, uri)) return RecipeOutcome.Failed("Spotify did not accept the playlist link.")
+                        val verified = observeUntil(5) {
+                            it.foregroundPackage == expected && playlistPlayButton(it) != null
+                        }
+                        log("imported_verify ui_click target=spotify-playlist-deeplink playlist_id=$playlistId result=${if (verified != null) "verified" else "failed"}")
+                        return if (verified != null) RecipeOutcome.Verified("Spotify playlist screen verified.")
+                        else RecipeOutcome.Failed("Spotify playlist screen was not verified after opening the link.")
+                    }
                     val observation = observeUntil(5) { it.foregroundPackage == expected }
                     if (observation == null) { val seen=device.observe()?.foregroundPackage; log("imported_verify ui_click expected=$expected foreground=${seen ?: "none"}"); return RecipeOutcome.Failed("Spotify is not foreground for imported UI selection; saw ${seen ?: "no focused app"}.") }
                     val target = fields["target"]
@@ -388,7 +400,18 @@ class RecipeExecutor(
                     } ?: return RecipeOutcome.Failed("Imported UI target '$target' was not readable.")
                     val ok = tapSelectedNode(node)
                     log("imported_step=$index ui_click target=$target text=${node.text} bounds_top=${node.bounds?.top} tapped=$ok")
-                    if (ok) RecipeOutcome.DispatchedUnverified("Tapped imported UI target once.") else RecipeOutcome.Failed("Imported UI target tap failed.")
+                    if (!ok) RecipeOutcome.Failed("Imported UI target tap failed.")
+                    else if (target == "spotify-first-result-row") {
+                        val verified = observeUntil(5) {
+                            it.foregroundPackage == expected && playlistPlayButton(it) != null ||
+                                it.foregroundPackage == expected && it.nodes.any { node ->
+                                node.text?.equals("Play", true) == true && "clickable" in node.flags
+                                }
+                        }
+                        log("imported_verify ui_click target=$target result=${if (verified != null) "verified" else "failed"}")
+                        if (verified != null) RecipeOutcome.Verified("Spotify result screen verified.")
+                        else RecipeOutcome.Failed("Spotify did not show a playlist or Play control after the single result tap.")
+                    } else RecipeOutcome.DispatchedUnverified("Tapped imported UI target once.")
                 }
                 "ui_click_xy_percent" -> {
                     val x = fields["x_percent"]?.toDoubleOrNull(); val y = fields["y_percent"]?.toDoubleOrNull()
@@ -869,8 +892,11 @@ class RecipeExecutor(
         val anchorButton = observation.nodes.asSequence()
             .filter { node ->
                 val bounds = node.bounds
-                "clickable" in node.flags && node.viewId.orEmpty().endsWith(":id/add_button") &&
-                    bounds != null && bounds.top >= anchorBottom &&
+                val addText = Regex("^Add .+ to My Library$", RegexOption.IGNORE_CASE)
+                    .matches(node.text?.trim().orEmpty())
+                "clickable" in node.flags &&
+                    (node.viewId.orEmpty().endsWith(":id/add_button") || addText) &&
+                    anchorKind != "none" && bounds != null && bounds.top >= anchorBottom &&
                     bounds.top.toDouble() < screenBottom * 0.78 && bounds.left > 0 && !nowPlaying(node)
             }
             .sortedWith(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
@@ -881,7 +907,8 @@ class RecipeExecutor(
             val tapY = (buttonBounds.top + buttonBounds.bottom) / 2
             if (tapX < buttonBounds.left) {
                 if (logCandidates)
-                    log("first_result_row anchor_button top=${buttonBounds.top} left=${buttonBounds.left} tap_x=$tapX tap_y=$tapY")
+                    log("first_result_row anchor_button anchor_source=${if (anchorButton.viewId.orEmpty().endsWith(":id/add_button")) "view_id" else "add_text"} " +
+                        "button_bounds=${buttonBounds.left},${buttonBounds.top},${buttonBounds.right},${buttonBounds.bottom} tap_x=$tapX tap_y=$tapY")
                 return RecipeNode(
                     text = null,
                     viewId = "synthetic_row_body_tap",
