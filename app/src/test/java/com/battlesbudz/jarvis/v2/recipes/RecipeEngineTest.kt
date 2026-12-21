@@ -178,6 +178,49 @@ class RecipeEngineTest {
         dedupe: RecipeDedupeStore = RecipeDedupeStore(),
     ) = RecipeExecutor(device, approvals, dedupe, sleeper = {})
 
+    private fun clickIfPresentRecipe(fields: String): Recipe {
+        val json = """{"name":"optional-click","version":1,"title":"Optional click","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_if_present":{$fields}}],"verify":[{"manual":"ok"}]}"""
+        return (RecipeJson.parse(json) as RecipeJson.Result.Parsed).recipe
+    }
+
+    @Test fun clickIfPresentAbsentContinuesAndRecordsEvidence() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.app" }
+        val recipe = clickIfPresentRecipe("\"surface\":\"com.example.app\",\"text\":\"Continue\"")
+        val result = RecipeExecutor(device, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertTrue(result.evidence.any { "click_if_present=absent" in it })
+        assertTrue(device.tappedTexts.isEmpty())
+    }
+
+    @Test fun clickIfPresentPresentClicksOnce() = runBlocking {
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(node("Continue", flags = setOf("clickable")))
+        }
+        val recipe = clickIfPresentRecipe("\"surface\":\"com.example.app\",\"text\":\"Continue\"")
+        val result = RecipeExecutor(device, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertTrue(result.evidence.any { "click_if_present=clicked" in it })
+        assertEquals(listOf("Continue"), device.tappedTexts)
+    }
+
+    @Test fun clickIfPresentMalformedFieldsAreBlocked() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.app" }
+        val recipe = clickIfPresentRecipe("\"surface\":\"com.example.app\",\"text\":\"A\",\"content_description\":\"B\"")
+        val result = RecipeExecutor(device, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Blocked)
+        assertTrue(device.tappedTexts.isEmpty())
+    }
+
+    @Test fun youtubeAdSkipMatcherUsesOnlyExactLabels() {
+        assertTrue(YouTubeAdSkipMatcher.matches("Skip"))
+        assertTrue(YouTubeAdSkipMatcher.matches("Skip ad"))
+        assertTrue(YouTubeAdSkipMatcher.matches("Skip Ads"))
+        assertFalse(YouTubeAdSkipMatcher.matches("Skip intro"))
+        assertFalse(YouTubeAdSkipMatcher.matches("skip"))
+        assertFalse(YouTubeAdSkipMatcher.matches("Skip ads"))
+    }
+
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
 
@@ -203,6 +246,7 @@ class RecipeEngineTest {
             "scroll" to """{"scroll":{"direction":"up"}}""",
             "press_key" to """{"press_key":{"key":"enter"}}""",
             "wait_for" to """{"wait_for":{"text":"Dismiss","timeout_ms":500}}""",
+            "click_if_present" to """{"click_if_present":{"surface":"com.example.app","text":"Maybe later"}}""",
             "read_screen" to """{"read_screen":true}""",
             "list_apps" to """{"list_apps":true}""",
             "share_text" to """{"share_text":{"text":"hello"}}""",
