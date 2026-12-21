@@ -42,7 +42,10 @@ object PrivilegeHelperMain {
         val backend = ShellPrivilegeBackend(context, packageName, appUid)
         val binder = object : IPrivilegeHelper.Stub() {
             override fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int) = backend.createVirtualDisplay(name, width, height, densityDpi)
+            override fun createVirtualDisplayWithFlags(name: String, width: Int, height: Int, densityDpi: Int, flagsVariant: Int) = backend.createVirtualDisplay(name, width, height, densityDpi, flagsVariant)
             override fun releaseVirtualDisplay(displayId: Int) = backend.releaseVirtualDisplay(displayId)
+            override fun launchOnDisplay(component: String, displayId: Int) = backend.launchOnDisplay(component, displayId)
+            override fun findTaskId(packageName: String) = backend.findTaskId(packageName)
             override fun enableAccessibilityService(component: String) = backend.enableAccessibilityService(component)
             override fun grantPermission(permissionName: String) = backend.grantPermission(permissionName)
             override fun getPrivilegeState() = backend.state()
@@ -231,14 +234,20 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
     private val displays = ConcurrentHashMap<Int, android.hardware.display.VirtualDisplay>()
     private val displayReaders = ConcurrentHashMap<Int, ImageReader>()
     private val frameCache = HelperFrameCache(System::currentTimeMillis)
-    fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int): Int {
+    fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int, flagsVariant: Int = 0): Int {
         require(name.isNotBlank() && width in 1..8192 && height in 1..8192 && densityDpi in 1..1000)
         // The display surface comes from an ImageReader retained for the display's
         // lifetime (Mika's AgentDisplay route).
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         val display = try {
-            shellDisplayManager().createVirtualDisplay(name, width, height, densityDpi, reader.surface,
-                OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT))
+            val baseFlags = OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT)
+            val flags = when (flagsVariant) {
+                0 -> baseFlags
+                1 -> baseFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION.inv()
+                2 -> baseFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY.inv()
+                else -> { reader.close(); return -1 }
+            }
+            shellDisplayManager().createVirtualDisplay(name, width, height, densityDpi, reader.surface, flags)
         } catch (failure: Throwable) {
             reader.close()
             System.err.println("faraday-helper stage=create-virtual-display-failed ${failure.javaClass.name}: ${failure.message}")
@@ -348,6 +357,40 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
             if (event is MotionEvent) event.recycle()
         }
     }
+    fun launchOnDisplay(component: String, displayId: Int): String {
+        if (!validComponent(component) || !ShellPrivilegePolicy.ownsDisplay(displayId, displays.keys)) return "rejected"
+        return runCatching {
+            val process = ProcessBuilder("am", "start", "--display", displayId.toString(), "-n", component)
+                .redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText().take(2048).replace('\n', ' ')
+            val code = process.waitFor()
+            if (code == 0) "started $output" else "failed code=$code $output"
+        }.getOrElse { "failed ${it.javaClass.simpleName}" }
+    }
+
+    fun findTaskId(packageName: String): Int {
+        if (!validPackage(packageName)) return -1
+        val output = runCatching {
+            val process = ProcessBuilder("dumpsys", "activity", "activities").redirectErrorStream(true).start()
+            process.inputStream.bufferedReader().readText().take(1_000_000).also { process.waitFor() }
+        }.getOrDefault("")
+        val escaped = Regex.escape(packageName)
+        val taskBlocks = Regex("(?s)(?:Task\\{[^}]*\\}.*?)(?=\\n\\s*Task\\{|$)").findAll(output)
+        for (block in taskBlocks) {
+            if (Regex("(?:$escaped)(?:/|\\s|})").containsMatchIn(block.value)) {
+                Regex("\\b(?:taskId|#)(?:=|\\s*)(\\d+)").find(block.value)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+            }
+        }
+        return -1
+    }
+
+    private fun validPackage(value: String) = value.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
+    private fun validComponent(value: String): Boolean {
+        if (value.length > 512 || value.count { it == '/' } != 1) return false
+        val parts = value.split('/', limit = 2)
+        return validPackage(parts[0]) && parts[1].matches(Regex("(?:[A-Za-z0-9_$.]+|\\.[A-Za-z0-9_$.]+)"))
+    }
+
     fun moveTaskToDisplay(taskId: Int, displayId: Int): Boolean {
         if (taskId < 0 || !ShellPrivilegePolicy.ownsDisplay(displayId, displays.keys)) return false
         return runCatching {
