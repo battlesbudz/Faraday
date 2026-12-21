@@ -23,6 +23,8 @@ interface OperatedDisplayHelper {
     fun release(displayId: Int)
     fun moveTask(taskId: Int, displayId: Int): Boolean
     fun readFrame(displayId: Int): DisplayFrameMailbox.Frame?
+    /** Helpers may provide a stronger display-state check; frame-capable helpers inherit the default. */
+    fun isDisplayAlive(displayId: Int): Boolean = readFrame(displayId) != null
 }
 
 /** Owns only a helper-created display. It intentionally has no main-display fallback. */
@@ -66,6 +68,22 @@ class HelperOperatedDisplay(
         return replacement
     }
 
+    /** Releases and replaces a cached display whose helper surface has gone stale. */
+    @Synchronized fun recreateStale(previous: OperatedDisplayIdentity): OperatedDisplayIdentity? {
+        if (identity != previous || closed.get()) return null
+        val helper = helperProvider() ?: return null
+        val (width, height, dpi) = dimensions
+        runCatching { helper.release(previous.displayId) }
+        identity = null
+        val id = runCatching { helper.create("Faraday-${previous.ownerTaskId}", width, height, dpi) }.getOrNull()
+        if (id == null || id <= 0) return null
+        val replacement = OperatedDisplayIdentity(id, previous.ownerTaskId, previous.appName)
+        identity = replacement
+        listener.onEvent(OperatedDisplayEvent(previous, OperatedDisplayEvent.Kind.RELEASED, System.currentTimeMillis()))
+        listener.onEvent(OperatedDisplayEvent(replacement, OperatedDisplayEvent.Kind.CREATED, System.currentTimeMillis()))
+        return replacement
+    }
+
     fun launchOnDisplay(component: String, displayId: Int): String {
         if (identity?.displayId != displayId || displayId <= 0) return "display_not_owned"
         return helperProvider()?.launchOnDisplay(component, displayId) ?: "helper_unavailable"
@@ -74,6 +92,8 @@ class HelperOperatedDisplay(
     fun findTaskId(packageName: String): Int = helperProvider()?.findTaskId(packageName) ?: -1
 
     fun current(): OperatedDisplayIdentity? = identity
+    fun helperConfirmsLive(active: OperatedDisplayIdentity): Boolean =
+        identity == active && helperProvider()?.let { runCatching { it.isDisplayAlive(active.displayId) }.getOrDefault(false) } == true
     fun bounds(): android.graphics.Rect = synchronized(this) { android.graphics.Rect(0, 0, dimensions.first, dimensions.second) }
 
     /** Reads frames only from the currently owned helper display. */
