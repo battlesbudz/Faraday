@@ -969,7 +969,8 @@ class RecipeExecutor(
                 "editable" in node.flags || "password" in node.flags -> "editable"
                 text.equals(query, true) -> "query"
                 text.lowercase() in SPOTIFY_CHROME_TEXTS -> "chrome"
-                text.startsWith("Add ", true) || text.startsWith("Remove ", true) ||
+                text.equals("Add", true) || node.viewId.orEmpty().endsWith(":id/add_button") ||
+                    text.startsWith("Add ", true) || text.startsWith("Remove ", true) ||
                     text.contains("to My Library", true) || text.contains("More options", true) -> "action_row"
                 text.lowercase().startsWith("connect to a device") || text.lowercase().startsWith("connect a device") ||
                     (node.viewId.orEmpty().contains("connect", true) && node.viewId.orEmpty().contains("device", true)) -> "player_bar"
