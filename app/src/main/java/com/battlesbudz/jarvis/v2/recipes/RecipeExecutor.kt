@@ -81,6 +81,8 @@ interface RecipeDevice {
     suspend fun pressKey(key: String): Boolean = false
     fun listApps(): List<Pair<String, String>> = emptyList()
     suspend fun type(text: String): Boolean
+    /** Operated typing is injected directly; hide a main-display IME first when supported. */
+    suspend fun prepareForTyping(): Boolean = true
     suspend fun key(key: RecipeKey): Boolean
     suspend fun intentView(packageName: String, uri: String): Boolean
     fun torchState(): Boolean?
@@ -147,7 +149,7 @@ class RecipeExecutor(
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity", "click_if_present",
             "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
-            "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+            "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event", "repeat_until",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
@@ -531,6 +533,7 @@ class RecipeExecutor(
                     if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("type_text surface is not a valid package name.")
                     if (device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("type_text surface is not foreground.")
                     val text = fields["value"] ?: fields["text"].orEmpty()
+                    if (!device.prepareForTyping()) return RecipeOutcome.Failed("Main-display IME could not be hidden before operated typing.")
                     if (!device.type(text)) RecipeOutcome.Failed("Text was not accepted.") else {
                         val observed = device.observe()
                         val editor = observed?.editor(fields["field"] ?: "message")
@@ -538,6 +541,7 @@ class RecipeExecutor(
                         else RecipeOutcome.DispatchedUnverified("Typed text; exact editor readback was unavailable.")
                     }
                 }
+                "repeat_until" -> repeatUntil(fields, index)
                 "send_message" -> sendMessage(recipe, values + derived)
                 "node_action" -> {
                     val action=fields["action"].orEmpty(); val target=fields["text"] ?: fields["target_text"]
@@ -584,6 +588,82 @@ class RecipeExecutor(
         }
         return if (readbackVerified) RecipeOutcome.Verified("Imported recipe ${recipe.name} completed with device readback.")
         else RecipeOutcome.DispatchedUnverified("Imported recipe ${recipe.name} steps were dispatched; no final device readback proves the requested result.")
+    }
+
+    private suspend fun repeatUntil(fields: Map<String, String>, index: Int): RecipeOutcome {
+        val surface = fields["surface"].orEmpty()
+        val expectedText = fields["verify_text"]
+        val expectedIdentity = fields["verify_identity"]
+        val maxAttempts = fields["max_attempts"]?.toIntOrNull()
+        val action = RecipeValidator.parseRepeatAction(fields["action"])
+            ?: return RecipeOutcome.Blocked("repeat_until action is malformed.")
+        if (!RecipeFences.validPackageName(surface) || (expectedText.isNullOrBlank() == expectedIdentity.isNullOrBlank()) ||
+            maxAttempts == null || maxAttempts !in 1..20 || action.type !in setOf("press_back", "click_text", "ui_click_identity", "click_if_present", "wait_seconds"))
+            return RecipeOutcome.Blocked("repeat_until fields or action are invalid.")
+        var actions = 0
+        while (true) {
+            val observation = device.observe()
+                ?: return RecipeOutcome.Failed("repeat_until could not read the current surface (attempts=$actions).")
+            if (observation.foregroundPackage != surface)
+                return RecipeOutcome.Failed("repeat_until surface changed from $surface to ${observation.foregroundPackage} (attempts=$actions).")
+            val present = if (expectedText != null)
+                observation.nodes.any { it.text == expectedText }
+            else observation.nodes.any { it.text == expectedIdentity || it.viewId == expectedIdentity }
+            if (present) {
+                log("imported_step=$index repeat_until=verified attempts=$actions")
+                return RecipeOutcome.Verified("repeat_until verified after $actions actions.")
+            }
+            if (actions >= maxAttempts) {
+                log("imported_step=$index repeat_until=exhausted attempts=$actions")
+                return RecipeOutcome.Failed("repeat_until exhausted after $actions actions.")
+            }
+            val actionResult = runRepeatAction(action, surface)
+            if (actionResult !is RecipeOutcome.DispatchedUnverified && actionResult !is RecipeOutcome.Verified)
+                return actionResult
+            actions++
+            sleeper(150)
+        }
+    }
+
+    private suspend fun runRepeatAction(action: RecipeStep, surface: String): RecipeOutcome {
+        val f = action.fields
+        return when (action.type) {
+            "press_back" -> {
+                if (f["surface"] != null && f["surface"] != surface) RecipeOutcome.Blocked("repeat_until press_back surface must match its surface.")
+                else if (device.key(RecipeKey.BACK)) RecipeOutcome.DispatchedUnverified("Pressed back once.") else RecipeOutcome.Failed("repeat_until press_back failed.")
+            }
+            "click_text" -> {
+                val text = f["text"].orEmpty()
+                val obs = device.observe()
+                if (f.keys.any { it !in setOf("surface", "text") } || f["surface"]?.let { it != surface } == true || text.isBlank()) RecipeOutcome.Blocked("repeat_until click_text fields are invalid.")
+                else if (obs?.foregroundPackage != surface) RecipeOutcome.Failed("repeat_until click_text surface changed.")
+                else if (obs.nodes.none { (it.text == text || it.viewId == text) && "clickable" in it.flags }) RecipeOutcome.Failed("repeat_until click_text target was not found.")
+                else if (device.tapText(text)) RecipeOutcome.DispatchedUnverified("Tapped repeat_until text once.") else RecipeOutcome.Failed("repeat_until click_text failed.")
+            }
+            "ui_click_identity" -> {
+                val identity = f["content_description"].orEmpty()
+                if (f.keys != setOf("content_description") || identity.isBlank()) RecipeOutcome.Blocked("repeat_until ui_click_identity fields are invalid.")
+                else if (device.tapIfPresent(identity, null)) RecipeOutcome.DispatchedUnverified("Tapped repeat_until identity once.") else RecipeOutcome.Failed("repeat_until identity was not found.")
+            }
+            "click_if_present" -> {
+                val text = f["text"]
+                val description = f["content_description"]
+                val target = description ?: text
+                if (f.keys.any { it !in setOf("surface", "text", "content_description") } || f["surface"]?.let { it != surface } == true || target.isNullOrBlank() || (text != null && description != null)) RecipeOutcome.Blocked("repeat_until click_if_present fields are invalid.")
+                else {
+                    val obs = device.observe()
+                    if (obs?.foregroundPackage != surface) RecipeOutcome.Failed("repeat_until click_if_present surface changed.")
+                    else if (obs.nodes.none { it.text == target || it.viewId == target }) RecipeOutcome.DispatchedUnverified("repeat_until optional target absent.")
+                    else if (device.tapIfPresent(description, text)) RecipeOutcome.DispatchedUnverified("Tapped repeat_until optional target once.") else RecipeOutcome.Failed("repeat_until optional tap failed.")
+                }
+            }
+            "wait_seconds" -> {
+                val seconds = (f["value"] ?: f["seconds"])?.toDoubleOrNull()
+                if (f.keys.any { it !in setOf("value", "seconds") } || seconds == null || seconds !in 0.0..30.0) RecipeOutcome.Blocked("repeat_until wait_seconds must be 0..30.")
+                else { sleeper((seconds * 1000).toLong()); RecipeOutcome.DispatchedUnverified("Waited ${seconds}s.") }
+            }
+            else -> RecipeOutcome.Blocked("repeat_until action is not allowed.")
+        }
     }
 
     private suspend fun observeUntil(
