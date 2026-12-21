@@ -170,6 +170,7 @@ class RecipeExecutor(
                 "Unknown recipe '$name'. Known recipes: ${registry.joinToString { it.name }}."))
         if (recipe.status == RecipeStatus.BROKEN)
             return finish(RecipeOutcome.Blocked("Recipe ${recipe.name} is marked broken and is not offered."))
+        val validated = try {
         val recipeErrors = RecipeValidator.validate(recipe)
         val badAction = recipe.steps.firstOrNull { step ->
             (step.type == "node_action" && step.fields["action"] !in NODE_ACTIONS) ||
@@ -179,9 +180,13 @@ class RecipeExecutor(
         if (badAction != null) return finish(RecipeOutcome.Blocked("Unknown ${badAction.type} action/key; nothing ran."))
         if (recipeErrors.isNotEmpty())
             return finish(RecipeOutcome.Failed("Recipe ${recipe.name} failed validation: $recipeErrors"))
-        val validated = when (val result = RecipeInputs.validate(recipe, slots)) {
+        when (val result = RecipeInputs.validate(recipe, slots)) {
             is RecipeInputValidation.Rejected -> return finish(RecipeOutcome.Failed(result.reason))
             is RecipeInputValidation.Valid -> result
+        }
+        } catch (failure: Throwable) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            return finish(RecipeOutcome.Failed("Recipe ${recipe.name} stopped: malformed/internal error ${failure.javaClass.simpleName}; nothing ran."))
         }
         val values = validated.values
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
@@ -206,9 +211,9 @@ class RecipeExecutor(
                 else -> RecipeOutcome.Failed(
                     "Recipe ${recipe.name} is in the registry but has no native executor yet; nothing ran.")
             }
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
-            RecipeOutcome.Failed("Recipe ${recipe.name} stopped: ${failure.message ?: failure.javaClass.simpleName}")
+            RecipeOutcome.Failed("Recipe ${recipe.name} stopped: malformed/internal error ${failure.javaClass.simpleName}; nothing further ran.")
         }
         return finish(outcome)
     }
@@ -232,7 +237,7 @@ class RecipeExecutor(
             .replace(value) { slots[it.groupValues[1]] ?: "" }
         for ((index, step) in recipe.steps.withIndex()) {
             val fields = step.fields.mapValues { expand(it.value) }
-            val outcome = when (step.type) {
+            val outcome = try { when (step.type) {
                 "toast" -> {
                     val message = fields["toast"] ?: fields["message"] ?: fields["text"] ?: fields["value"].orEmpty()
                     if (message.isBlank() || message.length > 500) return RecipeOutcome.Blocked("toast needs non-blank text up to 500 characters.")
@@ -504,6 +509,11 @@ class RecipeExecutor(
                 "create_note" -> { val pkg=fields["package"]; if(pkg!=null && !RecipeFences.validPackageName(pkg)) return RecipeOutcome.Blocked("create_note package has invalid package syntax."); val text=listOfNotNull(fields["title"],fields["text"]).joinToString("\n"); val native=android.os.Build.VERSION.SDK_INT>=34 && device.sendIntent("android.intent.action.CREATE_NOTE",null,pkg,mapOf("android.intent.extra.TEXT" to text),0); val ok=native || (pkg!=null && device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0)); if(ok) RecipeOutcome.DispatchedUnverified("Note intent dispatched.") else RecipeOutcome.Failed("No supported note intent route; ACTION_CREATE_NOTE requires API 34 or a pinned notes package fallback.") }
                 "reminder" -> { val due=fields["due_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("No reminder scheduler/receiver substrate exists in this directory; due_ms is required for calendar fallback."); val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,mapOf("title" to fields["text"].orEmpty(),"beginTime" to "\u00014:$due"),0); if(ok) RecipeOutcome.DispatchedUnverified("Reminder represented as a calendar event because no reminder substrate exists.") else RecipeOutcome.Failed("Calendar fallback for reminder was rejected.") }
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
+            } } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                val stopped = RecipeOutcome.Failed("Imported step $index (${step.type}) threw ${failure.javaClass.simpleName}; nothing further ran.")
+                log("imported_step=$index type=${step.type} exception=${failure.javaClass.simpleName} stopped=true")
+                return stopped
             }
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
             log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
