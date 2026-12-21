@@ -120,10 +120,26 @@ class AndroidRecipeSession(
         val label = RecipeFences.APP_LABELS.entries.firstOrNull { it.value == packageName }?.key ?: packageName
         val target = ensureDisplay(label) ?: return false
         return try {
-            launcher.launch(packageName, target).also { lastLaunchSucceeded = it }
+            val launched = if (launcher is com.battlesbudz.jarvis.v2.display.AndroidOperatedAppLauncher) {
+                launcher.launchWithLadder(packageName, target, display) { replacement ->
+                    identity = replacement
+                    operatedDisplayId = replacement.displayId
+                    diagnostics("Recipe display_recreated displayId=${replacement.displayId} app=$label")
+                    val (width, height, dpi) = screenSize()
+                    onDisplayCreated(replacement.displayId, width, height, dpi)
+                }
+            } else launcher.launch(packageName, target)
+            lastLaunchSucceeded = launched
+            if (!launched) {
+                launchBlockReason = "All operated-display launch methods were exhausted without foreground confirmation."
+                lastLaunchError = launchBlockReason
+            }
+            launched
         } catch (failure: Exception) {
-            lastLaunchError = "${failure.javaClass.simpleName}:${failure.message ?: "none"}"
-            throw failure
+            lastLaunchError = failure.message ?: "Operated-display launch failed."
+            launchBlockReason = lastLaunchError
+            diagnostics("Recipe launch_exhausted displayId=${operatedDisplayId ?: -1} package=$packageName reason=${lastLaunchError}")
+            false
         }
     }
 
