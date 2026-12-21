@@ -60,6 +60,7 @@ class OperatedTaskRunner(
     }
 
     suspend fun run(request: OperatedTaskRequest): OperatedTaskOutcome {
+        com.battlesbudz.jarvis.v2.JarvisRuntime.get(context).prepareForOperatedTaskStart()
         val taskId = UUID.randomUUID().toString()
         activeTaskId = taskId
         steps = 0; activeStarted = clock(); pausedTotal = 0; pausedAt = null; stopFact = null
