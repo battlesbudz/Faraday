@@ -35,6 +35,7 @@ class OperatedTaskRunner(
     private val textEntry: OperatedTextEntry = OperatedTextEntry(injector, AndroidKeyEventMapper),
     private val maxSteps: Int = 40,
     private val maxActiveMs: Long = 10 * 60_000L,
+    private val onBeforeStart: () -> Unit = {},
 ) : OperatedTaskControls.Runner {
     @Volatile private var activeTaskId: String? = null
     @Volatile private var paused = false
@@ -60,7 +61,7 @@ class OperatedTaskRunner(
     }
 
     suspend fun run(request: OperatedTaskRequest): OperatedTaskOutcome {
-        com.battlesbudz.jarvis.v2.JarvisRuntime.get(context).prepareForOperatedTaskStart()
+        onBeforeStart()
         val taskId = UUID.randomUUID().toString()
         activeTaskId = taskId
         steps = 0; activeStarted = clock(); pausedTotal = 0; pausedAt = null; stopFact = null
