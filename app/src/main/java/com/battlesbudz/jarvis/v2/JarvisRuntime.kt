@@ -572,7 +572,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                     ?.substringBefore('/')?.takeIf { com.battlesbudz.jarvis.v2.recipes.RecipeFences.validPackageName(it) }
             } catch (_: Exception) { null }
             suspend fun containMainIme(reason: String): Boolean {
-                imeContainMutex.withLock {
+                return imeContainMutex.withLock {
                     val imePackage = configuredImePackage()
                     val foreground = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
                         .displayForegroundPackages()[0]
