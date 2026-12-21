@@ -18,7 +18,7 @@ object RecipeImport {
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
         "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
-        "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
+        "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event", "repeat_until",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button", "spotify-playlist-deeplink")
@@ -48,6 +48,14 @@ object RecipeImport {
         parsed.steps.forEachIndexed { index, step ->
             if (step.type !in executableSteps) errors += "step $index: '${step.type}' is not supported by the import interpreter"
             when (step.type) {
+                "repeat_until" -> {
+                    val action = RecipeValidator.parseRepeatAction(step.fields["action"])
+                    if (action == null) errors += "step $index: repeat_until action must be a single step object"
+                    else if (action.type !in setOf("press_back", "click_text", "ui_click_identity", "click_if_present", "wait_seconds"))
+                        errors += "step $index: repeat_until action '${action.type}' is not supported"
+                    if (step.fields["max_attempts"]?.toIntOrNull()?.let { it in 1..20 } != true)
+                        errors += "step $index: repeat_until max_attempts must be an integer from 1 to 20"
+                }
                 "ui_click" -> if (step.fields["target"] !in uiTargets)
                     errors += "step $index: ui_click target must be one of ${uiTargets.sorted()}"
                 "wait_seconds" -> {
