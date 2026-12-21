@@ -132,7 +132,7 @@ class AndroidOperatedAppLauncher(
         if (record(OperatedLaunchRung.LAUNCH_MOVE, mainMustBeFreed = true) {
                 context.startActivity(Intent(Intent.ACTION_MAIN).setPackage(packageName).addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 val task = display?.findTaskId(packageName) ?: -1
-                if (task < 0 || task == beforeTask) "task_not_created" else if (display.moveTask(task, target.displayId)) "issued_move" else "move_rejected"
+                if (task < 0 || task == beforeTask) "task_not_created" else if (display?.moveTask(task) == true) "issued_move" else "move_rejected"
             }) return true
         if (record(OperatedLaunchRung.FREEFORM) { launcher?.let { launchComponent(it, target, true) } ?: "no_launcher_activity" }) return true
         if (launcher != null && display != null) {
