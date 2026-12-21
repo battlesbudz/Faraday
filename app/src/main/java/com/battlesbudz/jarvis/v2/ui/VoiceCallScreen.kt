@@ -201,6 +201,7 @@ internal fun VoiceCallScreen(
     // Code-and-export Unit 6: the settings door to the Code destination.
     onOpenCodeProjects: () -> Unit = {},
     onRecipeDoorChanged: () -> Unit = {},
+    recordDiagnostic: (String) -> Unit = {},
 ) {
     val runtime = com.battlesbudz.jarvis.v2.voice.VoiceSessionUi
     val runtimePhase by runtime.phase.collectAsState()
@@ -360,7 +361,10 @@ internal fun VoiceCallScreen(
         title = { Text("Settings") },
         confirmButton = { TextButton(onClick = { onDismissSettings() }) { Text("Done") } },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            AppControlPairingSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
+            AppControlPairingSection(
+                enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting,
+                recordDiagnostic = recordDiagnostic,
+            )
             androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
             Text("One model for chat and voice", style = MaterialTheme.typography.bodySmall)
             modelSelector(!chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
