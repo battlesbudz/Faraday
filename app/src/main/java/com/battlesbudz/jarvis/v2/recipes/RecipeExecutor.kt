@@ -1012,7 +1012,9 @@ class RecipeExecutor(
                 "clickable" in node.flags &&
                     (node.viewId.orEmpty().endsWith(":id/add_button") || addText) &&
                     anchorKind != "none" && bounds != null && bounds.top >= anchorBottom &&
-                    bounds.top.toDouble() < screenBottom * 0.78 && bounds.left > 0 && !nowPlaying(node)
+                    bounds.top.toDouble() < screenBottom * 0.78 && bounds.left > 0 &&
+                    "editable" !in node.flags && "password" !in node.flags &&
+                    "focused" !in node.flags && !nowPlaying(node)
             }
             .sortedWith(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
             .firstOrNull()
@@ -1022,8 +1024,10 @@ class RecipeExecutor(
             val tapY = (buttonBounds.top + buttonBounds.bottom) / 2
             if (tapX < buttonBounds.left) {
                 if (logCandidates)
-                    log("first_result_row anchor_button anchor_source=${if (anchorButton.viewId.orEmpty().endsWith(":id/add_button")) "view_id" else "add_text"} " +
-                        "button_bounds=${buttonBounds.left},${buttonBounds.top},${buttonBounds.right},${buttonBounds.bottom} tap_x=$tapX tap_y=$tapY")
+                    log("first_result_row anchor_button top=${buttonBounds.top} left=${buttonBounds.left} " +
+                        "tap_x=$tapX tap_y=$tapY " +
+                        "anchor_source=${if (anchorButton.viewId.orEmpty().endsWith(":id/add_button")) "view_id" else "add_text"} " +
+                        "button_bounds=${buttonBounds.left},${buttonBounds.top},${buttonBounds.right},${buttonBounds.bottom}")
                 return RecipeNode(
                     text = null,
                     viewId = "synthetic_row_body_tap",
