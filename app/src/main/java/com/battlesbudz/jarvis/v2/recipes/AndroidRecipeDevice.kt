@@ -55,6 +55,7 @@ class AndroidRecipeSession(
     private val diagnostics: (String) -> Unit = {},
     private val onDisplayCreated: (Int, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     private val prepareMainIme: suspend () -> Boolean = { true },
+    private val subAgents: com.battlesbudz.jarvis.v2.agents.SubAgentRegistry? = null,
 ) : RecipeDevice, AutoCloseable {
     // This operated-display route only exposes snapshot nodes and tap/text
     // injection; it cannot perform AccessibilityNodeInfo actions or inject
@@ -102,6 +103,48 @@ class AndroidRecipeSession(
     }
 
     override fun onRecipeStarting() = stopAdSkipKeepAliveChecks()
+
+    override fun spawnAgent(fields: Map<String, String>): FileVerbResult = SpawnAgentVerb.spawn(subAgents, fields)
+
+    override suspend fun webCapture(url: String): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        WebVerbs.modeRefusal(root, url)?.let { return FileVerbResult(false, it) }
+        val r = com.battlesbudz.jarvis.v2.web.HiddenBrowser.read(context, url)
+        return WebVerbs.captureMessage(WebVerbs.PageResult(r.ok, r.title, r.text, r.finalUrl, r.host, r.error))
+    }
+    override suspend fun webEvaluateJs(url: String, script: String): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        WebVerbs.modeRefusal(root, url)?.let { return FileVerbResult(false, it) }
+        val r = com.battlesbudz.jarvis.v2.web.HiddenBrowser.evaluate(context, url, script)
+        return WebVerbs.evaluateMessage(WebVerbs.PageResult(r.ok, r.title, r.text, r.finalUrl, r.host, r.error))
+    }
+    override fun webSiteMode(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        val host = fields["host"].orEmpty().lowercase()
+        return if (fields["action"] == "get") WebVerbs.getSiteMode(root, host)
+        else WebVerbs.setSiteMode(root, host, fields["mode"].orEmpty())
+    }
+    override fun webScript(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        return when (fields["action"]) {
+            "save" -> WebScripts.saveScript(root, fields["name"].orEmpty(), fields["script"].orEmpty())
+            "list" -> WebScripts.listScripts(root)
+            "delete" -> WebScripts.deleteScript(root, fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_script device action.")
+        }
+    }
+    override fun webScriptLoad(name: String): String? = WebScripts.loadScript(phoneLocal.workspaceRootFile(), name)
+    override fun webSiteCommand(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        return when (fields["action"]) {
+            "list" -> WebScripts.listSiteCommands(root, fields["host"])
+            "add" -> WebScripts.addSiteCommand(root, fields["host"].orEmpty().lowercase(), fields["name"].orEmpty(), fields["kind"].orEmpty(), fields["target"].orEmpty())
+            "remove" -> WebScripts.removeSiteCommand(root, fields["host"].orEmpty().lowercase(), fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_site_command device action.")
+        }
+    }
+    override fun webSiteCommandLookup(host: String, name: String): WebScripts.SiteCommand? = WebScripts.lookupSiteCommand(phoneLocal.workspaceRootFile(), host, name)
+    override fun webModeRefusal(url: String): String? = WebVerbs.modeRefusal(phoneLocal.workspaceRootFile(), url)
 
     private fun ensureDisplay(appLabel: String): OperatedDisplayIdentity? {
         val (width, height, dpi) = screenSize()
@@ -380,6 +423,13 @@ class AndroidRecipeSession(
 
     private val phoneLocal = PhoneLocalControls(context)
 
+    override fun readWorkspaceFile(path: String): FileVerbResult = phoneLocal.readWorkspaceFile(path)
+    override fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult = phoneLocal.writeWorkspaceFile(path, text, append)
+    override fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = phoneLocal.searchWorkspaceFiles(query, subPath)
+    override fun editProfile(field: String, value: String): FileVerbResult = phoneLocal.editProfile(field, value)
+    override fun shareWorkspaceFile(path: String, packageName: String?): Boolean = phoneLocal.shareWorkspaceFile(path, packageName)
+    override fun brightnessLevel(): Int? = phoneLocal.brightnessLevel()
+    override fun setVolumeLevel(level: Int): Boolean = phoneLocal.setVolumeLevel(level)
     override fun torchState(): Boolean? = phoneLocal.torchState()
     override fun torch(state: String): TorchResult = phoneLocal.torch(state)
     override fun volumeLevel(): Int? = phoneLocal.volumeLevel()

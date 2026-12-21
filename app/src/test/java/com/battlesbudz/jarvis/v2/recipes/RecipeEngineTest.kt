@@ -1,13 +1,16 @@
 package com.battlesbudz.jarvis.v2.recipes
 
 import kotlinx.coroutines.runBlocking
+import com.battlesbudz.jarvis.v2.agents.SubAgentRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Scriptable fake device: UI-tree observations plus phone-local readbacks. */
 private class FakeDevice : RecipeDevice {
+    val subAgentRegistry = SubAgentRegistry(newId = { "agent-1" })
     var foreground: String = ""
     var nodes: List<RecipeNode> = emptyList()
     var fingerprint: String = "fp1"
@@ -32,6 +35,8 @@ private class FakeDevice : RecipeDevice {
     val elementDrags = mutableListOf<Pair<RecipeBounds, String>>()
     var elementDragSucceeds = true
     val nodeActions = mutableListOf<Triple<String,String?,String?>>()
+    val wheelCalls = mutableListOf<Triple<String?, String?, Int>>()
+    var wheelResult = FileVerbResult(true, "Wheel set and read back.")
     val globalActions = mutableListOf<String>()
     val gestures = mutableListOf<Pair<String,Long>>()
     val pressedKeys = mutableListOf<String>()
@@ -59,6 +64,56 @@ private class FakeDevice : RecipeDevice {
     var onObserve: (() -> Unit)? = null
     var toastFailure: Throwable? = null
     var observationForegrounds: List<String> = emptyList()
+    val workspaceFiles = mutableMapOf<String, String>("doc.txt" to "readable content")
+    val profile = mutableMapOf<String, String>()
+    val workspaceWrites = mutableListOf<Triple<String, String, Boolean>>()
+    val workspaceShares = mutableListOf<Pair<String, String?>>()
+    val webCaptureCalls = mutableListOf<String>()
+    val webEvaluateCalls = mutableListOf<Pair<String, String>>()
+    val webSiteModeCalls = mutableListOf<Map<String, String>>()
+    val webModes = mutableMapOf<String, String>()
+    val webRoot = java.nio.file.Files.createTempDirectory("recipe-web-").toFile()
+    val webScriptCalls = mutableListOf<Map<String, String>>()
+    val webSiteCommandCalls = mutableListOf<Map<String, String>>()
+    val webModeRefusals = mutableMapOf<String, String>()
+    override fun webScript(fields: Map<String, String>): FileVerbResult {
+        webScriptCalls += fields
+        return when (fields["action"]) {
+            "save" -> WebScripts.saveScript(webRoot, fields["name"].orEmpty(), fields["script"].orEmpty())
+            "list" -> WebScripts.listScripts(webRoot)
+            "delete" -> WebScripts.deleteScript(webRoot, fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_script device action.")
+        }
+    }
+    override fun webScriptLoad(name: String): String? = WebScripts.loadScript(webRoot, name)
+    override fun webSiteCommand(fields: Map<String, String>): FileVerbResult {
+        webSiteCommandCalls += fields
+        return when (fields["action"]) {
+            "list" -> WebScripts.listSiteCommands(webRoot, fields["host"])
+            "add" -> WebScripts.addSiteCommand(webRoot, fields["host"].orEmpty(), fields["name"].orEmpty(), fields["kind"].orEmpty(), fields["target"].orEmpty())
+            "remove" -> WebScripts.removeSiteCommand(webRoot, fields["host"].orEmpty(), fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_site_command device action.")
+        }
+    }
+    override fun webSiteCommandLookup(host: String, name: String): WebScripts.SiteCommand? = WebScripts.lookupSiteCommand(webRoot, host, name)
+    override fun webModeRefusal(url: String): String? = webModeRefusals[url]
+    override suspend fun webCapture(url: String): FileVerbResult {
+        webCaptureCalls += url
+        return WebVerbs.captureMessage(WebVerbs.PageResult(true, "Private page title", "Private page text", url))
+    }
+    override suspend fun webEvaluateJs(url: String, script: String): FileVerbResult {
+        webEvaluateCalls += url to script
+        return WebVerbs.evaluateMessage(WebVerbs.PageResult(true, text = "Private JS result", finalUrl = url))
+    }
+    override fun webSiteMode(fields: Map<String, String>): FileVerbResult {
+        webSiteModeCalls += fields
+        val host = fields["host"].orEmpty().lowercase()
+        return if (fields["action"] == "get") FileVerbResult(true, "Site mode for $host: ${webModes[host] ?: "hidden"}.${if (host in webModes) "" else " (default)"}")
+        else {
+            webModes[host] = fields["mode"].orEmpty()
+            FileVerbResult(true, "Site mode for $host set to ${webModes[host]} (read back).")
+        }
+    }
 
     override suspend fun launch(packageName: String): Boolean {
         launched += packageName; foreground = packageName; return true
@@ -84,6 +139,10 @@ private class FakeDevice : RecipeDevice {
     override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
     override suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean { elementDrags += bounds to direction; return elementDragSucceeds }
     override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean { nodeActions += Triple(action,text,viewId); return true }
+    override suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult {
+        wheelCalls += Triple(text, viewId, value)
+        return wheelResult
+    }
     override suspend fun globalAction(action:String):Boolean { globalActions += action; return true }
     override suspend fun gesturePercent(paths:String,durationMs:Long):Boolean { gestures += paths to durationMs; return true }
     override suspend fun clearFocusedText():Boolean = true
@@ -121,6 +180,23 @@ private class FakeDevice : RecipeDevice {
     override fun goHome(): Boolean = true
     override fun mainForegroundPackage(): String? = homeForeground
     override fun launcherPackage(): String? = "com.sec.android.app.launcher"
+    override fun readWorkspaceFile(path: String): FileVerbResult = workspaceFiles[path]?.let { FileVerbResult(true, it) } ?: FileVerbResult(false, "File not found.")
+    override fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult {
+        workspaceWrites += Triple(path, text, append)
+        workspaceFiles[path] = (if (append) workspaceFiles[path].orEmpty() else "") + text
+        return FileVerbResult(true, "Wrote ${workspaceFiles[path]!!.length} characters to $path.")
+    }
+    override fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = FileVerbResult(true, "notes.txt:1: $query found")
+    override fun editProfile(field: String, value: String): FileVerbResult {
+        if (ProfileStore.validate(field, value).isNotEmpty() || field !in ProfileStore.FIELDS) return FileVerbResult(false, "Profile field is invalid.")
+        if (value.isEmpty()) profile.remove(field) else profile[field] = value
+        val matches = if (value.isEmpty()) field !in profile else profile[field] == value
+        return if (matches) FileVerbResult(true, "Profile field $field ${if (value.isEmpty()) "removed" else "set"} (read back).") else FileVerbResult(false, "Profile field $field could not be verified.")
+    }
+    override fun spawnAgent(fields: Map<String, String>): FileVerbResult = SpawnAgentVerb.spawn(subAgentRegistry, fields)
+    override fun shareWorkspaceFile(path: String, packageName: String?): Boolean { workspaceShares += path to packageName; return true }
+    override fun brightnessLevel(): Int? = brightnessPercent
+    override fun setVolumeLevel(level: Int): Boolean { volume = level.coerceIn(0, volumeCap); return true }
 }
 
 private fun node(
@@ -206,7 +282,8 @@ class RecipeEngineTest {
         device: FakeDevice,
         approvals: RecipeApprovalGate? = null,
         dedupe: RecipeDedupeStore = RecipeDedupeStore(),
-    ) = RecipeExecutor(device, approvals, dedupe, sleeper = {})
+        registry: List<Recipe> = RecipeRegistry.all,
+    ) = RecipeExecutor(device, approvals, dedupe, sleeper = {}, registry = registry)
 
     private fun clickIfPresentRecipe(fields: String): Recipe {
         val json = """{"name":"optional-click","version":1,"title":"Optional click","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_if_present":{$fields}}],"verify":[{"manual":"ok"}]}"""
@@ -335,6 +412,36 @@ class RecipeEngineTest {
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
 
+    @Test fun setWheelRunsInClassBAndRequiresObservedWheel() = runBlocking {
+        fun imported(step: String): Recipe {
+            val json = """{"name":"wheel-step","version":1,"title":"Set wheel","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"read result"}]}"""
+            return (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        }
+        val wheel = node("3", viewId="com.example:id/wheel", cls="android.widget.NumberPicker")
+        val device = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(wheel) }
+        val recipe = imported("""{"set_wheel":{"text":"3","view_id":"com.example:id/wheel","value":7}}""")
+        val result = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(listOf(Triple("3", "com.example:id/wheel", 7)), device.wheelCalls)
+
+        device.wheelResult = FileVerbResult(false, "Range unavailable.")
+        val failed = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertEquals("Range unavailable.", failed.outcome.message)
+
+        device.nodes = listOf(node("3", viewId="com.example:id/field"))
+        device.wheelCalls.clear()
+        val missing = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(missing.outcome is RecipeOutcome.Failed)
+        assertTrue(device.wheelCalls.isEmpty())
+    }
+
+    @Test fun setWheelImportRejectsMissingOrNonIntegerValue() {
+        fun json(step: String) = """{"name":"wheel-import","version":1,"title":"Set wheel","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"read result"}]}"""
+        assertTrue(RecipeImport.validate(json("""{"set_wheel":{"text":"Month"}}""")) is RecipeImport.Validation.Rejected)
+        assertTrue(RecipeImport.validate(json("""{"set_wheel":{"text":"Month","value":"next"}}""")) is RecipeImport.Validation.Rejected)
+    }
+
     @Test fun everyValidatorTypeIsImportableAndHandledByExecutor() = runBlocking {
         val samples = linkedMapOf(
             "toast" to """{"toast":"hello"}""",
@@ -368,6 +475,9 @@ class RecipeEngineTest {
             "compose_email" to """{"compose_email":{"to":"a@example.com"}}""",
             "create_note" to """{"create_note":{"text":"note"}}""",
             "reminder" to """{"reminder":{"text":"call","due_ms":"1000"}}""",
+            "ask_user" to """{"ask_user":{"question":"Choose?"}}""",
+            "handle_obstacle" to """{"handle_obstacle":{"obstacle":"Blocked","strategy":"ask_user"}}""",
+            "end_not_done" to """{"end_not_done":{"reason":"Stopped"}}""",
         )
         assertEquals(RecipeValidator.STEP_TYPES, RecipeImport.executableSteps)
         assertEquals(RecipeValidator.STEP_TYPES, RecipeExecutor.HANDLED_STEP_TYPES)
@@ -382,7 +492,8 @@ class RecipeEngineTest {
                 nodes = listOf(node("Dismiss", flags=setOf("clickable")))
             }
             val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
-            assertFalse("$type returned blocked: ${result.outcome.message}", result.outcome is RecipeOutcome.Blocked)
+            if (type !in setOf("ask_user", "handle_obstacle", "end_not_done"))
+                assertFalse("$type returned blocked: ${result.outcome.message}", result.outcome is RecipeOutcome.Blocked)
             when (type) {
                 "toast" -> assertEquals(listOf("hello"), device.toasts)
                 "notification" -> assertEquals(listOf("Hi" to "There"), device.notifications)
@@ -530,6 +641,179 @@ class RecipeEngineTest {
         val result=RecipeExecutor(FakeDevice(),sleeper={},registry=listOf(recipe)).run(recipe.name,emptyMap())
         assertTrue(result.outcome is RecipeOutcome.Verified)
         assertEquals(2,result.evidence.count{"unsupported_in_faraday" in it})
+    }
+
+    @Test fun fileReadSearchAndSettingsListRunForClassB() = runBlocking {
+        val recipe = Recipe(name="file-read", version=1, title="File read", recipeClass=RecipeClass.B,
+            status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=false, approvalPerAction=false, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("read_file", mapOf("path" to "doc.txt")), RecipeStep("search_files", mapOf("query" to "needle")), RecipeStep("settings_list")),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val device = FakeDevice()
+        val result = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertTrue(result.outcome.message.contains("torch:"))
+        val read = recipe.copy(name="file-read-only", steps=listOf(RecipeStep("read_file", mapOf("path" to "doc.txt"))))
+        val readRun = executor(device, registry=listOf(read)).run(read.name, emptyMap())
+        assertTrue(readRun.outcome.message.contains("readable content"))
+        assertFalse(readRun.evidence.any { "readable content" in it })
+        val search = recipe.copy(name="file-search-only", steps=listOf(RecipeStep("search_files", mapOf("query" to "needle"))))
+        val searchRun = executor(device, registry=listOf(search)).run(search.name, emptyMap())
+        assertTrue(searchRun.outcome.message.contains("notes.txt:1:"))
+        assertFalse(searchRun.evidence.any { "needle found" in it })
+    }
+
+    @Test fun controlStepsStopImportedRecipesAndValidateExpandedFields() = runBlocking {
+        fun recipe(name: String, steps: List<RecipeStep>, inputs: List<RecipeInput> = emptyList()) = Recipe(
+            name=name, version=1, title="Control test", recipeClass=RecipeClass.B, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=false, approvalPerAction=false, inputs=inputs, source="imported", steps=steps,
+            verify=listOf(RecipeVerify("manual", "done")))
+        suspend fun assertStops(r: Recipe, expected: Class<out RecipeOutcome>, message: String) {
+            val device = FakeDevice()
+            val result = executor(device, registry=listOf(r)).run(r.name, emptyMap())
+            assertTrue("${r.name}: ${result.outcome}", expected.isInstance(result.outcome))
+            assertEquals(message, result.outcome.message)
+            assertTrue(device.toasts.isEmpty())
+        }
+        val toast = RecipeStep("toast", mapOf("text" to "must not run"))
+        assertStops(recipe("ask-test", listOf(RecipeStep("ask_user", mapOf("question" to "Which?", "options" to "A or B")), toast)),
+            RecipeOutcome.Blocked::class.java, "Needs Battles: Which?\nOptions: A or B")
+        assertStops(recipe("ask-no-options", listOf(RecipeStep("ask_user", mapOf("question" to "Choose?")), toast)),
+            RecipeOutcome.Blocked::class.java, "Needs Battles: Choose?")
+        assertStops(recipe("obstacle-ask", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "ask_user")), toast)),
+            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Needs Battles to decide how to handle it.")
+        assertStops(recipe("obstacle-hand", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "hand_to_user")), toast)),
+            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Handed to Battles to handle.")
+        assertStops(recipe("obstacle-end", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "end_not_done")), toast)),
+            RecipeOutcome.Failed::class.java, "Obstacle: No route. Ended not done.")
+        assertStops(recipe("end-test", listOf(RecipeStep("end_not_done", mapOf("reason" to "Could not finish")), toast)),
+            RecipeOutcome.Failed::class.java, "Ended not done: Could not finish")
+
+        val questionInput = RecipeInput("question", RecipeInputType.STRING, true, maxLength=100)
+        val placeholder = recipe("ask-placeholder", listOf(RecipeStep("ask_user", mapOf("question" to "{question}")), toast), listOf(questionInput))
+        val placeholderDevice = FakeDevice()
+        val expanded = executor(placeholderDevice, registry=listOf(placeholder)).run(placeholder.name, mapOf("question" to "Expanded question"))
+        assertTrue(expanded.outcome is RecipeOutcome.Blocked)
+        assertEquals("Needs Battles: Expanded question", expanded.outcome.message)
+        assertTrue(placeholderDevice.toasts.isEmpty())
+
+        val strategyInput = RecipeInput("strategy", RecipeInputType.STRING, true, maxLength=100)
+        val badStrategy = recipe("bad-strategy", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "{strategy}")), toast), listOf(strategyInput))
+        val badStrategyDevice = FakeDevice()
+        val blocked = executor(badStrategyDevice, registry=listOf(badStrategy)).run(badStrategy.name, mapOf("strategy" to "invented"))
+        assertTrue(blocked.outcome is RecipeOutcome.Blocked)
+        assertTrue(blocked.outcome.message.contains("strategy"))
+        assertTrue(badStrategyDevice.toasts.isEmpty())
+
+        fun importJson(step: String) = """{"name":"control-invalid","version":1,"title":"Control","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
+        listOf(
+            """{"ask_user":{"question":" "}}""",
+            """{"handle_obstacle":{"obstacle":"Blocked","strategy":"mystery"}}""",
+            """{"end_not_done":{}}""",
+        ).forEach { assertTrue(RecipeImport.validate(importJson(it)) is RecipeImport.Validation.Rejected) }
+        val invalidQuestion = recipe("invalid-question", listOf(RecipeStep("ask_user", mapOf("question" to " "))))
+        assertTrue(RecipeValidator.validate(invalidQuestion).any { "ask_user question" in it })
+        val invalidReason = recipe("invalid-reason", listOf(RecipeStep("end_not_done", emptyMap())))
+        assertTrue(RecipeValidator.validate(invalidReason).any { "end_not_done reason" in it })
+        val invalidStrategy = recipe("invalid-literal-strategy", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "Blocked", "strategy" to "mystery"))))
+        assertTrue(RecipeValidator.validate(invalidStrategy).any { "handle_obstacle strategy" in it })
+    }
+
+    @Test fun writeClassStepsRequireClassCAndExactApproval() = runBlocking {
+        fun recipe(type: String, fields: Map<String, String>, cls: RecipeClass = RecipeClass.C, approve: Boolean = true) = Recipe(
+            name="file-action", version=1, title="File action", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=approve, approvalPerAction=approve, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep(type, fields)), verify=listOf(RecipeVerify("manual", "done")))
+        val nonCdevice = FakeDevice()
+        listOf(
+            "write_file" to mapOf("path" to "out.txt", "text" to "x"),
+            "share_file" to mapOf("path" to "doc.txt"),
+            "settings_set" to mapOf("setting" to "volume", "value" to "6"),
+        ).forEach { (type, fields) ->
+            val nonC = recipe(type, fields, RecipeClass.B, false)
+            assertTrue(executor(nonCdevice, registry=listOf(nonC)).run(nonC.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        }
+        assertTrue(nonCdevice.workspaceWrites.isEmpty())
+        assertTrue(nonCdevice.workspaceShares.isEmpty())
+        assertEquals(5, nonCdevice.volume)
+
+        val d = FakeDevice(); var received: Map<String, String>? = null
+        val gate = RecipeApprovalGate { _, values -> received = values; true }
+        val write = recipe("write_file", mapOf("path" to "out.txt", "text" to "exact text"))
+        assertTrue(executor(d, gate, registry=listOf(write)).run(write.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals(Triple("out.txt", "exact text", false), d.workspaceWrites.single())
+        assertEquals("out.txt", received!!["write_path"])
+        assertEquals("exact text", received!!["write_text"])
+
+        val declinedDevice = FakeDevice()
+        val declined = RecipeApprovalGate { _, _ -> false }
+        assertTrue(executor(declinedDevice, declined, registry=listOf(write)).run(write.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declinedDevice.workspaceWrites.isEmpty())
+
+        val share = recipe("share_file", mapOf("path" to "doc.txt"))
+        assertTrue(executor(d, gate, registry=listOf(share)).run(share.name, emptyMap()).outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals("doc.txt", d.workspaceShares.last().first)
+        assertTrue(executor(d, declined, registry=listOf(share)).run(share.name, emptyMap()).outcome is RecipeOutcome.Declined)
+    }
+
+    @Test fun spawnAgentRequiresClassCExactApprovalAndKeepsEvidencePrivate() = runBlocking {
+        fun recipe(cls: RecipeClass = RecipeClass.C, title: String = "Private spawn title", task: String = "Private spawn task") = Recipe(
+            name="spawn-agent", version=1, title="Spawn agent", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=cls == RecipeClass.C, approvalPerAction=cls == RecipeClass.C, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("spawn_agent", mapOf("title" to title, "task" to task,
+                "max_tool_calls" to "12", "max_wall_minutes" to "4", "tool_groups" to "files,ui"))),
+            verify=listOf(RecipeVerify("manual", "done")))
+
+        val device = FakeDevice()
+        var approvedValues: Map<String, String>? = null
+        val approvingGate = RecipeApprovalGate { _, values -> approvedValues = values; true }
+        val run = executor(device, approvingGate, registry=listOf(recipe())).run("spawn-agent", emptyMap())
+        assertTrue(run.outcome is RecipeOutcome.Verified)
+        assertEquals(1, device.subAgentRegistry.activeCount())
+        assertEquals("QUEUED", device.subAgentRegistry.snapshot("agent-1")?.state?.name)
+        assertEquals("Private spawn title", approvedValues!!["spawn_title"])
+        assertEquals("Private spawn task", approvedValues!!["spawn_task"])
+        assertEquals("12", approvedValues!!["spawn_max_tool_calls"])
+        assertEquals("4", approvedValues!!["spawn_max_wall_minutes"])
+        assertEquals("files,ui", approvedValues!!["spawn_tool_groups"])
+        assertFalse(run.evidence.any { "Private spawn title" in it || "Private spawn task" in it })
+
+        val declinedDevice = FakeDevice()
+        val decliningGate = RecipeApprovalGate { _, _ -> false }
+        val declined = executor(declinedDevice, decliningGate, registry=listOf(recipe())).run("spawn-agent", emptyMap())
+        assertTrue(declined.outcome is RecipeOutcome.Declined)
+        assertEquals(0, declinedDevice.subAgentRegistry.activeCount())
+
+        val nonCDevice = FakeDevice()
+        assertTrue(executor(nonCDevice, approvingGate, registry=listOf(recipe(RecipeClass.B)))
+            .run("spawn-agent", emptyMap()).outcome is RecipeOutcome.Failed)
+        assertEquals(0, nonCDevice.subAgentRegistry.activeCount())
+
+        fun importJson(cls: String, approved: Boolean, task: String) = """{"name":"spawn-check","version":1,"title":"Spawn","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approved,"per_action":$approved},"inputs":{},"steps":[{"spawn_agent":{"title":"Agent","task":"$task"}}],"verify":[{"manual":"done"}]}"""
+        assertTrue(RecipeImport.validate(importJson("B", false, "task")) is RecipeImport.Validation.Rejected)
+        assertTrue(RecipeImport.validate(importJson("C", true, " ")) is RecipeImport.Validation.Rejected)
+    }
+
+    @Test fun settingsSetUsesAllowlistAndReadbacks() = runBlocking {
+        fun recipe(setting: String, value: String) = Recipe(name="set-setting", version=1, title="Set setting",
+            recipeClass=RecipeClass.C, status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT,
+            onFailure=RecipeOnFailure.ESCALATE, approvalRequired=true, approvalPerAction=true, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("settings_set", mapOf("setting" to setting, "value" to value))),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val d = FakeDevice(); val gate = RecipeApprovalGate { _, _ -> true }
+        val volume = recipe("volume", "8")
+        assertTrue(executor(d, gate, registry=listOf(volume)).run(volume.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals(8, d.volume)
+        val brightness = recipe("brightness", "70")
+        assertTrue(executor(d, gate, registry=listOf(brightness)).run(brightness.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals(70, d.brightnessPercent)
+        val invalid = recipe("{setting}", "x").copy(inputs=listOf(RecipeInput("setting", RecipeInputType.STRING, true, maxLength=40)))
+        val outcome = executor(d, gate, registry=listOf(invalid)).run(invalid.name, mapOf("setting" to "api_key")).outcome
+        assertTrue(outcome is RecipeOutcome.Blocked)
+        assertEquals(8, d.volume)
     }
 
     // -- registry + schema validation ---------------------------------------
@@ -1252,5 +1536,231 @@ class RecipeEngineTest {
         val result = executor(FakeDevice()).run("wipe-phone", emptyMap())
         assertTrue(result.outcome is RecipeOutcome.Failed)
         assertTrue(result.evidence.isNotEmpty())
+    }
+
+    @Test fun profileEditRequiresClassCApprovalAndKeepsValueOutOfEvidence() = runBlocking {
+        fun profileRecipe(cls: RecipeClass = RecipeClass.C, approved: Boolean = true, value: String = "Secret Profile Value") = Recipe(
+            name="profile-edit-test", version=1, title="Profile edit", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=approved, approvalPerAction=approved, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("profile_edit", mapOf("field" to "preferred_name", "value" to value))),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val device = FakeDevice(); var exact: Map<String, String>? = null
+        val recipe = profileRecipe()
+        val result = executor(device, RecipeApprovalGate { _, values -> exact = values; true }, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals("Secret Profile Value", device.profile["preferred_name"])
+        assertEquals("preferred_name", exact!!["profile_field"])
+        assertEquals("Secret Profile Value", exact!!["profile_value"])
+        assertFalse(result.evidence.any { "Secret Profile Value" in it })
+
+        val declinedDevice = FakeDevice()
+        val declined = executor(declinedDevice, RecipeApprovalGate { _, _ -> false }, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(declined.outcome is RecipeOutcome.Declined)
+        assertTrue(declinedDevice.profile.isEmpty())
+        assertTrue(RecipeValidator.validate(profileRecipe(RecipeClass.B, false)).any { "class C per-action approval" in it })
+    }
+
+    @Test fun webCaptureAndEvaluateHonorApprovalAndKeepContentOutOfEvidence() = runBlocking {
+        fun recipe(type: String, fields: Map<String, String>, cls: RecipeClass) = Recipe(
+            name="web-check", version=1, title="Web check", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=cls == RecipeClass.C, approvalPerAction=cls == RecipeClass.C, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep(type, fields)), verify=listOf(RecipeVerify("manual", "done")))
+        val url = "https://example.com/path"
+        val capture = recipe("web_capture", mapOf("url" to url), RecipeClass.B)
+        val captured = executor(FakeDevice(), registry=listOf(capture)).run(capture.name, emptyMap())
+        assertTrue(captured.outcome is RecipeOutcome.Verified)
+        assertTrue(captured.evidence.any { "web_capture host=example.com" in it })
+        assertFalse(captured.evidence.any { "Private page title" in it || "Private page text" in it })
+
+        val script = "document.title + ' private'"
+        val evalB = recipe("web_evaluate_js", mapOf("url" to url, "script" to script), RecipeClass.B)
+        val deniedB = FakeDevice()
+        assertTrue(executor(deniedB, registry=listOf(evalB)).run(evalB.name, emptyMap()).outcome is RecipeOutcome.Blocked)
+        assertTrue(deniedB.webEvaluateCalls.isEmpty())
+
+        val evalC = recipe("web_evaluate_js", mapOf("url" to url, "script" to script), RecipeClass.C)
+        var exact: Map<String, String>? = null
+        val device = FakeDevice()
+        val approved = executor(device, RecipeApprovalGate { _, values -> exact = values; true }, registry=listOf(evalC)).run(evalC.name, emptyMap())
+        assertTrue(approved.outcome is RecipeOutcome.Verified)
+        assertEquals(url, exact!!["web_url"]); assertEquals(script, exact!!["web_script"])
+        assertEquals(listOf(url to script), device.webEvaluateCalls)
+        assertFalse(approved.evidence.any { script in it || "Private JS result" in it })
+        val declinedDevice = FakeDevice()
+        assertTrue(executor(declinedDevice, RecipeApprovalGate { _, _ -> false }, registry=listOf(evalC)).run(evalC.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declinedDevice.webEvaluateCalls.isEmpty())
+
+        fun json(type: String, fields: String, cls: String = "B", approved: Boolean = false) = """{"name":"web-check","version":1,"title":"Web check","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approved,"per_action":$approved},"inputs":{},"steps":[{"$type":$fields}],"verify":[{"manual":"done"}]}"""
+        assertTrue(RecipeImport.validate(json("web_capture", "{\"url\":\"$url\"}")) is RecipeImport.Validation.Accepted)
+        assertTrue(RecipeImport.validate(json("web_evaluate_js", "{\"url\":\"$url\",\"script\":\"1+1\"}")) is RecipeImport.Validation.Rejected)
+    }
+
+    @Test fun webSiteModeGetIsClassBAndSetRequiresExactClassCApproval() = runBlocking {
+        fun recipe(cls: RecipeClass, action: String, mode: String? = null) = Recipe(
+            name="web-mode", version=1, title="Web mode", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=cls == RecipeClass.C, approvalPerAction=cls == RecipeClass.C, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("web_site_mode", buildMap { put("host", "example.com"); put("action", action); mode?.let { put("mode", it) } })),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val getDevice = FakeDevice(); val get = recipe(RecipeClass.B, "get")
+        assertTrue(executor(getDevice, registry=listOf(get)).run(get.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals("get", getDevice.webSiteModeCalls.single()["action"])
+
+        val setB = recipe(RecipeClass.B, "set", "blocked")
+        assertTrue(RecipeValidator.validate(setB).any { "class C per-action approval" in it })
+        val blockedSet = FakeDevice()
+        assertTrue(executor(blockedSet, registry=listOf(setB)).run(setB.name, emptyMap()).outcome is RecipeOutcome.Blocked)
+        assertTrue(blockedSet.webSiteModeCalls.isEmpty())
+        assertTrue(RecipeImport.validate("""{"name":"mode-check","version":1,"title":"Mode","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"web_site_mode":{"host":"example.com","action":"set","mode":"blocked"}}],"verify":[{"manual":"done"}]}""") is RecipeImport.Validation.Rejected)
+
+        val setC = recipe(RecipeClass.C, "set", "blocked")
+        var exact: Map<String, String>? = null
+        val writing = FakeDevice()
+        assertTrue(executor(writing, RecipeApprovalGate { _, values -> exact = values; true }, registry=listOf(setC)).run(setC.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals("example.com", exact!!["site_host"]); assertEquals("blocked", exact!!["site_mode"])
+        assertEquals("blocked", writing.webModes["example.com"])
+        val declined = FakeDevice()
+        assertTrue(executor(declined, RecipeApprovalGate { _, _ -> false }, registry=listOf(setC)).run(setC.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declined.webModes.isEmpty())
+        assertTrue(RecipeImport.validate("""{"name":"mode-get","version":1,"title":"Mode","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"web_site_mode":{"host":"example.com","action":"get"}}],"verify":[{"manual":"done"}]}""") is RecipeImport.Validation.Accepted)
+    }
+
+    @Test fun savedWebScriptsRequireExactApprovalAndNeverExposeBodiesInEvidence() = runBlocking {
+        fun recipe(action: String, fields: Map<String, String>, cls: RecipeClass = RecipeClass.C) = Recipe(
+            name="saved-web-script", version=1, title="Saved web script", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=cls == RecipeClass.C, approvalPerAction=cls == RecipeClass.C, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("web_script", mapOf("action" to action) + fields)), verify=listOf(RecipeVerify("manual", "done")))
+        fun json(action: String, fields: String, cls: String = "B", approved: Boolean = false) =
+            """{"name":"saved-web-script","version":1,"title":"Saved web script","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approved,"per_action":$approved},"inputs":{},"steps":[{"web_script":{"action":"$action"$fields}}],"verify":[{"manual":"done"}]}"""
+        val body = "document.title + 'private saved body'"; val url = "https://example.com/page"
+        val list = recipe("list", emptyMap(), RecipeClass.B)
+        assertTrue(executor(FakeDevice(), registry=listOf(list)).run(list.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertTrue(RecipeImport.validate(json("list", "")) is RecipeImport.Validation.Accepted)
+
+        val saveB = recipe("save", mapOf("name" to "stored", "script" to body), RecipeClass.B)
+        assertTrue(executor(FakeDevice(), registry=listOf(saveB)).run(saveB.name, emptyMap()).outcome is RecipeOutcome.Blocked)
+        assertTrue(RecipeImport.validate(json("save", ",\"name\":\"stored\",\"script\":\"x\"")) is RecipeImport.Validation.Rejected)
+        val saveDevice = FakeDevice(); var saveValues: Map<String, String>? = null
+        val saveC = recipe("save", mapOf("name" to "stored", "script" to body))
+        val saved = executor(saveDevice, RecipeApprovalGate { _, values -> saveValues = values; true }, registry=listOf(saveC)).run(saveC.name, emptyMap())
+        assertTrue(saved.outcome is RecipeOutcome.Verified); assertEquals("stored", saveValues!!["script_name"]); assertEquals(body, saveValues!!["web_script"])
+        assertFalse(saved.evidence.any { body in it })
+        val declinedSave = FakeDevice(); assertTrue(executor(declinedSave, RecipeApprovalGate { _, _ -> false }, registry=listOf(saveC)).run(saveC.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertNull(declinedSave.webScriptLoad("stored"))
+
+        var runValues: Map<String, String>? = null
+        val runDevice = saveDevice
+        val run = recipe("run", mapOf("name" to "stored", "url" to url))
+        val runResult = executor(runDevice, RecipeApprovalGate { _, values -> runValues = values; true }, registry=listOf(run)).run(run.name, emptyMap())
+        assertTrue(runResult.outcome is RecipeOutcome.Verified); assertEquals(body, runValues!!["web_script"]); assertEquals(url, runValues!!["web_url"])
+        assertEquals(listOf(url to body), runDevice.webEvaluateCalls)
+        assertFalse(runResult.evidence.any { body in it || "Private JS result" in it })
+        val declineRunDevice = saveDeviceForTest(body)
+        assertTrue(executor(declineRunDevice, RecipeApprovalGate { _, _ -> false }, registry=listOf(run)).run(run.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declineRunDevice.webEvaluateCalls.isEmpty())
+        var asked = false
+        val missingDevice = FakeDevice()
+        val missing = recipe("run", mapOf("name" to "missing", "url" to url))
+        assertTrue(executor(missingDevice, RecipeApprovalGate { _, _ -> asked = true; true }, registry=listOf(missing)).run(missing.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertFalse(asked)
+        val refusalDevice = saveDeviceForTest(body).apply { webModeRefusals[url] = "blocked by site mode" }
+        assertTrue(executor(refusalDevice, RecipeApprovalGate { _, _ -> asked = true; true }, registry=listOf(run)).run(run.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertFalse(asked)
+        val delete = recipe("delete", mapOf("name" to "stored"))
+        val delDevice = saveDeviceForTest(body)
+        assertTrue(executor(delDevice, RecipeApprovalGate { _, values -> assertEquals("stored", values["script_name"]); true }, registry=listOf(delete)).run(delete.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertNull(delDevice.webScriptLoad("stored"))
+        val declinedDelete = saveDeviceForTest(body)
+        assertTrue(executor(declinedDelete, RecipeApprovalGate { _, _ -> false }, registry=listOf(delete)).run(delete.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertEquals(body, declinedDelete.webScriptLoad("stored"))
+    }
+
+    @Test fun siteCommandsArePerHostAndAlwaysApprovedBeforeTheirWebAction() = runBlocking {
+        fun recipe(action: String, fields: Map<String, String>, cls: RecipeClass = RecipeClass.C) = Recipe(
+            name="site-command-test", version=1, title="Site command", recipeClass=cls, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=cls == RecipeClass.C, approvalPerAction=cls == RecipeClass.C, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("web_site_command", mapOf("action" to action) + fields)), verify=listOf(RecipeVerify("manual", "done")))
+        val url = "https://example.com/path"; val script = "document.title + 'site private'"
+        val list = recipe("list", emptyMap(), RecipeClass.B)
+        assertTrue(executor(FakeDevice(), registry=listOf(list)).run(list.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        val listImport = """{"name":"site-command-list","version":1,"title":"Site command list","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"web_site_command":{"action":"list"}}],"verify":[{"manual":"done"}]}"""
+        assertTrue(RecipeImport.validate(listImport) is RecipeImport.Validation.Accepted)
+        val addFields = mapOf("host" to "example.com", "name" to "home", "kind" to "url", "target" to "https://example.com/")
+        val addB = recipe("add", addFields, RecipeClass.B)
+        assertTrue(executor(FakeDevice(), registry=listOf(addB)).run(addB.name, emptyMap()).outcome is RecipeOutcome.Blocked)
+        val importJson = """{"name":"site-command-test","version":1,"title":"Site command","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"web_site_command":{"action":"add","host":"example.com","name":"home","kind":"url","target":"https://example.com/"}}],"verify":[{"manual":"done"}]}"""
+        assertTrue(RecipeImport.validate(importJson) is RecipeImport.Validation.Rejected)
+        val addDevice = FakeDevice(); var addApproval: Map<String, String>? = null
+        val add = recipe("add", addFields)
+        assertTrue(executor(addDevice, RecipeApprovalGate { _, values -> addApproval = values; true }, registry=listOf(add)).run(add.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals("https://example.com/", addApproval!!["site_command_target"])
+        val declinedAdd = FakeDevice(); assertTrue(executor(declinedAdd, RecipeApprovalGate { _, _ -> false }, registry=listOf(add)).run(add.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declinedAdd.webSiteCommandCalls.isEmpty())
+
+        val urlDevice = FakeDevice().apply { WebScripts.addSiteCommand(webRoot, "example.com", "home", "url", "https://example.com/") }
+        var exact: Map<String, String>? = null
+        val runUrl = recipe("run", mapOf("host" to "example.com", "name" to "home"))
+        val urlResult = executor(urlDevice, RecipeApprovalGate { _, values -> exact = values; true }, registry=listOf(runUrl)).run(runUrl.name, emptyMap())
+        assertTrue(urlResult.outcome is RecipeOutcome.Verified); assertEquals(listOf("https://example.com/"), urlDevice.webCaptureCalls)
+        assertEquals("url", exact!!["site_command_kind"]); assertFalse(exact!!.containsKey("web_script"))
+        val scriptDevice = FakeDevice().apply { WebScripts.saveScript(webRoot, "saved", script); WebScripts.addSiteCommand(webRoot, "example.com", "page", "script", "saved") }
+        val runScript = recipe("run", mapOf("host" to "example.com", "name" to "page", "url" to url))
+        val scriptResult = executor(scriptDevice, RecipeApprovalGate { _, values -> exact = values; true }, registry=listOf(runScript)).run(runScript.name, emptyMap())
+        assertTrue(scriptResult.outcome is RecipeOutcome.Verified); assertEquals(listOf(url to script), scriptDevice.webEvaluateCalls)
+        assertEquals(script, exact!!["web_script"]); assertEquals(url, exact!!["web_url"])
+        assertEquals("example.com", exact!!["site_host"]); assertEquals("page", exact!!["site_command"])
+        assertFalse(scriptResult.evidence.any { script in it || "Private JS result" in it })
+        var asked = false
+        val missingScriptDevice = FakeDevice().apply { WebScripts.addSiteCommand(webRoot, "example.com", "page", "script", "missing") }
+        assertTrue(executor(missingScriptDevice, RecipeApprovalGate { _, _ -> asked = true; true }, registry=listOf(runScript)).run(runScript.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertFalse(asked)
+        val declineDevice = FakeDevice().apply { WebScripts.addSiteCommand(webRoot, "example.com", "home", "url", "https://example.com/") }
+        assertTrue(executor(declineDevice, RecipeApprovalGate { _, _ -> false }, registry=listOf(runUrl)).run(runUrl.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declineDevice.webCaptureCalls.isEmpty())
+        asked = false
+        val missingDevice = FakeDevice()
+        assertTrue(executor(missingDevice, RecipeApprovalGate { _, _ -> asked = true; true }, registry=listOf(runUrl)).run(runUrl.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertFalse(asked)
+        val refused = FakeDevice().apply { WebScripts.addSiteCommand(webRoot, "example.com", "home", "url", "https://example.com/"); webModeRefusals["https://example.com/"] = "blocked" }
+        assertTrue(executor(refused, RecipeApprovalGate { _, _ -> asked = true; true }, registry=listOf(runUrl)).run(runUrl.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertFalse(asked)
+        val remove = recipe("remove", mapOf("host" to "example.com", "name" to "home"))
+        val removeDevice = FakeDevice().apply { WebScripts.addSiteCommand(webRoot, "example.com", "home", "url", "https://example.com/") }
+        assertTrue(executor(removeDevice, RecipeApprovalGate { _, _ -> true }, registry=listOf(remove)).run(remove.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertNull(removeDevice.webSiteCommandLookup("example.com", "home"))
+        val declineRemove = FakeDevice().apply { WebScripts.addSiteCommand(webRoot, "example.com", "home", "url", "https://example.com/") }
+        assertTrue(executor(declineRemove, RecipeApprovalGate { _, _ -> false }, registry=listOf(remove)).run(remove.name, emptyMap()).outcome is RecipeOutcome.Declined)
+        assertTrue(declineRemove.webSiteCommandLookup("example.com", "home") != null)
+    }
+
+    private fun saveDeviceForTest(script: String): FakeDevice = FakeDevice().also {
+        it.webScript(mapOf("action" to "save", "name" to "stored", "script" to script))
+    }
+
+    @Test fun bundledScriptStepsVerifyAndDoNotLogInput() = runBlocking {
+        fun scriptRecipe(script: String, input: String?) = Recipe(
+            name="bundled-script-test", version=1, title="Bundled script", recipeClass=RecipeClass.B, status=RecipeStatus.DRAFT,
+            idempotency=RecipeIdempotency.SAFE_TO_REPEAT, onFailure=RecipeOnFailure.ESCALATE,
+            approvalRequired=false, approvalPerAction=false, inputs=emptyList(), source="imported",
+            steps=listOf(RecipeStep("run_bundled_script", buildMap { put("script", script); if (input != null) put("input", input) })),
+            verify=listOf(RecipeVerify("manual", "done")))
+        val input = "private script input"
+        val echo = scriptRecipe("echo_input", input)
+        val echoResult = executor(FakeDevice(), registry=listOf(echo)).run(echo.name, emptyMap())
+        assertTrue(echoResult.outcome is RecipeOutcome.Verified)
+        assertTrue(echoResult.outcome.message.contains(input))
+        assertFalse(echoResult.evidence.any { input in it })
+        val sum = scriptRecipe("sum_to", "10")
+        assertTrue(executor(FakeDevice(), registry=listOf(sum)).run(sum.name, emptyMap()).outcome.message.contains("55"))
+
+        fun importJson(type: String, fields: String, cls: String = "B", approved: Boolean = false) = """{"name":"bundle-check","version":1,"title":"Bundle","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approved,"per_action":$approved},"inputs":{},"steps":[{"$type":$fields}],"verify":[{"manual":"done"}]}"""
+        assertTrue(RecipeImport.validate(importJson("run_bundled_script", "{\"script\":\"unknown\"}")) is RecipeImport.Validation.Rejected)
+        val badProfileImport = RecipeImport.validate(importJson("profile_edit", "{\"field\":\"unknown\",\"value\":\"x\"}", "C", true))
+        assertTrue(badProfileImport is RecipeImport.Validation.Rejected)
+        assertTrue((badProfileImport as RecipeImport.Validation.Rejected).errors.any { "profile_edit field is not allowlisted" in it })
     }
 }

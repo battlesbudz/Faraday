@@ -55,11 +55,54 @@ class RecipeAccessibilityService : DroidMcpAccessibilityService()
 class MainScreenRecipeDevice(
     private val context: Context,
     private val diagnostics: (String) -> Unit = {},
+    private val subAgents: com.battlesbudz.jarvis.v2.agents.SubAgentRegistry? = null,
 ) : RecipeDevice, AutoCloseable {
     private val phoneLocal = PhoneLocalControls(context)
     private val launchApp = LaunchAppTool(context)
     private val openDeepLink = OpenDeepLinkTool(context)
     private val globalAction = GlobalActionTool(context)
+
+    override fun spawnAgent(fields: Map<String, String>): FileVerbResult = SpawnAgentVerb.spawn(subAgents, fields)
+
+    override suspend fun webCapture(url: String): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        WebVerbs.modeRefusal(root, url)?.let { return FileVerbResult(false, it) }
+        val r = com.battlesbudz.jarvis.v2.web.HiddenBrowser.read(context, url)
+        return WebVerbs.captureMessage(WebVerbs.PageResult(r.ok, r.title, r.text, r.finalUrl, r.host, r.error))
+    }
+    override suspend fun webEvaluateJs(url: String, script: String): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        WebVerbs.modeRefusal(root, url)?.let { return FileVerbResult(false, it) }
+        val r = com.battlesbudz.jarvis.v2.web.HiddenBrowser.evaluate(context, url, script)
+        return WebVerbs.evaluateMessage(WebVerbs.PageResult(r.ok, r.title, r.text, r.finalUrl, r.host, r.error))
+    }
+    override fun webSiteMode(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        val host = fields["host"].orEmpty().lowercase()
+        return if (fields["action"] == "get") WebVerbs.getSiteMode(root, host)
+        else WebVerbs.setSiteMode(root, host, fields["mode"].orEmpty())
+    }
+    override fun webScript(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        return when (fields["action"]) {
+            "save" -> WebScripts.saveScript(root, fields["name"].orEmpty(), fields["script"].orEmpty())
+            "list" -> WebScripts.listScripts(root)
+            "delete" -> WebScripts.deleteScript(root, fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_script device action.")
+        }
+    }
+    override fun webScriptLoad(name: String): String? = WebScripts.loadScript(phoneLocal.workspaceRootFile(), name)
+    override fun webSiteCommand(fields: Map<String, String>): FileVerbResult {
+        val root = phoneLocal.workspaceRootFile()
+        return when (fields["action"]) {
+            "list" -> WebScripts.listSiteCommands(root, fields["host"])
+            "add" -> WebScripts.addSiteCommand(root, fields["host"].orEmpty().lowercase(), fields["name"].orEmpty(), fields["kind"].orEmpty(), fields["target"].orEmpty())
+            "remove" -> WebScripts.removeSiteCommand(root, fields["host"].orEmpty().lowercase(), fields["name"].orEmpty())
+            else -> FileVerbResult(false, "Unsupported web_site_command device action.")
+        }
+    }
+    override fun webSiteCommandLookup(host: String, name: String): WebScripts.SiteCommand? = WebScripts.lookupSiteCommand(phoneLocal.workspaceRootFile(), host, name)
+    override fun webModeRefusal(url: String): String? = WebVerbs.modeRefusal(phoneLocal.workspaceRootFile(), url)
 
     private fun service(): DroidMcpAccessibilityService? = AccessibilityServiceHolder.service
 
@@ -218,6 +261,60 @@ class MainScreenRecipeDevice(
             when(action){"set_text"->b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,args["text_value"]);"set_selection"->{b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT,args["selection_start"]!!.toInt());b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT,args["selection_end"]!!.toInt())};"set_progress"->b.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE,args["progress_value"]!!.toFloat());"move_window"->{b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVE_WINDOW_X,args["x"]!!.toInt());b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVE_WINDOW_Y,args["y"]!!.toInt())};"next_at_movement_granularity","previous_at_movement_granularity"->b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT,AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER)}
             node.performAction(id,b)
         } finally { node.recycle() }
+    }
+
+    override suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult {
+        val initial = findLive { SetWheelVerb.isWheelClass(it.className) && (text == null || it.text == text) && (viewId == null || it.viewId == viewId) }
+            ?: return FileVerbResult(false, "Picker wheel target was not found on the live screen.")
+        val initialRecipe = try { initial.toRecipeNode() } catch (_: RuntimeException) {
+            initial.recycle()
+            return FileVerbResult(false, "Picker wheel target could not be read on the live screen.")
+        }
+        if (!SetWheelVerb.isWheelClass(initialRecipe.className)) {
+            initial.recycle()
+            return FileVerbResult(false, "Target node class '${initialRecipe.className}' is not a NumberPicker wheel.")
+        }
+        val identityClass = initialRecipe.className
+        val identityBounds = initialRecipe.bounds
+        val identityViewId = initialRecipe.viewId
+        if (identityViewId.isNullOrBlank() && identityBounds == null) {
+            initial.recycle()
+            return FileVerbResult(false, "Picker wheel has no stable view ID or bounds for safe step-by-step tracking.")
+        }
+        val initialRange = if (Build.VERSION.SDK_INT >= 19) initial.rangeInfo else null
+        if (initialRange == null) {
+            initial.recycle()
+            return FileVerbResult(false, "NumberPicker wheel exposes no range info; it cannot be set deterministically.")
+        }
+        val plan = SetWheelVerb.plan(initialRange.current.toInt(), initialRange.min.toInt(), initialRange.max.toInt(), value)
+        initial.recycle()
+        if (plan is SetWheelVerb.Plan.Refused) return FileVerbResult(false, plan.reason)
+        plan as SetWheelVerb.Plan.Steps
+        val action = if (plan.direction == "scroll_forward") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        var moved = 0
+        repeat(plan.count) {
+            val live = findLive { candidate ->
+                if (!SetWheelVerb.isWheelClass(candidate.className)) false
+                else if (!identityViewId.isNullOrBlank()) candidate.viewId == identityViewId
+                else candidate.className == identityClass && candidate.bounds == identityBounds
+            } ?: return FileVerbResult(false, "Picker wheel disappeared after $moved of ${plan.count} steps; the value may be part-way.")
+            val accepted = try { live.performAction(action) } catch (_: RuntimeException) { false } finally { live.recycle() }
+            if (!accepted)
+                return FileVerbResult(false, "Picker wheel stopped after $moved of ${plan.count} steps; the value may be part-way.")
+            moved++
+        }
+        val finalNode = findLive { candidate ->
+            if (!SetWheelVerb.isWheelClass(candidate.className)) false
+            else if (!identityViewId.isNullOrBlank()) candidate.viewId == identityViewId
+            else candidate.className == identityClass && candidate.bounds == identityBounds
+        } ?: return FileVerbResult(false, "Picker wheel disappeared before readback after $moved steps; the value may be part-way.")
+        val actual = try {
+            if (Build.VERSION.SDK_INT >= 19) finalNode.rangeInfo?.current?.toInt() else null
+        } finally { finalNode.recycle() }
+        if (actual == null) return FileVerbResult(false, "Picker wheel range info was unavailable for readback after $moved steps.")
+        if (actual != value) return FileVerbResult(false, "Picker wheel read back $actual after setting target $value.")
+        return FileVerbResult(true, if (plan.count == 0) "Wheel was already set to $value and read back." else "Wheel set to $value and read back.")
     }
 
     override suspend fun globalAction(action:String):Boolean {
@@ -481,6 +578,13 @@ class MainScreenRecipeDevice(
 
     // -- phone-local controls (shared readback implementation) ---------------
 
+    override fun readWorkspaceFile(path: String): FileVerbResult = phoneLocal.readWorkspaceFile(path)
+    override fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult = phoneLocal.writeWorkspaceFile(path, text, append)
+    override fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = phoneLocal.searchWorkspaceFiles(query, subPath)
+    override fun editProfile(field: String, value: String): FileVerbResult = phoneLocal.editProfile(field, value)
+    override fun shareWorkspaceFile(path: String, packageName: String?): Boolean = phoneLocal.shareWorkspaceFile(path, packageName)
+    override fun brightnessLevel(): Int? = phoneLocal.brightnessLevel()
+    override fun setVolumeLevel(level: Int): Boolean = phoneLocal.setVolumeLevel(level)
     override fun torchState(): Boolean? = phoneLocal.torchState()
     override fun torch(state: String): TorchResult = phoneLocal.torch(state)
     override fun volumeLevel(): Int? = phoneLocal.volumeLevel()

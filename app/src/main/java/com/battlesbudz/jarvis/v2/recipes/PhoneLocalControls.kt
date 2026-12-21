@@ -10,6 +10,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.core.content.FileProvider
+import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
@@ -71,6 +73,12 @@ class PhoneLocalControls(private val context: Context) : AutoCloseable {
     fun volumeLevel(): Int? = audio()?.getStreamVolume(AudioManager.STREAM_MUSIC)
     fun volumeMax(): Int? = audio()?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
 
+    fun setVolumeLevel(level: Int): Boolean {
+        val manager = audio() ?: return false
+        val max = manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        return runCatching { manager.setStreamVolume(AudioManager.STREAM_MUSIC, level.coerceIn(0, max), 0); true }.getOrDefault(false)
+    }
+
     fun volumeStep(direction: String): Boolean {
         val manager = audio() ?: return false
         val adjustment = if (direction == "up") AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
@@ -94,6 +102,58 @@ class PhoneLocalControls(private val context: Context) : AutoCloseable {
         }.getOrNull()?.let { (it * 100 / 255.0).roundToInt() }
         return BrightnessResult(dispatched, readback, writeSettingsGranted = true)
     }
+
+    fun brightnessLevel(): Int? = runCatching {
+        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+    }.getOrNull()?.let { (it * 100 / 255.0).roundToInt() }
+
+    // This mirrors SandboxStore.workspaceDir; it is the only root these verbs may touch.
+    private fun workspaceRoot(): File = File(context.filesDir, "sandbox/workspace")
+
+    fun workspaceRootFile(): File = workspaceRoot().also { it.mkdirs() }
+
+    fun readWorkspaceFile(path: String): FileVerbResult {
+        val root = workspaceRoot(); root.mkdirs()
+        return WorkspaceFiles.read(root, path)
+    }
+
+    fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult {
+        val root = workspaceRoot(); root.mkdirs()
+        return WorkspaceFiles.write(root, path, text, append)
+    }
+
+    fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult {
+        val root = workspaceRoot(); root.mkdirs()
+        return WorkspaceFiles.search(root, query, subPath)
+    }
+
+    fun editProfile(field: String, value: String): FileVerbResult {
+        val root = workspaceRoot(); root.mkdirs()
+        return ProfileStore.edit(root, field, value)
+    }
+
+    fun shareWorkspaceFile(path: String, packageName: String?): Boolean = try {
+        val root = workspaceRoot()
+        val source = WorkspaceFiles.resolve(root, path) ?: return false
+        if (WorkspaceFiles.isSecretName(path) || WorkspaceFiles.isSecretName(source.relativeTo(root.canonicalFile).path) || !source.isFile) return false
+        val exports = File(context.cacheDir, "code-exports")
+        if (!exports.mkdirs() && !exports.isDirectory) return false
+        val copy = File(exports, source.name)
+        source.copyTo(copy, overwrite = true)
+        val uri = FileProvider.getUriForFile(context, context.packageName + ".code-exports", copy)
+        val mime = when (source.extension.lowercase()) {
+            "txt", "md", "log", "json" -> "text/plain"
+            "png", "jpg", "jpeg" -> "image/*"
+            "pdf" -> "application/pdf"
+            else -> "*/*"
+        }
+        val send = Intent(Intent.ACTION_SEND).setType(mime)
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (packageName != null) send.setPackage(packageName)
+        context.startActivity(if (packageName == null) Intent.createChooser(send, "Share file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else send)
+        true
+    } catch (_: Exception) { false }
 
     fun media(command: String): Boolean {
         val manager = audio() ?: return false

@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.battlesbudz.jarvis.v2.actions.VerbCatalog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -26,7 +27,7 @@ import kotlin.concurrent.thread
  * skipping Gemma while primitives are proven on the main screen. Gemma
  * later picks recipe+slots in-process through the same executor.
  *
- * The door is recipe-shaped only. It never exposes generic droid-mcp
+ * The recipe write path is recipe-shaped only. It never exposes generic droid-mcp
  * tools, shell, or arbitrary intents: every request names a registry
  * recipe and fills its declared slots, and the executor's fences and
  * class A/B/C gates (class C exact recipient + exact text approval on
@@ -41,6 +42,9 @@ import kotlin.concurrent.thread
  *   GET /health   -> {"result":"ok","accessibility_connected":true,
  *                     "accessibility_enabled":true,...}
  *   GET /recipes  -> {"result":"ok","recipes":[...]}
+ *   GET /verbs    -> progressive verb catalog summary
+ *   GET /verbs/<category> -> category verb list
+ *   GET /verbs/verb/<name> -> one full verb entry
  *   POST /browser/read {"url":"https://example.com/"}
  *     -> {"result":"ok","title":"...","text":"...",
  *         "final_url":"...","host":"virtual_display"}
@@ -126,14 +130,26 @@ class RecipeDoorHandler(
                     .put("recipe_entries", recipeEntries())
                     .toString())
                 method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
+                method == "GET" && path == "/verbs" -> Reply(200, VerbCatalog.summaryJson())
+                method == "GET" && path.startsWith("/verbs/verb/") -> {
+                    val name = path.removePrefix("/verbs/verb/")
+                    VerbCatalog.detailJson(name)?.let { Reply(200, it) }
+                        ?: Reply(404, errorJson("unknown_verb", "Unknown verb '$name'. See GET /verbs for the catalog."))
+                }
+                method == "GET" && path.startsWith("/verbs/") -> {
+                    val category = path.removePrefix("/verbs/")
+                    VerbCatalog.categoryJson(category)?.let { Reply(200, it) }
+                        ?: Reply(404, errorJson("unknown_category", "Unknown category '$category'. Valid categories: " +
+                            VerbCatalog.categories().joinToString { it.category.wireName } + "."))
+                }
                 method == "POST" && path == "/recipes/import" -> importRecipe(body)
                 method == "POST" && path == "/browser/read" -> browserRead(body)
                 method == "POST" && path == "/recipe" -> runRecipe(body)
                 method == "POST" && path == "/recipe/cancel" -> cancelRecipes()
-                else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, POST /recipe/cancel, POST /recipes/import, or POST /browser/read."))
+                else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, GET /verbs, GET /verbs/<category>, GET /verbs/verb/<name>, POST /recipe, POST /recipe/cancel, POST /recipes/import, or POST /browser/read."))
             }
         } catch (failure: Throwable) {
-            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            if (failure is CancellationException) throw failure
             runCatching { diagnostics("Recipe door rejected unexpected failure=${failure.javaClass.simpleName} path=$path") }
             return Reply(400, errorJson("malformed_request",
                 "Malformed request rejected: ${failure.javaClass.simpleName}; nothing ran and the door is still up."))

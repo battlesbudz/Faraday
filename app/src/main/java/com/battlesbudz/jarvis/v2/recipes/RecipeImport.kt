@@ -17,9 +17,12 @@ object RecipeImport {
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
-        "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+        "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event", "repeat_until",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+        "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command",
+        "ask_user", "handle_obstacle", "end_not_done",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button", "spotify-playlist-deeplink")
 
@@ -189,6 +192,16 @@ object RecipeImport {
                     }
                     if (action == "set_text" && step.fields["text_value"] == null) errors += "step $index: node_action set_text needs text_value"
                 }
+                "set_wheel" -> {
+                    if (listOf("text", "target_text", "view_id").none { !step.fields[it].isNullOrBlank() })
+                        errors += "step $index: set_wheel needs text, target_text, or view_id"
+                    step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: set_wheel surface has invalid package syntax" }
+                    val raw = step.fields["value"]
+                    val valid = if (raw != null && Regex("\\{[a-z][a-z0-9_]*}").matches(raw))
+                        parsed.input(raw.substring(1, raw.length - 1))?.type == RecipeInputType.INTEGER
+                    else raw?.toIntOrNull() != null
+                    if (!valid) errors += "step $index: set_wheel value must be an integer literal or declared INTEGER input"
+                }
                 "global_action" -> if (step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center")) errors += "step $index: global_action unknown action"
                 "gesture" -> {
                     val duration = step.fields["duration_ms"]?.toLongOrNull()
@@ -203,6 +216,51 @@ object RecipeImport {
                 "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")) errors += "step $index: press_key key is unsupported"
                 "wait_for" -> { val t=step.fields["text"]; val ms=step.fields["timeout_ms"]?.toLongOrNull(); if(t.isNullOrBlank() || ms==null || ms !in 0..30000) errors += "step $index: wait_for needs text and timeout_ms 0..30000" }
                 "share_text" -> { if(step.fields["text"].isNullOrBlank()) errors += "step $index: share_text needs non-blank text"; step.fields["package"]?.let { if(!allowedPackageValue(parsed,it,emptySet())) errors += "step $index: share_text package invalid"; if(it in RecipeFences.SEND_SURFACES && (parsed.recipeClass!=RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)) errors += "step $index: sharing to a messaging surface requires class C per-action approval" } }
+                "read_file", "write_file", "share_file" -> {
+                    val path = step.fields["path"]
+                    if (path.isNullOrBlank()) errors += "step $index: ${step.type} needs a non-blank path"
+                    val literal = path?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+                    if (literal != null && (WorkspaceFiles.isSecretName(literal) || literal.startsWith("/") || literal.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(literal) || literal.split('/').any { it == ".." }))
+                        errors += "step $index: ${step.type} path is not allowed"
+                    if (step.type == "write_file" && (step.fields["text"] == null || step.fields["text"]!!.length > WorkspaceFiles.MAX_WRITE_CHARS))
+                        errors += "step $index: write_file needs text up to ${WorkspaceFiles.MAX_WRITE_CHARS} characters"
+                    if (step.type == "share_file") step.fields["package"]?.let { if (!it.startsWith("{") && !RecipeFences.validPackageName(it)) errors += "step $index: share_file package invalid" }
+                }
+                "search_files" -> {
+                    val query = step.fields["query"]
+                    if (query.isNullOrBlank() || query.length > 200) errors += "step $index: search_files needs a non-blank query up to 200 characters"
+                    val subPath = step.fields["path"]?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+                    if (subPath != null && (WorkspaceFiles.isSecretName(subPath) || subPath.startsWith("/") || subPath.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(subPath) || subPath.split('/').any { it == ".." })) errors += "step $index: search_files path is not allowed"
+                }
+                "settings_set" -> {
+                    val setting = step.fields["setting"]
+                    if (setting.isNullOrBlank() || (!setting.startsWith("{") && setting !in FaradaySettings.NAMES)) errors += "step $index: settings_set setting is not allowlisted"
+                    if (step.fields["value"] == null) errors += "step $index: settings_set needs a value"
+                }
+                "profile_edit" -> {
+                    val field = step.fields["field"]
+                    val value = step.fields["value"]
+                    if (field.isNullOrBlank() || value == null) errors += "step $index: profile_edit needs field and value"
+                    else ProfileStore.validate(field, value).forEach { errors += "step $index: profile_edit $it" }
+                }
+                "spawn_agent" -> SpawnAgentVerb.validate(step.fields)
+                    .forEach { errors += "step $index: spawn_agent $it" }
+                "web_capture" -> WebVerbs.validateCapture(step.fields).forEach { errors += "step $index: $it" }
+                "web_evaluate_js" -> WebVerbs.validateEvaluate(step.fields).forEach { errors += "step $index: $it" }
+                "web_site_mode" -> WebVerbs.validateSiteMode(step.fields).forEach { errors += "step $index: $it" }
+                "web_script" -> WebScripts.validateScript(step.fields).forEach { errors += "step $index: $it" }
+                "web_site_command" -> WebScripts.validateSiteCommand(step.fields).forEach { errors += "step $index: $it" }
+                "run_bundled_script" -> {
+                    val script = step.fields["script"]
+                    if (script.isNullOrBlank()) errors += "step $index: run_bundled_script needs script"
+                    else BundledScripts.validate(script, step.fields["input"]).forEach { errors += "step $index: run_bundled_script $it" }
+                }
+                "ask_user" -> ControlVerbs.validateAskUser(step.fields["question"], step.fields["options"])
+                    .forEach { errors += "step $index: $it" }
+                "handle_obstacle" -> ControlVerbs.validateHandleObstacle(step.fields["obstacle"], step.fields["strategy"])
+                    .forEach { errors += "step $index: $it" }
+                "end_not_done" -> ControlVerbs.validateEndNotDone(step.fields["reason"])
+                    .forEach { errors += "step $index: $it" }
                 "calendar_event" -> if(step.fields["title"].isNullOrBlank() || step.fields["begin_ms"]?.toLongOrNull()==null) errors += "step $index: calendar_event needs title and begin_ms"
                 "dial" -> if(step.fields["number"].isNullOrBlank() || !step.fields["number"].orEmpty().matches(Regex("[0-9+*#]+"))) errors += "step $index: dial number accepts only 0-9+*#"
                 "compose_email" -> if(listOf("to","subject","body").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: compose_email needs to, subject, or body"
@@ -213,6 +271,16 @@ object RecipeImport {
                     !parsed.approvalRequired || !parsed.approvalPerAction))
                 errors += "step $index: send_message requires class C and required per-action approval"
         }
+        val perAction = parsed.steps.filter { step ->
+            val action = step.fields["action"].orEmpty()
+            step.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent", "web_evaluate_js") ||
+                (step.type == "web_site_mode" && (action == "set" || Regex("^\\{[a-z][a-z0-9_]*}$").matches(action))) ||
+                (step.type == "web_script" && (action in setOf("save", "run", "delete") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(action))) ||
+                (step.type == "web_site_command" && (action in setOf("add", "remove", "run") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(action)))
+        }
+        if (perAction.isNotEmpty() &&
+            (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction))
+            parsed.steps.forEachIndexed { index, step -> if (step in perAction) errors += "step $index: ${step.type} requires class C per-action approval" }
         if (parsed.steps.any { it.type == "send_message" } && parsed.recipeClass != RecipeClass.C)
             errors += "send_message recipes must be class C with required per-action approval"
         if (parsed.steps.any { it.type == "send_message" }) {

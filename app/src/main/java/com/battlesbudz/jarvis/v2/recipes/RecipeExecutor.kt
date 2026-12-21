@@ -78,6 +78,8 @@ interface RecipeDevice {
     suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean = false
     suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean = false
     suspend fun nodeAction(action: String, text: String?, viewId: String?, args: Map<String, String>): Boolean = false
+    suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult =
+        FileVerbResult(false, "Setting a picker wheel is not available on this device route.")
     suspend fun globalAction(action: String): Boolean = false
     /** paths grammar: strokes separated by ';', points by '>', each point "x,y" in percent coordinates 0..100. */
     suspend fun gesturePercent(paths: String, durationMs: Long): Boolean = false
@@ -99,6 +101,22 @@ interface RecipeDevice {
     fun goHome(): Boolean
     fun mainForegroundPackage(): String?
     fun launcherPackage(): String?
+    fun readWorkspaceFile(path: String): FileVerbResult = FileVerbResult(false, "File reading is not available on this device route.")
+    fun writeWorkspaceFile(path: String, text: String, append: Boolean): FileVerbResult = FileVerbResult(false, "File writing is not available on this device route.")
+    fun searchWorkspaceFiles(query: String, subPath: String?): FileVerbResult = FileVerbResult(false, "File search is not available on this device route.")
+    fun editProfile(field: String, value: String): FileVerbResult = FileVerbResult(false, "Profile editing is not available on this device route.")
+    fun spawnAgent(fields: Map<String, String>): FileVerbResult = FileVerbResult(false, "Sub-agent spawning is not available on this device route.")
+    suspend fun webCapture(url: String): FileVerbResult = FileVerbResult(false, "Web capture is not available on this device route.")
+    suspend fun webEvaluateJs(url: String, script: String): FileVerbResult = FileVerbResult(false, "JavaScript evaluation is not available on this device route.")
+    fun webSiteMode(fields: Map<String, String>): FileVerbResult = FileVerbResult(false, "Site mode is not available on this device route.")
+    fun webScript(fields: Map<String, String>): FileVerbResult = FileVerbResult(false, "Saved scripts are not available on this device route.")
+    fun webScriptLoad(name: String): String? = null
+    fun webSiteCommand(fields: Map<String, String>): FileVerbResult = FileVerbResult(false, "Site commands are not available on this device route.")
+    fun webSiteCommandLookup(host: String, name: String): WebScripts.SiteCommand? = null
+    fun webModeRefusal(url: String): String? = null
+    fun shareWorkspaceFile(path: String, packageName: String?): Boolean = false
+    fun brightnessLevel(): Int? = null
+    fun setVolumeLevel(level: Int): Boolean = false
 }
 
 /** Class C gate: Battles approves the exact recipient and exact text, every time. */
@@ -142,6 +160,7 @@ class RecipeExecutor(
     private val registry: List<Recipe> = RecipeRegistry.all,
 ) {
     private val evidence = mutableListOf<String>()
+    private var contentOutcome = false
 
     internal companion object {
         /** Imported step dispatch cases; kept equal to the validator and import boundary sets. */
@@ -152,9 +171,12 @@ class RecipeExecutor(
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity", "click_if_present", "drag_element",
-            "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+            "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event", "repeat_until",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
+            "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+            "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command",
+            "ask_user", "handle_obstacle", "end_not_done",
         )
         /** Spotify chrome/chip labels that are never a search result row. */
         val SPOTIFY_CHROME_TEXTS = setOf(
@@ -179,32 +201,60 @@ class RecipeExecutor(
     suspend fun run(name: String, slots: Map<String, String>): RecipeRunResult {
         evidence.clear()
         device.onRecipeStarting()
+        contentOutcome = false
         val recipe = registry.firstOrNull { it.name == name }
             ?: return finish(RecipeOutcome.Failed(
                 "Unknown recipe '$name'. Known recipes: ${registry.joinToString { it.name }}."))
         if (recipe.status == RecipeStatus.BROKEN)
             return finish(RecipeOutcome.Blocked("Recipe ${recipe.name} is marked broken and is not offered."))
+        if (recipe.steps.any { it.type == "web_evaluate_js" } && recipe.recipeClass != RecipeClass.C)
+            return finish(RecipeOutcome.Blocked("web_evaluate_js requires class C per-action approval."))
+        if (recipe.steps.any { it.type == "web_site_mode" && it.fields["action"] == "set" } && recipe.recipeClass != RecipeClass.C)
+            return finish(RecipeOutcome.Blocked("web_site_mode requires class C per-action approval."))
+        if (recipe.steps.any { it.type == "web_script" && (it.fields["action"] in setOf("save", "run", "delete") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(it.fields["action"].orEmpty())) } && recipe.recipeClass != RecipeClass.C)
+            return finish(RecipeOutcome.Blocked("web_script requires class C per-action approval."))
+        if (recipe.steps.any { it.type == "web_site_command" && (it.fields["action"] in setOf("add", "remove", "run") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(it.fields["action"].orEmpty())) } && recipe.recipeClass != RecipeClass.C)
+            return finish(RecipeOutcome.Blocked("web_site_command requires class C per-action approval."))
         val validated = try {
-        val recipeErrors = RecipeValidator.validate(recipe)
-        val badAction = recipe.steps.firstOrNull { step ->
+            val recipeErrors = RecipeValidator.validate(recipe)
+            val badAction = recipe.steps.firstOrNull { step ->
             (step.type == "node_action" && step.fields["action"] !in NODE_ACTIONS) ||
                 (step.type == "global_action" && step.fields["action"] !in GLOBAL_ACTIONS) ||
                 (step.type == "press_key" && step.fields["key"] !in PRESS_KEYS)
         }
-        if (badAction != null) return finish(RecipeOutcome.Blocked("Unknown ${badAction.type} action/key; nothing ran."))
-        if (recipeErrors.isNotEmpty())
-            return finish(RecipeOutcome.Failed("Recipe ${recipe.name} failed validation: $recipeErrors"))
-        when (val result = RecipeInputs.validate(recipe, slots)) {
-            is RecipeInputValidation.Rejected -> return finish(RecipeOutcome.Failed(result.reason))
-            is RecipeInputValidation.Valid -> result
-        }
+            if (badAction != null) return finish(RecipeOutcome.Blocked("Unknown ${badAction.type} action/key; nothing ran."))
+            if (recipeErrors.isNotEmpty())
+                return finish(RecipeOutcome.Failed("Recipe ${recipe.name} failed validation: $recipeErrors"))
+            when (val result = RecipeInputs.validate(recipe, slots)) {
+                is RecipeInputValidation.Rejected -> return finish(RecipeOutcome.Failed(result.reason))
+                is RecipeInputValidation.Valid -> result
+            }
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
             return finish(RecipeOutcome.Failed("Recipe ${recipe.name} stopped: malformed/internal error ${failure.javaClass.simpleName}; nothing ran."))
         }
         val values = validated.values
+        val hiddenSlots = recipe.steps.flatMap { step ->
+            val fields = when (step.type) {
+                "write_file" -> listOf("text")
+                "search_files" -> listOf("query")
+                "profile_edit" -> listOf("value")
+                "spawn_agent" -> listOf("title", "task")
+                "web_evaluate_js" -> listOf("script")
+                "web_script" -> listOf("script")
+                "web_site_command" -> listOf("target")
+                "run_bundled_script" -> listOf("input")
+                "ask_user" -> listOf("question", "options")
+                "handle_obstacle" -> listOf("obstacle")
+                "end_not_done" -> listOf("reason")
+                else -> emptyList()
+            }
+            fields.flatMap { key -> Regex("\\{([a-z][a-z0-9_]*)}").findAll(step.fields[key].orEmpty()).map { it.groupValues[1] }.toList() }
+        }.toSet()
+        val logValues = values.mapValues { (name, value) -> if (name in hiddenSlots) "[redacted]" else value }
+        if (recipe.steps.any { it.type in setOf("ask_user", "handle_obstacle", "end_not_done", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command") }) contentOutcome = true
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
-            "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, values)}")
+            "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, logValues)}")
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
@@ -233,7 +283,8 @@ class RecipeExecutor(
     }
 
     private fun finish(outcome: RecipeOutcome): RecipeRunResult {
-        log("outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
+        if (contentOutcome) log("outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
+        else log("outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
         return RecipeRunResult(outcome, evidence.toList())
     }
 
@@ -243,15 +294,272 @@ class RecipeExecutor(
     private suspend fun executeImported(
         recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
     ): RecipeOutcome {
-        if (recipe.steps.any { it.type == "send_message" })
+        if (recipe.steps.any { it.type == "send_message" } &&
+            recipe.steps.none { it.type in setOf("ask_user", "handle_obstacle", "end_not_done") })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
+        var terminalFileOutcome: RecipeOutcome? = null
         val slots = values + derived
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
             .replace(value) { slots[it.groupValues[1]] ?: "" }
         for ((index, step) in recipe.steps.withIndex()) {
             val fields = step.fields.mapValues { expand(it.value) }
+            when (step.type) {
+                "ask_user" -> {
+                    val question = fields["question"].orEmpty()
+                    val options = fields["options"]
+                    if (!ControlVerbs.validText(question))
+                        return RecipeOutcome.Blocked("ask_user question must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    if (options != null && !ControlVerbs.validText(options))
+                        return RecipeOutcome.Blocked("ask_user options must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    log("imported_step=$index ask_user question_length=${question.length}")
+                    return RecipeOutcome.Blocked(ControlVerbs.askUserMessage(question, options))
+                }
+                "handle_obstacle" -> {
+                    val obstacle = fields["obstacle"].orEmpty()
+                    val strategy = fields["strategy"].orEmpty()
+                    if (!ControlVerbs.validText(obstacle))
+                        return RecipeOutcome.Blocked("handle_obstacle obstacle must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    if (!ControlVerbs.validStrategy(strategy))
+                        return RecipeOutcome.Blocked("handle_obstacle strategy must be ask_user, hand_to_user, or end_not_done.")
+                    log("imported_step=$index handle_obstacle strategy=$strategy obstacle_length=${obstacle.length}")
+                    return if (strategy == "end_not_done") RecipeOutcome.Failed(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                    else RecipeOutcome.Blocked(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                }
+                "end_not_done" -> {
+                    val reason = fields["reason"].orEmpty()
+                    if (!ControlVerbs.validText(reason))
+                        return RecipeOutcome.Blocked("end_not_done reason must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    log("imported_step=$index end_not_done reason_length=${reason.length}")
+                    return RecipeOutcome.Failed(ControlVerbs.endNotDoneMessage(reason))
+                }
+            }
             val outcome = try { when (step.type) {
+                "web_capture" -> {
+                    val errors = WebVerbs.validateCapture(fields)
+                    val url = fields["url"].orEmpty()
+                    if (errors.isNotEmpty() || WebVerbs.hostOf(url) == null) return RecipeOutcome.Blocked("web_capture ${errors.joinToString().ifBlank { "url is invalid" }}")
+                    val result = device.webCapture(url)
+                    log("imported_step=$index web_capture host=${WebVerbs.hostOf(url)} ok=${result.ok} message_length=${result.message.length}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "web_evaluate_js" -> {
+                    val errors = WebVerbs.validateEvaluate(fields)
+                    val url = fields["url"].orEmpty(); val script = fields["script"].orEmpty()
+                    if (errors.isNotEmpty() || WebVerbs.hostOf(url) == null) return RecipeOutcome.Blocked("web_evaluate_js ${errors.joinToString().ifBlank { "url is invalid" }}")
+                    if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                        return RecipeOutcome.Blocked("web_evaluate_js requires class C per-action approval.")
+                    val gate = approvals ?: return RecipeOutcome.Blocked("web_evaluate_js needs an exact approval gate.")
+                    if (!gate.awaitApproval(recipe, slots + mapOf("web_url" to url, "web_script" to script)))
+                        return RecipeOutcome.Declined("Battles declined web_evaluate_js.")
+                    val result = device.webEvaluateJs(url, script)
+                    log("imported_step=$index web_evaluate_js host=${WebVerbs.hostOf(url)} script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "web_site_mode" -> {
+                    val errors = WebVerbs.validateSiteMode(fields)
+                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_site_mode ${errors.joinToString()}")
+                    val action = fields["action"].orEmpty(); val host = fields["host"].orEmpty().lowercase()
+                    if (action == "set") {
+                        if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                            return RecipeOutcome.Blocked("web_site_mode requires class C per-action approval.")
+                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_mode needs an exact approval gate.")
+                        if (!gate.awaitApproval(recipe, slots + mapOf("site_host" to host, "site_mode" to fields["mode"].orEmpty())))
+                            return RecipeOutcome.Declined("Battles declined web_site_mode.")
+                    }
+                    val result = device.webSiteMode(fields)
+                    log("imported_step=$index web_site_mode action=$action host=$host${if (action == "set") " mode=${fields["mode"]}" else ""} ok=${result.ok}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "web_script" -> {
+                    val errors = WebScripts.validateScript(fields)
+                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_script ${errors.joinToString()}")
+                    val action = fields["action"].orEmpty(); val name = fields["name"].orEmpty()
+                    if (action == "list") {
+                        val result = device.webScript(fields)
+                        log("imported_step=$index web_script action=list name=- ok=${result.ok} message_length=${result.message.length}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else {
+                        if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                            return RecipeOutcome.Blocked("web_script requires class C per-action approval.")
+                        val gate = approvals ?: return RecipeOutcome.Blocked("web_script needs an exact approval gate.")
+                        when (action) {
+                            "save" -> {
+                                val script = fields["script"].orEmpty()
+                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_script" to script)))
+                                    return RecipeOutcome.Declined("Battles declined web_script.")
+                                val result = device.webScript(fields)
+                                log("imported_step=$index web_script action=save name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
+                                if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                            }
+                            "delete" -> {
+                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name))) return RecipeOutcome.Declined("Battles declined web_script.")
+                                val result = device.webScript(fields)
+                                log("imported_step=$index web_script action=delete name=$name ok=${result.ok} message_length=${result.message.length}")
+                                if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                            }
+                            "run" -> {
+                                val url = fields["url"].orEmpty()
+                                val script = device.webScriptLoad(name) ?: return RecipeOutcome.Failed("No saved script named $name.")
+                                val refusal = device.webModeRefusal(url)
+                                if (refusal != null) return RecipeOutcome.Failed(refusal)
+                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_url" to url, "web_script" to script)))
+                                    return RecipeOutcome.Declined("Battles declined web_script.")
+                                val result = device.webEvaluateJs(url, script)
+                                log("imported_step=$index web_script action=run name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
+                                if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                            }
+                            else -> return RecipeOutcome.Blocked("web_script action is invalid.")
+                        }
+                    }
+                }
+                "web_site_command" -> {
+                    val errors = WebScripts.validateSiteCommand(fields)
+                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_site_command ${errors.joinToString()}")
+                    val action = fields["action"].orEmpty(); val host = fields["host"].orEmpty().lowercase(); val name = fields["name"].orEmpty()
+                    if (action == "list") {
+                        val result = device.webSiteCommand(fields)
+                        log("imported_step=$index web_site_command action=list host=${host.ifBlank { "all" }} name=- ok=${result.ok} message_length=${result.message.length}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else if (action == "add" || action == "remove") {
+                        if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                            return RecipeOutcome.Blocked("web_site_command requires class C per-action approval.")
+                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_command needs an exact approval gate.")
+                        val approvalValues = if (action == "add") slots + mapOf("site_host" to host, "site_command" to name,
+                            "site_command_kind" to fields["kind"].orEmpty(), "site_command_target" to fields["target"].orEmpty())
+                            else slots + mapOf("site_host" to host, "site_command" to name)
+                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("Battles declined web_site_command.")
+                        val result = device.webSiteCommand(fields)
+                        log("imported_step=$index web_site_command action=$action host=$host name=$name kind=${fields["kind"] ?: "-"} ok=${result.ok} message_length=${result.message.length}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else if (action == "run") {
+                        val command = device.webSiteCommandLookup(host, name) ?: return RecipeOutcome.Failed("No site command $name for $host.")
+                        val url: String
+                        val script: String?
+                        if (command.kind == "script") {
+                            url = fields["url"].orEmpty()
+                            if (url.isBlank() || WebVerbs.hostOf(url) != host) return RecipeOutcome.Blocked("web_site_command script run URL host must match $host.")
+                            script = device.webScriptLoad(command.target) ?: return RecipeOutcome.Failed("No saved script named ${command.target}.")
+                            device.webModeRefusal(url)?.let { return RecipeOutcome.Failed(it) }
+                        } else {
+                            url = command.target
+                            script = null
+                            device.webModeRefusal(url)?.let { return RecipeOutcome.Failed(it) }
+                        }
+                        if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                            return RecipeOutcome.Blocked("web_site_command requires class C per-action approval.")
+                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_command needs an exact approval gate.")
+                        val approvalValues = slots + mapOf("site_host" to host, "site_command" to name,
+                            "site_command_kind" to command.kind, "site_command_target" to command.target) +
+                            (if (script == null) emptyMap() else mapOf("web_url" to url, "web_script" to script))
+                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("Battles declined web_site_command.")
+                        val result = if (script == null) device.webCapture(url) else device.webEvaluateJs(url, script)
+                        log("imported_step=$index web_site_command action=run host=$host name=$name kind=${command.kind} ok=${result.ok} message_length=${result.message.length}${if (script == null) "" else " script_length=${script.length}"}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else return RecipeOutcome.Blocked("web_site_command action is invalid.")
+                }
+                "read_file" -> {
+                    val path = fields["path"].orEmpty()
+                    if (path.isBlank()) return RecipeOutcome.Blocked("read_file needs a path.")
+                    val result = device.readWorkspaceFile(path)
+                    contentOutcome = true
+                    log("imported_step=$index read_file path=$path ok=${result.ok} message_length=${result.message.length}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "search_files" -> {
+                    val query = fields["query"].orEmpty()
+                    if (query.isBlank()) return RecipeOutcome.Blocked("search_files needs a query.")
+                    val result = device.searchWorkspaceFiles(query, fields["path"])
+                    contentOutcome = true
+                    log("imported_step=$index search_files query_length=${query.length} ok=${result.ok}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "run_bundled_script" -> {
+                    val script = fields["script"].orEmpty()
+                    val input = fields["input"]
+                    val errors = BundledScripts.validate(script, input)
+                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("run_bundled_script ${errors.joinToString()}")
+                    val result = BundledScripts.run(script, input)
+                    log("imported_step=$index run_bundled_script script=$script input_length=${input.orEmpty().length} ok=${result.ok}")
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
+                "settings_list" -> {
+                    val torch = device.torchState()?.let { if (it) "on" else "off" } ?: "unknown"
+                    val brightness = device.brightnessLevel()?.let { "$it%" } ?: "unknown"
+                    val volume = device.volumeLevel()?.let { current -> device.volumeMax()?.let { "$current/$it" } ?: "$current/unknown" } ?: "unknown"
+                    val message = listOf("torch: $torch (${FaradaySettings.describe("torch")})", "brightness: $brightness (${FaradaySettings.describe("brightness")})", "volume: $volume (${FaradaySettings.describe("volume")})").joinToString("\n")
+                    RecipeOutcome.Verified(message)
+                }
+                "write_file", "share_file", "settings_set", "profile_edit", "spawn_agent" -> {
+                    if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                        return RecipeOutcome.Blocked("${step.type} requires class C per-action approval.")
+                    val spawnParsed = if (step.type == "spawn_agent") SpawnAgentVerb.parse(fields) ?:
+                        return RecipeOutcome.Blocked("spawn_agent fields are invalid.") else null
+                    val approvalValues = when (step.type) {
+                        "write_file" -> mapOf("write_path" to fields["path"].orEmpty(), "write_text" to fields["text"].orEmpty(), "write_append" to ((fields["append"]?.toBooleanStrictOrNull() ?: false).toString()))
+                        "share_file" -> mapOf("share_path" to fields["path"].orEmpty(), "share_package" to fields["package"].orEmpty())
+                        "profile_edit" -> mapOf("profile_field" to fields["field"].orEmpty(), "profile_value" to fields["value"].orEmpty())
+                        "spawn_agent" -> mapOf(
+                            "spawn_title" to spawnParsed!!.title,
+                            "spawn_task" to spawnParsed.task,
+                            "spawn_max_tool_calls" to spawnParsed.maxToolCalls.toString(),
+                            "spawn_max_wall_minutes" to (spawnParsed.maxWallMs / 60_000L).toString(),
+                            "spawn_tool_groups" to spawnParsed.toolGroups.joinToString(","),
+                        )
+                        else -> mapOf("setting" to fields["setting"].orEmpty(), "setting_value" to fields["value"].orEmpty())
+                    }
+                    if (step.type == "profile_edit") {
+                        val field = fields["field"].orEmpty(); val value = fields["value"]
+                        if (value == null || ProfileStore.validate(field, value).isNotEmpty() || field !in ProfileStore.FIELDS)
+                            return RecipeOutcome.Blocked("profile_edit field or value is invalid.")
+                    }
+                    val gate = approvals ?: return RecipeOutcome.Blocked("${step.type} needs an exact approval gate.")
+                    if (!gate.awaitApproval(recipe, slots + approvalValues)) return RecipeOutcome.Declined("Battles declined ${step.type}.")
+                    if (step.type == "spawn_agent") {
+                        val result = device.spawnAgent(fields)
+                        log("imported_step=$index spawn_agent title_length=${spawnParsed!!.title.length} task_length=${spawnParsed.task.length} max_tool_calls=${spawnParsed.maxToolCalls} max_wall_minutes=${spawnParsed.maxWallMs / 60_000L} tool_groups=${spawnParsed.toolGroups.size} ok=${result.ok}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else if (step.type == "profile_edit") {
+                        val field = fields["field"].orEmpty(); val value = fields["value"] ?: return RecipeOutcome.Blocked("profile_edit needs a value.")
+                        val result = device.editProfile(field, value)
+                        log("imported_step=$index profile_edit field=$field value_length=${value.length} ok=${result.ok}")
+                        if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    } else {
+                    when (step.type) {
+                        "write_file" -> {
+                            val path = fields["path"].orEmpty(); val text = fields["text"] ?: return RecipeOutcome.Blocked("write_file needs text.")
+                            val result = device.writeWorkspaceFile(path, text, fields["append"]?.toBooleanStrictOrNull() ?: false)
+                            log("imported_step=$index write_file path=$path ok=${result.ok}")
+                            if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                        }
+                        "share_file" -> {
+                            val path = fields["path"].orEmpty(); val pkg = fields["package"]?.takeIf { it.isNotBlank() }
+                            if (pkg != null && !RecipeFences.validPackageName(pkg)) return RecipeOutcome.Blocked("share_file package is invalid.")
+                            val ok = device.shareWorkspaceFile(path, pkg)
+                            log("imported_step=$index share_file path=$path ok=$ok")
+                            if (ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Workspace file could not be shared.")
+                        }
+                        else -> {
+                            val name = fields["setting"].orEmpty(); val value = fields["value"].orEmpty()
+                            if (name !in FaradaySettings.NAMES || !FaradaySettings.validValue(name, value)) return RecipeOutcome.Blocked("settings_set accepts only allowlisted settings and valid values.")
+                            when (name) {
+                                "torch" -> flashlight(mapOf("state" to value))
+                                "brightness" -> brightness(mapOf("level" to value))
+                                else -> {
+                                    val target = value.toInt()
+                                    val max = device.volumeMax()
+                                    if (max == null || target > max) return RecipeOutcome.Blocked("Volume level must not exceed the device maximum ${max ?: "unknown"}.")
+                                    if (!device.setVolumeLevel(target)) RecipeOutcome.Failed("Volume level was not accepted.")
+                                    else {
+                                        val after = device.volumeLevel()
+                                        when { after == null -> RecipeOutcome.DispatchedUnverified("Set volume to $target; the level could not be read back."); after == target -> RecipeOutcome.Verified("Volume set to $target (read back). "); else -> RecipeOutcome.Failed("Volume was asked for $target but read back $after.") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
+                }
                 "toast" -> {
                     val message = fields["toast"] ?: fields["message"] ?: fields["text"] ?: fields["value"].orEmpty()
                     if (message.isBlank() || message.length > 500) return RecipeOutcome.Blocked("toast needs non-blank text up to 500 characters.")
@@ -579,6 +887,22 @@ class RecipeExecutor(
                     if (action !in match.actions) return RecipeOutcome.Failed("Node does not expose accessibility action '$action'.")
                     if (device.nodeAction(action,target,view,fields)) RecipeOutcome.DispatchedUnverified("Accessibility node action '$action' dispatched.") else RecipeOutcome.Failed("Accessibility node action '$action' was rejected by the live node.")
                 }
+                "set_wheel" -> {
+                    val target = fields["text"]?.takeIf { it.isNotBlank() } ?: fields["target_text"]?.takeIf { it.isNotBlank() }
+                    val view = fields["view_id"]
+                    val surface = fields["surface"]
+                    val value = fields["value"]?.toIntOrNull()
+                        ?: return RecipeOutcome.Blocked("set_wheel value must be an integer.")
+                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable for set_wheel.")
+                    if (surface != null && obs.foregroundPackage != surface)
+                        return RecipeOutcome.Failed("set_wheel surface is not foreground.")
+                    val match = obs.nodes.firstOrNull {
+                        SetWheelVerb.isWheelClass(it.className) &&
+                            (target == null || it.text == target) && (view == null || it.viewId == view)
+                    } ?: return RecipeOutcome.Failed("set_wheel target wheel was not found.")
+                    val result = device.setWheel(match.text, match.viewId, value)
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                }
                 "global_action" -> { val a=fields["action"].orEmpty(); if(a !in GLOBAL_ACTIONS) return RecipeOutcome.Blocked("Unknown global_action '$a'."); if(device.globalAction(a)) RecipeOutcome.DispatchedUnverified("Global action '$a' dispatched.") else RecipeOutcome.Failed("Global action '$a' was rejected or unavailable.") }
                 "gesture" -> { val p=fields["paths"].orEmpty(); val ms=fields["duration_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("gesture duration_ms invalid."); if(!validGesture(p,ms)) return RecipeOutcome.Blocked("gesture paths or duration invalid."); if(device.gesturePercent(p,ms)) RecipeOutcome.DispatchedUnverified("Multi-stroke gesture dispatched.") else RecipeOutcome.Failed("Gesture dispatch failed.") }
                 "double_tap" -> { val text=fields["text"] ?: fields["target_text"]; val ok=if(text!=null) device.tapText(text) && device.tapText(text) else { val x=fields["x_percent"]?.toDoubleOrNull()!!; val y=fields["y_percent"]?.toDoubleOrNull()!!; device.tapPercent(x,y) && device.tapPercent(x,y) }; if(ok) RecipeOutcome.DispatchedUnverified("Double tap dispatched.") else RecipeOutcome.Failed("Double tap failed.") }
@@ -603,9 +927,13 @@ class RecipeExecutor(
                 return stopped
             }
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
-            log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
+            terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command") }
+            if (step.type in setOf("read_file", "search_files", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command"))
+                log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
+            else log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
         }
+        terminalFileOutcome?.let { return it }
         val foregroundCheck = recipe.verify.firstOrNull { it.type == "foreground_package" }
         if (foregroundCheck != null && device.observe()?.foregroundPackage == expand(foregroundCheck.value)) {
             log("imported_verify foreground_package=passed")

@@ -170,10 +170,12 @@ object RecipeValidator {
         "long_press_text", "clipboard_write", "paste_clipboard",
         "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
         "write_audit", "ui_click_xy_percent", "ui_click_identity", "click_if_present",
-        "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll", "repeat_until",
+        "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll", "repeat_until",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
-        "drag_element",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "drag_element",
+        "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
+        "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command",
+        "ask_user", "handle_obstacle", "end_not_done",
     )
     val VERIFY_TYPES = setOf("response_equals", "tree_contains", "foreground_package", "manual")
     val DERIVED_TRANSFORMS = setOf("url_encode", "app_package", "app_label")
@@ -302,6 +304,63 @@ object RecipeValidator {
                             errors += "step $index: repeat_until action surface must match repeat_until surface"
                     }
                 }
+            }
+            val siteModeAction = step.fields["action"].orEmpty()
+            val siteModeMayWrite = step.type == "web_site_mode" &&
+                (siteModeAction == "set" || Regex("^\\{[a-z][a-z0-9_]*}$").matches(siteModeAction))
+            val webScriptMayWrite = step.type == "web_script" && (siteModeAction in setOf("save", "run", "delete") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(siteModeAction))
+            val siteCommandMayWrite = step.type == "web_site_command" && (siteModeAction in setOf("add", "remove", "run") || Regex("^\\{[a-z][a-z0-9_]*}$").matches(siteModeAction))
+            if ((step.type in setOf("write_file", "share_file", "settings_set", "profile_edit", "spawn_agent", "web_evaluate_js") || siteModeMayWrite || webScriptMayWrite || siteCommandMayWrite) &&
+                (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
+                errors += "step $index: ${step.type} requires class C per-action approval"
+            if (step.type == "web_capture") WebVerbs.validateCapture(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "set_wheel") SetWheelVerb.validate(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "web_evaluate_js") WebVerbs.validateEvaluate(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "web_site_mode") WebVerbs.validateSiteMode(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "web_script") WebScripts.validateScript(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "web_site_command") WebScripts.validateSiteCommand(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "profile_edit") {
+                val field = step.fields["field"]
+                val value = step.fields["value"]
+                if (field.isNullOrBlank() || value == null) errors += "step $index: profile_edit needs field and value"
+                else ProfileStore.validate(field, value).forEach { errors += "step $index: profile_edit $it" }
+            }
+            if (step.type == "spawn_agent")
+                SpawnAgentVerb.validate(step.fields).forEach { errors += "step $index: spawn_agent $it" }
+            if (step.type == "run_bundled_script") {
+                val script = step.fields["script"]
+                val input = step.fields["input"]
+                if (script.isNullOrBlank()) errors += "step $index: run_bundled_script needs script"
+                else BundledScripts.validate(script, input).forEach { errors += "step $index: run_bundled_script $it" }
+            }
+            val path = step.fields["path"]
+            val literalPath = path?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+            if (step.type in setOf("read_file", "write_file", "share_file")) {
+                if (path.isNullOrBlank()) errors += "step $index: ${step.type} needs a non-blank path"
+                if (literalPath != null && (WorkspaceFiles.isSecretName(literalPath) || literalPath.startsWith("/") || literalPath.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(literalPath) || literalPath.split('/').any { it == ".." }))
+                    errors += "step $index: ${step.type} path is not allowed"
+            }
+            if (step.type == "write_file" && (step.fields["text"] == null || step.fields["text"]!!.length > WorkspaceFiles.MAX_WRITE_CHARS))
+                errors += "step $index: write_file needs text up to ${WorkspaceFiles.MAX_WRITE_CHARS} characters"
+            if (step.type == "search_files") {
+                val query = step.fields["query"]
+                if (query.isNullOrBlank() || query.length > 200) errors += "step $index: search_files needs a non-blank query up to 200 characters"
+                val subPath = step.fields["path"]?.takeUnless { Regex("\\{[a-z][a-z0-9_]*}").matches(it) }
+                if (subPath != null && (WorkspaceFiles.isSecretName(subPath) || subPath.startsWith("/") || subPath.startsWith("~") || Regex("^[A-Za-z]:").containsMatchIn(subPath) || subPath.split('/').any { it == ".." }))
+                    errors += "step $index: search_files path is not allowed"
+            }
+            if (step.type == "settings_set") {
+                val setting = step.fields["setting"]
+                if (setting.isNullOrBlank() || (!setting.startsWith("{") && setting !in FaradaySettings.NAMES)) errors += "step $index: settings_set setting is not allowlisted"
+                if (step.fields["value"] == null) errors += "step $index: settings_set needs a value"
+            }
+            when (step.type) {
+                "ask_user" -> ControlVerbs.validateAskUser(step.fields["question"], step.fields["options"])
+                    .forEach { errors += "step $index: $it" }
+                "handle_obstacle" -> ControlVerbs.validateHandleObstacle(step.fields["obstacle"], step.fields["strategy"])
+                    .forEach { errors += "step $index: $it" }
+                "end_not_done" -> ControlVerbs.validateEndNotDone(step.fields["reason"])
+                    .forEach { errors += "step $index: $it" }
             }
             placeholders(step.fields.values).forEach { placeholder ->
                 if (placeholder !in declared)
