@@ -247,8 +247,9 @@ object RecipeValidator {
             if (step.type == "drag_element") {
                 val fields = step.fields
                 val targetCount = listOf("text", "content_description").count { !fields[it].isNullOrBlank() }
+                val surface = fields["surface"]
                 if (fields.keys.any { it !in setOf("surface", "text", "content_description", "direction") } ||
-                    !allowedSurfaceValue(recipe, fields["surface"], emptySet()) || targetCount != 1 ||
+                    surface.isNullOrBlank() || !RecipeFences.validPackageName(surface) || targetCount != 1 ||
                     fields["direction"] !in setOf("up", "down"))
                     errors += "step $index: drag_element needs a valid surface, exactly one text or content_description, and direction up/down"
             }
