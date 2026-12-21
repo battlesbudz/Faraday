@@ -429,6 +429,29 @@ class MainScreenRecipeDevice(
         val svc=service()?:return false;val m=context.resources.displayMetrics;val p=Path().apply{moveTo((m.widthPixels*startX/100).toFloat(),(m.heightPixels*startY/100).toFloat());lineTo((m.widthPixels*endX/100).toFloat(),(m.heightPixels*endY/100).toFloat())};val g=GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p,0,durationMs.coerceIn(50,2000))).build()
         return suspendCancellableCoroutine{c->val sent=svc.dispatchGesture(g,object:AccessibilityService.GestureResultCallback(){override fun onCompleted(gestureDescription:GestureDescription?){if(c.isActive)c.resume(true)};override fun onCancelled(gestureDescription:GestureDescription?){if(c.isActive)c.resume(false)}},null);if(!sent&&c.isActive)c.resume(false)}
     }
+    override suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean {
+        val metrics = context.resources.displayMetrics
+        val plan = DragElement.plan(bounds, direction, metrics.heightPixels) ?: return false
+        val svc = service() ?: return false
+        val path = Path().apply {
+            moveTo(plan.start.x.toFloat(), plan.start.y.toFloat())
+            lineTo(plan.end.x.toFloat(), plan.end.y.toFloat())
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 450))
+            .build()
+        return suspendCancellableCoroutine { continuation ->
+            val sent = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (continuation.isActive) continuation.resume(true)
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (continuation.isActive) continuation.resume(false)
+                }
+            }, null)
+            if (!sent && continuation.isActive) continuation.resume(false)
+        }
+    }
     override suspend fun sendIntent(action:String,data:String?,packageName:String?,extras:Map<String,String>,flags:Int):Boolean {
         if(action !in RecipeFences.INTENT_ACTIONS)return false
         return try { val intent=Intent(action);if(!data.isNullOrBlank())intent.data=Uri.parse(data);if(!packageName.isNullOrBlank())intent.setPackage(packageName);if(action==Intent.ACTION_SEND)intent.type=extras["android.intent.extra.MIME_TYPE"] ?: "text/plain";intent.addFlags(flags or Intent.FLAG_ACTIVITY_NEW_TASK)

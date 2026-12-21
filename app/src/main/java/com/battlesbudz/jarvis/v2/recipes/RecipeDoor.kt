@@ -3,6 +3,13 @@ package com.battlesbudz.jarvis.v2.recipes
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -30,6 +37,7 @@ import kotlin.concurrent.thread
  *                  "surface":"main","request_id":"test1"}
  *   -> {"result":"verified","recipe":"flashlight","request_id":"test1",
  *       "message":"...","evidence":[...]}
+ *   POST /recipe/cancel -> cancels the active recipe and queued recipe requests.
  *   GET /health   -> {"result":"ok","accessibility_connected":true,
  *                     "accessibility_enabled":true,...}
  *   GET /recipes  -> {"result":"ok","recipes":[...]}
@@ -97,6 +105,11 @@ class RecipeDoorHandler(
     private val diagnostics: (String) -> Unit = {},
 ) {
     data class Reply(val status: Int, val json: String)
+    private val recipeMutex = Mutex()
+    private val requestLock = Any()
+    private val queuedRecipeJobs = linkedSetOf<Job>()
+    private val cancelledRecipeJobs = linkedSetOf<Job>()
+    private var runningRecipeJob: Job? = null
 
     suspend fun handle(method: String, path: String, headers: Map<String, String>, body: String): Reply {
         try {
@@ -116,7 +129,8 @@ class RecipeDoorHandler(
                 method == "POST" && path == "/recipes/import" -> importRecipe(body)
                 method == "POST" && path == "/browser/read" -> browserRead(body)
                 method == "POST" && path == "/recipe" -> runRecipe(body)
-                else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, POST /recipes/import, or POST /browser/read."))
+                method == "POST" && path == "/recipe/cancel" -> cancelRecipes()
+                else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, POST /recipe/cancel, POST /recipes/import, or POST /browser/read."))
             }
         } catch (failure: Throwable) {
             if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -179,7 +193,36 @@ class RecipeDoorHandler(
             is RecipeInputValidation.Valid -> Unit
         }
         diagnostics("Recipe door run recipe=$recipeName surface=$surface request_id=$requestId")
-        val result = runner.run(recipeName, slots, surface)
+        val parentJob = currentCoroutineContext()[Job]
+            ?: return Reply(500, errorJson("internal_error", "Recipe request has no cancellable job."))
+        // Keep recipe cancellation local to this request so handle() can return
+        // its cancelled reply without cancelling the caller that awaits it.
+        val requestJob = SupervisorJob(parentJob)
+        synchronized(requestLock) { queuedRecipeJobs += requestJob }
+        val result = try {
+            withContext(requestJob) {
+                recipeMutex.withLock {
+                    synchronized(requestLock) {
+                        queuedRecipeJobs.remove(requestJob)
+                        if (requestJob.isActive) runningRecipeJob = requestJob
+                    }
+                    if (!requestJob.isActive) throw CancellationException("Recipe request cancelled before start")
+                    runner.run(recipeName, slots, surface)
+                }
+            }
+        } catch (failure: CancellationException) {
+            val cancelledByDoor = synchronized(requestLock) { cancelledRecipeJobs.remove(requestJob) }
+            if (!cancelledByDoor) throw failure
+            return Reply(200, JSONObject().put("result", "cancelled")
+                .put("recipe", recipeName).put("request_id", requestId).toString())
+        } finally {
+            synchronized(requestLock) {
+                queuedRecipeJobs.remove(requestJob)
+                cancelledRecipeJobs.remove(requestJob)
+                if (runningRecipeJob === requestJob) runningRecipeJob = null
+            }
+            requestJob.cancel()
+        }
         val outcome = when (result.outcome) {
             is RecipeOutcome.Verified -> "verified"
             is RecipeOutcome.DispatchedUnverified -> "dispatched_unverified"
@@ -195,6 +238,22 @@ class RecipeDoorHandler(
             .put("message", result.outcome.message)
             .put("evidence", JSONArray(result.evidence))
             .toString())
+    }
+
+    private fun cancelRecipes(): Reply {
+        val (running, queued) = synchronized(requestLock) {
+            val active = runningRecipeJob?.takeIf { it.isActive }
+            val waiting = queuedRecipeJobs.toList()
+            queuedRecipeJobs.clear()
+            cancelledRecipeJobs.addAll(waiting)
+            if (active != null) cancelledRecipeJobs += active
+            active to waiting
+        }
+        queued.forEach { it.cancel(CancellationException("Recipe request cancelled while queued")) }
+        running?.cancel(CancellationException("Recipe cancelled by door request"))
+        return Reply(200, JSONObject().put("result", "ok")
+            .put("cancelled_running", running != null)
+            .put("cleared_queued", queued.size).toString())
     }
 
     private fun recipesJson(): String {

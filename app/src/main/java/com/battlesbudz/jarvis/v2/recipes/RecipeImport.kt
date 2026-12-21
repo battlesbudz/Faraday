@@ -13,7 +13,7 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity", "click_if_present",
+        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity", "click_if_present", "drag_element",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
@@ -157,6 +157,18 @@ object RecipeImport {
                         (description != null && text != null) ||
                         step.fields.keys.any { it !in setOf("surface", "content_description", "text") })
                         errors += "step $index: click_if_present needs exactly one non-blank content_description or text"
+                }
+                "drag_element" -> {
+                    val surface = step.fields["surface"]
+                    val description = step.fields["content_description"]
+                    val text = step.fields["text"]
+                    if (!allowedSurfaceValue(parsed, surface, emptySet()))
+                        errors += "step $index: drag_element surface has invalid package syntax"
+                    if ((description.isNullOrBlank() && text.isNullOrBlank()) ||
+                        (description != null && text != null) ||
+                        step.fields["direction"] !in setOf("up", "down") ||
+                        step.fields.keys.any { it !in setOf("surface", "content_description", "text", "direction") })
+                        errors += "step $index: drag_element needs exactly one non-blank content_description or text and direction up/down"
                 }
                 "open_thread", "send_message" -> if (!allowedSurfaceValue(
                     parsed, step.fields["surface"], RecipeFences.SEND_SURFACES))

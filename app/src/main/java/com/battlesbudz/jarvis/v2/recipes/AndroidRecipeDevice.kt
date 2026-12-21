@@ -28,6 +28,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
@@ -74,6 +78,30 @@ class AndroidRecipeSession(
     fun currentFrameBitmap(): Bitmap? = frameFeed?.currentBitmap()
     private val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val textEntry = OperatedTextEntry(injector, AndroidKeyEventMapper)
+    private var adSkipJob: Job? = null
+
+    /** Start the held-session YouTube ad check. Call when keep-alive begins. */
+    fun startAdSkipKeepAliveChecks() {
+        if (adSkipJob?.isActive == true) return
+        adSkipJob = feedScope.launch {
+            while (isActive) {
+                delay(2_000)
+                val observation = observe() ?: continue
+                val label = AdSkipPolicy.target(observation.foregroundPackage, observation.nodes) ?: continue
+                if (observation.foregroundPackage != AdSkipPolicy.YOUTUBE_PACKAGE) continue
+                if (tapNode({ it.text.equals(label, ignoreCase = true) }, "ad_skip"))
+                    diagnostics("Recipe ad_skip=clicked label=${label.trim()}")
+            }
+        }
+    }
+
+    /** Stop held-session checks before a new recipe starts. */
+    fun stopAdSkipKeepAliveChecks() {
+        adSkipJob?.cancel()
+        adSkipJob = null
+    }
+
+    override fun onRecipeStarting() = stopAdSkipKeepAliveChecks()
 
     private fun ensureDisplay(appLabel: String): OperatedDisplayIdentity? {
         val (width, height, dpi) = screenSize()
@@ -288,6 +316,22 @@ class AndroidRecipeSession(
         })
     }
 
+    override suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean {
+        val target = identity ?: return false
+        val (_, height, _) = screenSize()
+        val plan = DragElement.plan(bounds, direction, height) ?: return false
+        return try {
+            injector.inject(target.displayId, Bundle().apply {
+                putString("type", "drag")
+                putInt("x", plan.start.x)
+                putInt("y", plan.start.y)
+                putInt("endX", plan.end.x)
+                putInt("endY", plan.end.y)
+                putLong("durationMs", 450)
+            })
+        } catch (_: Exception) { false }
+    }
+
     private fun startOnOperatedDisplay(intent: Intent, label: String): Boolean {
         val target = ensureDisplay(label) ?: return false
         return try {
@@ -351,6 +395,7 @@ class AndroidRecipeSession(
     override fun launcherPackage(): String? = phoneLocal.launcherPackage()
 
     override fun close() {
+        stopAdSkipKeepAliveChecks()
         frameFeed?.stop()
         frameFeed = null
         feedScope.cancel()

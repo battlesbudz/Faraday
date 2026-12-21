@@ -1,6 +1,10 @@
 package com.battlesbudz.jarvis.v2.recipes
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -30,8 +34,42 @@ class RecipeDoorTest {
         override suspend fun browserRead(url: String): BrowserReadResult = browserResult
     }
 
-    private fun handler(runner: FakeRunner) = RecipeDoorHandler("secret-token", runner)
+    private fun handler(runner: RecipeDoorRunner) = RecipeDoorHandler("secret-token", runner)
     private val auth = mapOf("authorization" to "Bearer secret-token")
+
+    private class BlockingRunner : RecipeDoorRunner {
+        val entered = CompletableDeferred<Unit>()
+        override suspend fun run(recipe: String, slots: Map<String, String>, surface: String): RecipeRunResult {
+            entered.complete(Unit)
+            awaitCancellation()
+        }
+        override fun accessibilityConnected() = true
+    }
+
+    private val flashlightRequest = """{"recipe":"flashlight","slots":{"state":"on"}}"""
+
+    @Test fun cancelWithNoRecipeReturnsFalseAndZero() = runBlocking {
+        val reply = handler(FakeRunner()).handle("POST", "/recipe/cancel", auth, "")
+        val json = JSONObject(reply.json)
+        assertEquals(200, reply.status)
+        assertEquals("ok", json.getString("result"))
+        assertEquals(false, json.getBoolean("cancelled_running"))
+        assertEquals(0, json.getInt("cleared_queued"))
+    }
+
+    @Test fun cancelStopsRunningAndClearsQueuedRecipeRequests() = runBlocking {
+        val runner = BlockingRunner()
+        val h = handler(runner)
+        val running = async { h.handle("POST", "/recipe", auth, flashlightRequest) }
+        runner.entered.await()
+        val queued = async { h.handle("POST", "/recipe", auth, flashlightRequest) }
+        yield()
+        val cancelled = JSONObject(h.handle("POST", "/recipe/cancel", auth, "").json)
+        assertEquals(true, cancelled.getBoolean("cancelled_running"))
+        assertEquals(1, cancelled.getInt("cleared_queued"))
+        assertEquals("cancelled", JSONObject(queued.await().json).getString("result"))
+        assertEquals("cancelled", JSONObject(running.await().json).getString("result"))
+    }
 
     @Test fun unauthorizedIsRejectedAndNothingRuns() = runBlocking {
         val runner = FakeRunner()
