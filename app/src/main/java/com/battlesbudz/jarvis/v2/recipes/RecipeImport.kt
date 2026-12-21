@@ -13,7 +13,7 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity",
+        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity", "click_if_present",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
@@ -139,6 +139,16 @@ object RecipeImport {
                         errors += "step $index: click_text surface has invalid package syntax"
                     val text = step.fields["text"]
                     if (text.isNullOrBlank()) errors += "step $index: click_text needs exact text"
+                }
+                "click_if_present" -> {
+                    if (!allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                        errors += "step $index: click_if_present surface has invalid package syntax"
+                    val description = step.fields["content_description"]
+                    val text = step.fields["text"]
+                    if ((description.isNullOrBlank() && text.isNullOrBlank()) ||
+                        (description != null && text != null) ||
+                        step.fields.keys.any { it !in setOf("surface", "content_description", "text") })
+                        errors += "step $index: click_if_present needs exactly one non-blank content_description or text"
                 }
                 "open_thread", "send_message" -> if (!allowedSurfaceValue(
                     parsed, step.fields["surface"], RecipeFences.SEND_SURFACES))
