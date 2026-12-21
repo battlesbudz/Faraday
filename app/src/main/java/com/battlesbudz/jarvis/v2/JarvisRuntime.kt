@@ -616,6 +616,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             val maxFrameBytes = java.util.concurrent.atomic.AtomicLong(0)
             var lastBitmap: android.graphics.Bitmap? = null
             val framePump = runtimeScope.launch {
+                var lastAdSkipCheckMs = 0L
                 while (isActive) {
                     val bitmap = session.currentFrameBitmap()
                     if (bitmap != null && bitmap !== lastBitmap) {
@@ -625,6 +626,24 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         frameBytes.addAndGet(bytes)
                         maxFrameBytes.updateAndGet { maxOf(it, bytes) }
                         watch.update { it.copy(bitmap = bitmap) }
+                    }
+                    val isHeldSession = synchronized(operatedKeepAliveLock) {
+                        heldOperatedRecipe?.session === session
+                    }
+                    val nowMs = System.currentTimeMillis()
+                    if (isHeldSession && nowMs - lastAdSkipCheckMs >= 2_000L) {
+                        lastAdSkipCheckMs = nowMs
+                        val observation = runCatching { session.observe() }.getOrNull()
+                        if (observation?.foregroundPackage == "com.google.android.youtube") {
+                            val skipLabel = observation.nodes.asSequence()
+                                .map { it.text }
+                                .firstOrNull(com.battlesbudz.jarvis.v2.recipes.YouTubeAdSkipMatcher::matches)
+                            if (skipLabel != null && runCatching {
+                                    session.tapIfPresent(null, skipLabel)
+                                }.getOrDefault(false)) {
+                                record("ad_skip_clicked")
+                            }
+                        }
                     }
                     delay(200)
                 }
