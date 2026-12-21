@@ -535,10 +535,9 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             isLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true },
             unlockSeam = com.battlesbudz.jarvis.v2.actions.UnlockController(
                 store = com.battlesbudz.jarvis.v2.actions.AndroidUnlockCredentialStore.create(applicationContext),
-                entry = com.battlesbudz.jarvis.v2.actions.UnavailableUnlockEntryMechanism,
+                entry = com.battlesbudz.jarvis.v2.actions.AndroidPatternUnlockEntry(applicationContext),
                 isLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true },
-                // The entry slice must supply last-touch from accessibility before entry can be enabled.
-                userActive = { false },
+                userActive = { com.battlesbudz.jarvis.v2.actions.ScreenControlService.sharedSession.userRecentlyActive() },
                 audit = { diagnosticRecorder.recordImportant(it) },
             ),
             outwardPacer = com.battlesbudz.jarvis.v2.actions.OutwardPacer.shared,

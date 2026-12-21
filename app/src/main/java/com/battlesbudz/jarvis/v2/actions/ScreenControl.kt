@@ -348,6 +348,10 @@ class ScreenControlSession(
         )
     }
 
+    /** True while the owner is touching, or touched within the idle window. */
+    fun userRecentlyActive(): Boolean =
+        touchActive || (pausedByTouch && clock() - lastTouchMs < touchIdleMs)
+
     fun noteTouchStart() {
         touchActive = true
     }

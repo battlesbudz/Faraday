@@ -1,6 +1,8 @@
 package com.battlesbudz.jarvis.v2.actions
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -71,6 +73,27 @@ class ScreenControlService : AccessibilityService() {
         fun captureScreenshot(timeoutMs: Long = 5_000): ByteArray? =
             connectedInstance()?.takeScreenScreenshot(timeoutMs)
 
+        /** Pattern entry needs only this service connected; no helper gate. */
+        fun patternEntryAvailable(): Boolean = instance != null
+
+        /** Bounds of SystemUI's own lock pattern view, or null if not confirmed on screen. */
+        fun lockPatternBounds(): Rect? = instance?.findLockPatternBounds()
+
+        /** Draws one continuous path; used only for the owner's pattern on the lock screen. */
+        fun drawPatternPath(centers: List<Pair<Float, Float>>): Boolean =
+            instance?.dispatchPath(centers, segmentMs = 140L) == true
+
+        /** Swipe up to reveal the pattern pad from the lock screen clock. */
+        fun swipeUpOnLockScreen(): Boolean {
+            val service = instance ?: return false
+            val metrics = service.resources.displayMetrics
+            val x = metrics.widthPixels / 2f
+            return service.dispatchPath(
+                listOf(x to metrics.heightPixels * 0.8f, x to metrics.heightPixels * 0.35f),
+                segmentMs = 220L,
+            )
+        }
+
         fun isEnabled(context: android.content.Context): Boolean {
             val expected = ComponentName(context, ScreenControlService::class.java).flattenToString()
             return Settings.Secure.getString(
@@ -78,6 +101,58 @@ class ScreenControlService : AccessibilityService() {
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ).orEmpty().split(':').any { it == expected }
         }
+    }
+
+    internal fun findLockPatternBounds(): Rect? {
+        val root = rootInActiveWindow ?: return null
+        try {
+            if (root.packageName?.toString() != "com.android.systemui") return null
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 400) {
+                val node = queue.removeFirst()
+                visited++
+                val isPattern = node.className?.toString()?.contains("LockPatternView") == true ||
+                    node.viewIdResourceName?.endsWith("lockPatternView") == true
+                if (isPattern) {
+                    val bounds = Rect()
+                    node.getBoundsInScreen(bounds)
+                    if (bounds.width() > 0 && bounds.height() > 0) return bounds
+                }
+                for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+            }
+            return null
+        } finally {
+            root.recycle()
+        }
+    }
+
+    internal fun dispatchPath(centers: List<Pair<Float, Float>>, segmentMs: Long): Boolean {
+        if (centers.size < 2) return false
+        val path = Path()
+        path.moveTo(centers.first().first, centers.first().second)
+        centers.drop(1).forEach { path.lineTo(it.first, it.second) }
+        val duration = (segmentMs * (centers.size - 1)).coerceIn(120L, 2_000L)
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
+            .build()
+        val latch = CountDownLatch(1)
+        var completed = false
+        val dispatched = runCatching {
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    completed = true
+                    latch.countDown()
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    latch.countDown()
+                }
+            }, null)
+        }.getOrDefault(false)
+        if (!dispatched) return false
+        latch.await(duration + 2_000L, TimeUnit.MILLISECONDS)
+        return completed
     }
 
     override fun onServiceConnected() {

@@ -6,6 +6,8 @@ import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -46,7 +48,8 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
     val store = remember(context) { AndroidUnlockCredentialStore.create(context) }
     var refresh by remember { mutableIntStateOf(0) }
     var value by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf(UnlockCredentialKind.PIN) }
+    var kind by remember { mutableStateOf(UnlockCredentialKind.PATTERN) }
+    var patternPoints by remember { mutableStateOf(listOf<Int>()) }
     var message by remember { mutableStateOf("") }
     val state = remember(store, refresh) { store.state() }
 
@@ -61,8 +64,8 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
         )
         Text(
             "Battles types it himself here only, never chat or voice. Faraday never shows it back; there is no show button. " +
-                "If you change your phone PIN, update it here too. Faraday cannot use it yet: the lock-screen typing piece " +
-                "lands after Piece 0, so locked runs still stop. Pattern locks are not supported.",
+                "If you change your phone lock, update it here too. One attempt per authorized run; a failure pauses " +
+                "until you check it here. Fingerprint cannot be automated.",
             style = MaterialTheme.typography.bodySmall,
         )
         Row {
@@ -72,8 +75,33 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
             TextButton(enabled = enabled, onClick = { kind = UnlockCredentialKind.PASSWORD }) {
                 Text(if (kind == UnlockCredentialKind.PASSWORD) "Password selected" else "Password")
             }
+            TextButton(enabled = enabled, onClick = { kind = UnlockCredentialKind.PATTERN }) {
+                Text(if (kind == UnlockCredentialKind.PATTERN) "Pattern selected" else "Pattern")
+            }
         }
-        OutlinedTextField(
+        if (kind == UnlockCredentialKind.PATTERN) {
+            Text(
+                "Tap your pattern points in order (at least 4). Points are never shown back after saving.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            for (row in 0..2) {
+                Row {
+                    for (col in 0..2) {
+                        val point = row * 3 + col
+                        TextButton(
+                            enabled = enabled && point !in patternPoints,
+                            onClick = { patternPoints = patternPoints + point },
+                            modifier = Modifier.size(56.dp).testTag("unlock-pattern-point-$point"),
+                        ) { Text(if (point in patternPoints) "●" else "○") }
+                    }
+                }
+            }
+            Text("${patternPoints.size} points selected", style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled = enabled && patternPoints.isNotEmpty(), onClick = { patternPoints = emptyList() }) {
+                Text("Clear pattern")
+            }
+        }
+        if (kind != UnlockCredentialKind.PATTERN) OutlinedTextField(
             value = value,
             onValueChange = { value = it },
             label = { Text(if (kind == UnlockCredentialKind.PIN) "Phone PIN" else "Phone password") },
@@ -86,9 +114,9 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
             enabled = enabled,
             modifier = Modifier.testTag("unlock-credential-field"),
         )
-        TextButton(enabled = enabled && value.isNotEmpty(), onClick = {
+        TextButton(enabled = enabled && if (kind == UnlockCredentialKind.PATTERN) patternPoints.size >= 4 else value.isNotEmpty(), onClick = {
             // Compose field state is a String and is cleared right after save; persistent storage contains encrypted bytes.
-            val chars = value.toCharArray()
+            val chars = if (kind == UnlockCredentialKind.PATTERN) patternPoints.joinToString("") { it.toString() }.toCharArray() else value.toCharArray()
             try {
                 store.set(kind, chars)
                 message = "Unlock credential saved."
@@ -99,6 +127,7 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
             } finally {
                 chars.fill('\u0000')
                 value = ""
+                patternPoints = emptyList()
                 refresh++
             }
         }) { Text("Save unlock credential") }
@@ -119,7 +148,7 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
                 TextButton(enabled = enabled, onClick = {
                     runCatching { store.clearAttemptAndPause() }
                     refresh++
-                }) { Text("I checked my PIN — allow trying again") }
+                }) { Text("I checked my lock — allow trying again") }
             }
         }
         if (state.isSet) TextButton(enabled = enabled, onClick = {

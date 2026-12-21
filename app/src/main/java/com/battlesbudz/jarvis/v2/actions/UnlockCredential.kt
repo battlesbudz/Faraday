@@ -6,7 +6,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The format used for a credential that unlocks this phone. */
-enum class UnlockCredentialKind { PIN, PASSWORD }
+enum class UnlockCredentialKind { PIN, PASSWORD, PATTERN }
 
 /** A short-lived copy of the phone credential. Its contents are never printed. */
 class DeviceCredential(kind: UnlockCredentialKind, chars: CharArray) {
@@ -22,6 +22,7 @@ class DeviceCredential(kind: UnlockCredentialKind, chars: CharArray) {
     override fun toString(): String = when (kind) {
         UnlockCredentialKind.PIN -> "DeviceCredential(Pin, redacted)"
         UnlockCredentialKind.PASSWORD -> "DeviceCredential(Password, redacted)"
+        UnlockCredentialKind.PATTERN -> "DeviceCredential(Pattern, redacted)"
     }
 }
 
@@ -178,8 +179,14 @@ class UnlockCredentialStore(private val file: File, private val cipher: UnlockCi
         val valid = when (kind) {
             UnlockCredentialKind.PIN -> chars.size in 4..16 && chars.all { it in '0'..'9' }
             UnlockCredentialKind.PASSWORD -> chars.size in 4..64
+            // Pattern points are stored as grid indexes 0-8, each at most once, Android minimum four.
+            UnlockCredentialKind.PATTERN -> chars.size in 4..9 && chars.all { it in '0'..'8' } && chars.toSet().size == chars.size
         }
-        require(valid) { if (kind == UnlockCredentialKind.PIN) "PIN must be 4 to 16 digits." else "Password must be 4 to 64 characters." }
+        require(valid) { when (kind) {
+            UnlockCredentialKind.PIN -> "PIN must be 4 to 16 digits."
+            UnlockCredentialKind.PASSWORD -> "Password must be 4 to 64 characters."
+            UnlockCredentialKind.PATTERN -> "Pattern must connect 4 to 9 different points."
+        } }
     }
 
     companion object {
@@ -239,7 +246,7 @@ class UnlockController(
             }
             store.pause()
             val outcome = if (result == UnlockEntryResult.WRONG_CREDENTIAL)
-                "unlock failed — the stored PIN may be out of date" else "unlock failed"
+                "unlock failed — the stored credential may be out of date" else "unlock failed"
             auditLine(reason, outcome)
             return false
         } finally {
@@ -255,5 +262,24 @@ class UnlockController(
     private fun auditLine(reason: String, outcome: String) {
         val safeReason = SecretRedactor.scrub(reason).replace('\n', ' ').replace('\r', ' ')
         audit(SecretRedactor.scrub("${clock()} unlock request ($safeReason): $outcome"))
+    }
+}
+
+/** Pure pattern geometry: grid index (0-8, row-major) to a point inside the pattern view bounds. */
+object PatternGeometry {
+    fun cellCenters(left: Int, top: Int, right: Int, bottom: Int, points: IntArray): List<Pair<Float, Float>> {
+        require(right > left && bottom > top) { "Pattern view has no area." }
+        val cellW = (right - left) / 3f
+        val cellH = (bottom - top) / 3f
+        return points.map { point ->
+            require(point in 0..8) { "Pattern point out of range." }
+            (left + cellW * (point % 3) + cellW / 2f) to (top + cellH * (point / 3) + cellH / 2f)
+        }
+    }
+
+    fun decode(chars: CharArray): IntArray? {
+        if (chars.size !in 4..9 || chars.any { it !in '0'..'8' }) return null
+        val points = IntArray(chars.size) { chars[it] - '0' }
+        return if (points.toSet().size == points.size) points else null
     }
 }

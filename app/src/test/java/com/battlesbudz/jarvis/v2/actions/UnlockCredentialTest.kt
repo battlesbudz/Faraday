@@ -212,4 +212,26 @@ class UnlockCredentialTest {
             assertTrue(audit.none { it.contains("9137") })
         } finally { store.delete(); file.parentFile?.deleteRecursively() }
     }
+
+    @Test fun patternRoundTripValidationAndGeometry() {
+        val (file, store) = fixture()
+        try {
+            store.set(UnlockCredentialKind.PATTERN, chars("01258"))
+            val loaded = store.loadForAttempt()!!
+            assertEquals(UnlockCredentialKind.PATTERN, loaded.kind)
+            assertArrayEquals(chars("01258"), loaded.copyChars())
+            assertFalse(loaded.toString().contains("01258"))
+            loaded.wipe()
+            for (bad in listOf("012", "0012", "0129", "0123456789")) {
+                try { store.set(UnlockCredentialKind.PATTERN, chars(bad)); fail("Expected validation") }
+                catch (_: IllegalArgumentException) { }
+            }
+            assertArrayEquals(intArrayOf(0, 1, 2, 5, 8), PatternGeometry.decode(chars("01258")))
+            assertNull(PatternGeometry.decode(chars("0012")))
+            val centers = PatternGeometry.cellCenters(0, 0, 300, 300, intArrayOf(0, 4, 8))
+            assertEquals(50f to 50f, centers[0])
+            assertEquals(150f to 150f, centers[1])
+            assertEquals(250f to 250f, centers[2])
+        } finally { store.delete(); file.parentFile?.deleteRecursively() }
+    }
 }
