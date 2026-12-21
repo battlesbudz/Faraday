@@ -995,7 +995,8 @@ class RecipeExecutor(
                 text.equals(query, true) -> "query"
                 text.lowercase() in SPOTIFY_CHROME_TEXTS -> "chrome"
                 text.startsWith("Add ", true) || text.startsWith("Remove ", true) ||
-                    text.contains("to My Library", true) || text.contains("More options", true) -> "action_row"
+                    text.contains("to My Library", true) || text.contains("More options", true) ||
+                    node.viewId.orEmpty().endsWith(":id/add_button") -> "action_row"
                 text.lowercase().startsWith("connect to a device") || text.lowercase().startsWith("connect a device") ||
                     (node.viewId.orEmpty().contains("connect", true) && node.viewId.orEmpty().contains("device", true)) -> "player_bar"
                 excludeTextPrefixes.any { prefix -> text.startsWith(prefix, true) } -> "excluded_prefix"
