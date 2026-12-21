@@ -33,7 +33,13 @@ object RecipeImport {
         data class Rejected(val errors: List<String>) : Validation
     }
 
-    fun validate(json: String): Validation {
+    fun validate(json: String): Validation = try {
+        validateChecked(json)
+    } catch (failure: Throwable) {
+        Validation.Rejected(listOf("recipe validation failed: ${failure.javaClass.simpleName}"))
+    }
+
+    private fun validateChecked(json: String): Validation {
         val parsed = when (val result = RecipeJson.parse(json)) {
             is RecipeJson.Result.Parsed -> result.recipe
             is RecipeJson.Result.Rejected -> return Validation.Rejected(result.errors)
@@ -53,6 +59,8 @@ object RecipeImport {
                     val raw = step.fields["value"] ?: step.fields["seconds"]
                     if (!validIntegerSlotOrLiteral(parsed, raw, 1, 86400))
                         errors += "step $index: set_timer seconds must be an integer from 1 to 86400"
+                    if (step.fields["label"]?.length?.let { it > 500 } == true)
+                        errors += "step $index: set_timer label must be at most 500 characters"
                 }
                 "set_alarm" -> {
                     val raw = step.fields["value"] ?: step.fields["time"]
@@ -67,6 +75,8 @@ object RecipeImport {
                     } else validIntegerSlotOrLiteral(parsed, step.fields["hour"], 0, 23) &&
                         validIntegerSlotOrLiteral(parsed, step.fields["minute"], 0, 59)
                     if (!valid) errors += "step $index: set_alarm needs hour 0..23 and minute 0..59"
+                    if (step.fields["label"]?.length?.let { it > 500 } == true)
+                        errors += "step $index: set_alarm label must be at most 500 characters"
                 }
                 "intent_view" -> {
                     val packageName = step.fields["package"].orEmpty()
@@ -233,7 +243,7 @@ fun recipeImportVersionError(name: String, version: Int, bundledVersion: Int, im
 class RecipeImportStore(context: Context) {
     private val directory = File(context.filesDir, "recipes-imported")
 
-    @Synchronized fun loadAll(): List<Recipe> = directory.listFiles()
+    @Synchronized fun loadAll(): List<Recipe> = try { directory.listFiles()
         .orEmpty().filter { it.isFile && (it.extension.equals("json", true) || it.extension.equals("macro", true)) }
         .mapNotNull { file -> runCatching {
             val text = file.readText()
@@ -241,8 +251,15 @@ class RecipeImportStore(context: Context) {
             else RecipeImport.parse(text)?.recipe
         }.getOrNull() }
         .sortedWith(compareBy<Recipe> { it.name }.thenBy { it.version })
+    } catch (_: Throwable) { emptyList() }
 
-    @Synchronized fun importRecipe(jsonText: String): RecipeImportResult {
+    @Synchronized fun importRecipe(jsonText: String): RecipeImportResult = try {
+        importRecipeChecked(jsonText)
+    } catch (failure: Throwable) {
+        RecipeImportResult(errors = listOf("recipe import failed: ${failure.javaClass.simpleName}"))
+    }
+
+    private fun importRecipeChecked(jsonText: String): RecipeImportResult {
         if (MacroDroidMacro.isMacroText(jsonText)) {
             val parsed = when (val result = MacroDroidMacro.parse(jsonText)) {
                 is MacroDroidMacro.Result.Accepted -> result.recipe
@@ -258,22 +275,24 @@ class RecipeImportStore(context: Context) {
     }
 
     private fun storeText(recipe: Recipe, text: String, extension: String): RecipeImportResult {
-        val bundledVersion = RecipeRegistry.all.firstOrNull { it.name == recipe.name }?.version ?: 0
-        val importedVersion = loadAll().filter { it.name == recipe.name }.maxOfOrNull { it.version } ?: 0
-        recipeImportVersionError(recipe.name, recipe.version, bundledVersion, importedVersion)?.let {
-            return RecipeImportResult(errors = listOf(it))
-        }
-        if (!directory.exists() && !directory.mkdirs())
-            return RecipeImportResult(errors = listOf("could not create imported recipes directory"))
-        val target = File(directory, "${recipe.name}-v${recipe.version}.$extension")
-        val temp = File(directory, target.name + ".tmp")
+        var temp: File? = null
         return try {
-            temp.writeText(text)
-            if (!temp.renameTo(target)) { temp.copyTo(target, overwrite = true); temp.delete() }
+            val bundledVersion = RecipeRegistry.all.firstOrNull { it.name == recipe.name }?.version ?: 0
+            val importedVersion = loadAll().filter { it.name == recipe.name }.maxOfOrNull { it.version } ?: 0
+            recipeImportVersionError(recipe.name, recipe.version, bundledVersion, importedVersion)?.let {
+                return RecipeImportResult(errors = listOf(it))
+            }
+            if (!directory.exists() && !directory.mkdirs())
+                return RecipeImportResult(errors = listOf("could not create imported recipes directory"))
+            val target = File(directory, "${recipe.name}-v${recipe.version}.$extension")
+            val writing = File(directory, target.name + ".tmp")
+            temp = writing
+            writing.writeText(text)
+            if (!writing.renameTo(target)) { writing.copyTo(target, overwrite = true); writing.delete() }
             RecipeImportResult(recipe.name, recipe.version)
-        } catch (failure: Exception) {
-            temp.delete()
-            RecipeImportResult(errors = listOf("could not store recipe: ${failure.message ?: "I/O error"}"))
+        } catch (failure: Throwable) {
+            runCatching { temp?.delete() }
+            RecipeImportResult(errors = listOf("could not store recipe: ${failure.javaClass.simpleName}"))
         }
     }
 }
