@@ -50,6 +50,9 @@ private class FakeDevice : RecipeDevice {
     var onTapText: ((String) -> Unit)? = null
     var onSend: (() -> Unit)? = null
     var onType: (() -> Unit)? = null
+    var onKey: ((RecipeKey) -> Unit)? = null
+    var prepareTyping = true
+    var prepareTypingCount = 0
     var observeCount = 0
     var onObserve: (() -> Unit)? = null
     var toastFailure: Throwable? = null
@@ -88,7 +91,8 @@ private class FakeDevice : RecipeDevice {
     override suspend fun type(text: String): Boolean {
         typedText = text; editorText = text; onType?.invoke(); return true
     }
-    override suspend fun key(key: RecipeKey): Boolean { keys += key; return true }
+    override suspend fun prepareForTyping(): Boolean { prepareTypingCount++; return prepareTyping }
+    override suspend fun key(key: RecipeKey): Boolean { keys += key; onKey?.invoke(key); return true }
     override suspend fun intentView(packageName: String, uri: String): Boolean {
         intentUris += uri
         if (intentViewResult) { foreground = packageName; onIntentView?.invoke(packageName, uri) }
@@ -183,6 +187,87 @@ class RecipeEngineTest {
         return (RecipeJson.parse(json) as RecipeJson.Result.Parsed).recipe
     }
 
+    private fun repeatJson(actionJson: String, verification: String, maxAttempts: Int = 3): String =
+        """{"name":"repeat-until-check","version":1,"title":"Repeat until check","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"repeat_until":{"action":$actionJson,$verification,"surface":"com.example.app","max_attempts":$maxAttempts}}],"verify":[{"manual":"ok"}]}"""
+
+    private fun repeatRecipe(actionJson: String, verification: String, maxAttempts: Int = 3): Recipe =
+        (RecipeJson.parse(repeatJson(actionJson, verification, maxAttempts)) as RecipeJson.Result.Parsed).recipe
+
+    @Test fun repeatUntilVerifiesOnFirstReadWithoutActions() = runBlocking {
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(node("Ready"))
+        }
+        val recipe = repeatRecipe("{\"press_back\":{}}", "\"verify_text\":\"Ready\"", 4)
+        val result = RecipeExecutor(device, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertTrue(result.evidence.any { "repeat_until=verified attempts=0" in it })
+        assertTrue(device.keys.isEmpty())
+    }
+
+    @Test fun repeatUntilVerifiesAfterKActions() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.app" }
+        var backs = 0
+        device.onKey = { backs++; if (backs == 2) device.nodes = listOf(node("Ready")) }
+        val recipe = repeatRecipe("{\"press_back\":{}}", "\"verify_text\":\"Ready\"", 5)
+        val result = RecipeExecutor(device, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(2, device.keys.size)
+        assertTrue(result.evidence.any { "repeat_until=verified attempts=2" in it })
+    }
+
+    @Test fun repeatUntilExhaustionFailsWithBoundedAttemptEvidence() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.app" }
+        val recipe = repeatRecipe("{\"press_back\":{}}", "\"verify_text\":\"Ready\"", 3)
+        val result = RecipeExecutor(device, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(3, device.keys.size)
+        assertTrue(result.evidence.any { "repeat_until=exhausted attempts=3" in it })
+    }
+
+    @Test fun repeatUntilTwentyIsTheMaximumActionCount() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.app" }
+        val recipe = repeatRecipe("{\"press_back\":{}}", "\"verify_identity\":\"ready_id\"", 20)
+        val result = RecipeExecutor(device, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(20, device.keys.size)
+        assertTrue(result.evidence.any { "repeat_until=exhausted attempts=20" in it })
+    }
+
+    @Test fun repeatUntilRecursionAndAttemptBoundsAreRejected() {
+        val recursive = RecipeImport.validate(repeatJson("{\"repeat_until\":{}}", "\"verify_text\":\"Ready\"", 1))
+        assertTrue(recursive is RecipeImport.Validation.Rejected)
+        assertTrue((recursive as RecipeImport.Validation.Rejected).errors.any { it.contains("cannot recurse") })
+        val outOfRange = RecipeImport.validate(repeatJson("{\"wait_seconds\":{\"value\":\"0\"}}", "\"verify_text\":\"Ready\"", 21))
+        assertTrue(outOfRange is RecipeImport.Validation.Rejected)
+        assertTrue((outOfRange as RecipeImport.Validation.Rejected).errors.any { it.contains("max_attempts") })
+    }
+
+    @Test fun imeSpillDecisionDetectsContainsRetriesAndEscalates() {
+        assertTrue(ImeSpillDecision.isImeForeground("com.google.android.inputmethod.latin", "com.google.android.inputmethod.latin"))
+        assertTrue(ImeSpillDecision.isImeForeground("com.samsung.android.honeyboard", null))
+        assertFalse(ImeSpillDecision.isImeForeground("com.example.app", "com.google.android.inputmethod.latin"))
+        assertEquals(ImeSpillDecision.Result.CONTAINED, ImeSpillDecision.decide(true, true, 1))
+        assertEquals(ImeSpillDecision.Result.RETRY, ImeSpillDecision.decide(true, false, 1))
+        assertEquals(ImeSpillDecision.Result.ESCALATE, ImeSpillDecision.decide(true, false, 3))
+        assertEquals(ImeSpillDecision.Result.CLEAR, ImeSpillDecision.decide(false, false, 0))
+    }
+
+    @Test fun operatedTypeTextRequiresImePreparationFirst() = runBlocking {
+        val json = """{"name":"typed-text-check","version":1,"title":"Type text check","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"type_text":{"surface":"com.example.app","text":"hello"}}],"verify":[{"manual":"ok"}]}"""
+        val recipe = (RecipeJson.parse(json) as RecipeJson.Result.Parsed).recipe
+        val blockedDevice = FakeDevice().apply { foreground = "com.example.app"; prepareTyping = false }
+        val blocked = RecipeExecutor(blockedDevice, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertTrue(blocked.outcome is RecipeOutcome.Failed)
+        assertEquals(1, blockedDevice.prepareTypingCount)
+        assertEquals(null, blockedDevice.typedText)
+
+        val allowedDevice = FakeDevice().apply { foreground = "com.example.app" }
+        RecipeExecutor(allowedDevice, registry = listOf(recipe), sleeper = {}).run(recipe.name, emptyMap())
+        assertEquals(1, allowedDevice.prepareTypingCount)
+        assertEquals("hello", allowedDevice.typedText)
+    }
+
     @Test fun clickIfPresentAbsentContinuesAndRecordsEvidence() = runBlocking {
         val device = FakeDevice().apply { foreground = "com.example.app" }
         val recipe = clickIfPresentRecipe("\"surface\":\"com.example.app\",\"text\":\"Continue\"")
@@ -247,6 +332,7 @@ class RecipeEngineTest {
             "press_key" to """{"press_key":{"key":"enter"}}""",
             "wait_for" to """{"wait_for":{"text":"Dismiss","timeout_ms":500}}""",
             "click_if_present" to """{"click_if_present":{"surface":"com.example.app","text":"Maybe later"}}""",
+            "repeat_until" to """{"repeat_until":{"action":{"wait_seconds":{"value":0}},"verify_text":"Dismiss","surface":"com.example.app","max_attempts":3}}""",
             "read_screen" to """{"read_screen":true}""",
             "list_apps" to """{"list_apps":true}""",
             "share_text" to """{"share_text":{"text":"hello"}}""",
