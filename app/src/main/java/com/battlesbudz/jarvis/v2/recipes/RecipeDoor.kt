@@ -5,7 +5,9 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -106,6 +108,7 @@ class RecipeDoorHandler(
     private val recipeMutex = Mutex()
     private val requestLock = Any()
     private val queuedRecipeJobs = linkedSetOf<Job>()
+    private val cancelledRecipeJobs = linkedSetOf<Job>()
     private var runningRecipeJob: Job? = null
 
     suspend fun handle(method: String, path: String, headers: Map<String, String>, body: String): Reply {
@@ -190,26 +193,35 @@ class RecipeDoorHandler(
             is RecipeInputValidation.Valid -> Unit
         }
         diagnostics("Recipe door run recipe=$recipeName surface=$surface request_id=$requestId")
-        val requestJob = currentCoroutineContext()[Job]
+        val parentJob = currentCoroutineContext()[Job]
             ?: return Reply(500, errorJson("internal_error", "Recipe request has no cancellable job."))
+        // Keep recipe cancellation local to this request so handle() can return
+        // its cancelled reply without cancelling the caller that awaits it.
+        val requestJob = SupervisorJob(parentJob)
         synchronized(requestLock) { queuedRecipeJobs += requestJob }
         val result = try {
-            recipeMutex.withLock {
-                synchronized(requestLock) {
-                    queuedRecipeJobs.remove(requestJob)
-                    if (requestJob.isActive) runningRecipeJob = requestJob
+            withContext(requestJob) {
+                recipeMutex.withLock {
+                    synchronized(requestLock) {
+                        queuedRecipeJobs.remove(requestJob)
+                        if (requestJob.isActive) runningRecipeJob = requestJob
+                    }
+                    if (!requestJob.isActive) throw CancellationException("Recipe request cancelled before start")
+                    runner.run(recipeName, slots, surface)
                 }
-                if (!requestJob.isActive) throw CancellationException("Recipe request cancelled before start")
-                runner.run(recipeName, slots, surface)
             }
-        } catch (_: CancellationException) {
+        } catch (failure: CancellationException) {
+            val cancelledByDoor = synchronized(requestLock) { cancelledRecipeJobs.remove(requestJob) }
+            if (!cancelledByDoor) throw failure
             return Reply(200, JSONObject().put("result", "cancelled")
                 .put("recipe", recipeName).put("request_id", requestId).toString())
         } finally {
             synchronized(requestLock) {
                 queuedRecipeJobs.remove(requestJob)
+                cancelledRecipeJobs.remove(requestJob)
                 if (runningRecipeJob === requestJob) runningRecipeJob = null
             }
+            requestJob.cancel()
         }
         val outcome = when (result.outcome) {
             is RecipeOutcome.Verified -> "verified"
@@ -233,6 +245,8 @@ class RecipeDoorHandler(
             val active = runningRecipeJob?.takeIf { it.isActive }
             val waiting = queuedRecipeJobs.toList()
             queuedRecipeJobs.clear()
+            cancelledRecipeJobs.addAll(waiting)
+            if (active != null) cancelledRecipeJobs += active
             active to waiting
         }
         queued.forEach { it.cancel(CancellationException("Recipe request cancelled while queued")) }
