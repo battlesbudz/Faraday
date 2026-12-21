@@ -71,7 +71,7 @@ object VerbCatalog {
         VerbEntry("SetTimer", VerbCategory.APP_SYSTEM, VerbAccess.WRITE, "base: set_timer step", VerbStatus.BUILT, "Sets a countdown timer."),
         VerbEntry("ShowAlarms", VerbCategory.APP_SYSTEM, VerbAccess.READ, "base: show_alarms step", VerbStatus.BUILT, "Shows the clock alarms."),
         VerbEntry("AddCalendarEvent", VerbCategory.APP_SYSTEM, VerbAccess.WRITE, "base: calendar_event step", VerbStatus.BUILT, "Adds a calendar event through the calendar intent."),
-        VerbEntry("SetWheel", VerbCategory.APP_SYSTEM, VerbAccess.WRITE, "partial: node_action set_progress covers sliders only", VerbStatus.MISSING, "No picker-wheel verb yet."),
+        VerbEntry("SetWheel", VerbCategory.APP_SYSTEM, VerbAccess.WRITE, "recipe step set_wheel", VerbStatus.BUILT, "Sets NumberPicker wheels by bounded scroll steps with readback; calendar/clock-face pickers and custom wheels without range info fail plainly; main-screen route only, operated display route not yet."),
 
         VerbEntry("Navigate", VerbCategory.WEB, VerbAccess.WRITE, "base: browse_open tool (browser runtime gate off), open_website tool", VerbStatus.BUILT, "Model-visible only when the browser runtime is wired."),
         VerbEntry("ReadPage", VerbCategory.WEB, VerbAccess.READ, "base: web_fetch and browse_read tools (gates off); branch feature/hidden-browser reads one URL", VerbStatus.BUILT, "Gates keep it from the model until wired."),

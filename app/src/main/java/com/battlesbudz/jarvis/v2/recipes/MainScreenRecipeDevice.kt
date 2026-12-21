@@ -263,6 +263,60 @@ class MainScreenRecipeDevice(
         } finally { node.recycle() }
     }
 
+    override suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult {
+        val initial = findLive { SetWheelVerb.isWheelClass(it.className) && (text == null || it.text == text) && (viewId == null || it.viewId == viewId) }
+            ?: return FileVerbResult(false, "Picker wheel target was not found on the live screen.")
+        val initialRecipe = try { initial.toRecipeNode() } catch (_: RuntimeException) {
+            initial.recycle()
+            return FileVerbResult(false, "Picker wheel target could not be read on the live screen.")
+        }
+        if (!SetWheelVerb.isWheelClass(initialRecipe.className)) {
+            initial.recycle()
+            return FileVerbResult(false, "Target node class '${initialRecipe.className}' is not a NumberPicker wheel.")
+        }
+        val identityClass = initialRecipe.className
+        val identityBounds = initialRecipe.bounds
+        val identityViewId = initialRecipe.viewId
+        if (identityViewId.isNullOrBlank() && identityBounds == null) {
+            initial.recycle()
+            return FileVerbResult(false, "Picker wheel has no stable view ID or bounds for safe step-by-step tracking.")
+        }
+        val initialRange = if (Build.VERSION.SDK_INT >= 19) initial.rangeInfo else null
+        if (initialRange == null) {
+            initial.recycle()
+            return FileVerbResult(false, "NumberPicker wheel exposes no range info; it cannot be set deterministically.")
+        }
+        val plan = SetWheelVerb.plan(initialRange.current.toInt(), initialRange.min.toInt(), initialRange.max.toInt(), value)
+        initial.recycle()
+        if (plan is SetWheelVerb.Plan.Refused) return FileVerbResult(false, plan.reason)
+        plan as SetWheelVerb.Plan.Steps
+        val action = if (plan.direction == "scroll_forward") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        var moved = 0
+        repeat(plan.count) {
+            val live = findLive { candidate ->
+                if (!SetWheelVerb.isWheelClass(candidate.className)) false
+                else if (!identityViewId.isNullOrBlank()) candidate.viewId == identityViewId
+                else candidate.className == identityClass && candidate.bounds == identityBounds
+            } ?: return FileVerbResult(false, "Picker wheel disappeared after $moved of ${plan.count} steps; the value may be part-way.")
+            val accepted = try { live.performAction(action) } catch (_: RuntimeException) { false } finally { live.recycle() }
+            if (!accepted)
+                return FileVerbResult(false, "Picker wheel stopped after $moved of ${plan.count} steps; the value may be part-way.")
+            moved++
+        }
+        val finalNode = findLive { candidate ->
+            if (!SetWheelVerb.isWheelClass(candidate.className)) false
+            else if (!identityViewId.isNullOrBlank()) candidate.viewId == identityViewId
+            else candidate.className == identityClass && candidate.bounds == identityBounds
+        } ?: return FileVerbResult(false, "Picker wheel disappeared before readback after $moved steps; the value may be part-way.")
+        val actual = try {
+            if (Build.VERSION.SDK_INT >= 19) finalNode.rangeInfo?.current?.toInt() else null
+        } finally { finalNode.recycle() }
+        if (actual == null) return FileVerbResult(false, "Picker wheel range info was unavailable for readback after $moved steps.")
+        if (actual != value) return FileVerbResult(false, "Picker wheel read back $actual after setting target $value.")
+        return FileVerbResult(true, if (plan.count == 0) "Wheel was already set to $value and read back." else "Wheel set to $value and read back.")
+    }
+
     override suspend fun globalAction(action:String):Boolean {
         val svc=service()?:return false
         val id=when(action){"back"->1;"home"->2;"recents"->3;"notifications"->4;"quick_settings"->5;"power_dialog"->6;"toggle_split_screen"->if(Build.VERSION.SDK_INT>=24)7 else return false;"lock_screen"->if(Build.VERSION.SDK_INT>=28)8 else return false;"take_screenshot"->if(Build.VERSION.SDK_INT>=28)9 else return false;"keycode_headset_hook"->10;"accessibility_button"->if(Build.VERSION.SDK_INT>=30)11 else return false;"accessibility_button_chooser"->if(Build.VERSION.SDK_INT>=30)12 else return false;"accessibility_shortcut"->if(Build.VERSION.SDK_INT>=30)13 else return false;"dismiss_notification_shade"->if(Build.VERSION.SDK_INT>=31)14 else return false;"dpad_up"->if(Build.VERSION.SDK_INT>=33)15 else return false;"dpad_down"->if(Build.VERSION.SDK_INT>=33)16 else return false;"dpad_left"->if(Build.VERSION.SDK_INT>=33)17 else return false;"dpad_right"->if(Build.VERSION.SDK_INT>=33)18 else return false;"dpad_center"->if(Build.VERSION.SDK_INT>=33)19 else return false;else->return false}

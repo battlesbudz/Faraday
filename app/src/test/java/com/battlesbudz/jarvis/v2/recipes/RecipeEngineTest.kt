@@ -33,6 +33,8 @@ private class FakeDevice : RecipeDevice {
     val clipboard = mutableListOf<String>()
     val swipes = mutableListOf<List<Any>>()
     val nodeActions = mutableListOf<Triple<String,String?,String?>>()
+    val wheelCalls = mutableListOf<Triple<String?, String?, Int>>()
+    var wheelResult = FileVerbResult(true, "Wheel set and read back.")
     val globalActions = mutableListOf<String>()
     val gestures = mutableListOf<Pair<String,Long>>()
     val pressedKeys = mutableListOf<String>()
@@ -130,6 +132,10 @@ private class FakeDevice : RecipeDevice {
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
     override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
     override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean { nodeActions += Triple(action,text,viewId); return true }
+    override suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult {
+        wheelCalls += Triple(text, viewId, value)
+        return wheelResult
+    }
     override suspend fun globalAction(action:String):Boolean { globalActions += action; return true }
     override suspend fun gesturePercent(paths:String,durationMs:Long):Boolean { gestures += paths to durationMs; return true }
     override suspend fun clearFocusedText():Boolean = true
@@ -201,6 +207,36 @@ class RecipeEngineTest {
 
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
+
+    @Test fun setWheelRunsInClassBAndRequiresObservedWheel() = runBlocking {
+        fun imported(step: String): Recipe {
+            val json = """{"name":"wheel-step","version":1,"title":"Set wheel","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"read result"}]}"""
+            return (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        }
+        val wheel = node("3", viewId="com.example:id/wheel", cls="android.widget.NumberPicker")
+        val device = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(wheel) }
+        val recipe = imported("""{"set_wheel":{"text":"3","view_id":"com.example:id/wheel","value":7}}""")
+        val result = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(listOf(Triple("3", "com.example:id/wheel", 7)), device.wheelCalls)
+
+        device.wheelResult = FileVerbResult(false, "Range unavailable.")
+        val failed = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertEquals("Range unavailable.", failed.outcome.message)
+
+        device.nodes = listOf(node("3", viewId="com.example:id/field"))
+        device.wheelCalls.clear()
+        val missing = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(missing.outcome is RecipeOutcome.Failed)
+        assertTrue(device.wheelCalls.isEmpty())
+    }
+
+    @Test fun setWheelImportRejectsMissingOrNonIntegerValue() {
+        fun json(step: String) = """{"name":"wheel-import","version":1,"title":"Set wheel","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"read result"}]}"""
+        assertTrue(RecipeImport.validate(json("""{"set_wheel":{"text":"Month"}}""")) is RecipeImport.Validation.Rejected)
+        assertTrue(RecipeImport.validate(json("""{"set_wheel":{"text":"Month","value":"next"}}""")) is RecipeImport.Validation.Rejected)
+    }
 
     @Test fun everyValidatorTypeIsImportableAndHandledByExecutor() = runBlocking {
         val samples = linkedMapOf(

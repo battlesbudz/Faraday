@@ -67,6 +67,8 @@ interface RecipeDevice {
     suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean = false
     suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean = false
     suspend fun nodeAction(action: String, text: String?, viewId: String?, args: Map<String, String>): Boolean = false
+    suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult =
+        FileVerbResult(false, "Setting a picker wheel is not available on this device route.")
     suspend fun globalAction(action: String): Boolean = false
     /** paths grammar: strokes separated by ';', points by '>', each point "x,y" in percent coordinates 0..100. */
     suspend fun gesturePercent(paths: String, durationMs: Long): Boolean = false
@@ -156,7 +158,7 @@ class RecipeExecutor(
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity",
-            "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+            "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
             "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
@@ -792,6 +794,22 @@ class RecipeExecutor(
                         ?: return RecipeOutcome.Failed("node_action target was not found.")
                     if (action !in match.actions) return RecipeOutcome.Failed("Node does not expose accessibility action '$action'.")
                     if (device.nodeAction(action,target,view,fields)) RecipeOutcome.DispatchedUnverified("Accessibility node action '$action' dispatched.") else RecipeOutcome.Failed("Accessibility node action '$action' was rejected by the live node.")
+                }
+                "set_wheel" -> {
+                    val target = fields["text"]?.takeIf { it.isNotBlank() } ?: fields["target_text"]?.takeIf { it.isNotBlank() }
+                    val view = fields["view_id"]
+                    val surface = fields["surface"]
+                    val value = fields["value"]?.toIntOrNull()
+                        ?: return RecipeOutcome.Blocked("set_wheel value must be an integer.")
+                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable for set_wheel.")
+                    if (surface != null && obs.foregroundPackage != surface)
+                        return RecipeOutcome.Failed("set_wheel surface is not foreground.")
+                    val match = obs.nodes.firstOrNull {
+                        SetWheelVerb.isWheelClass(it.className) &&
+                            (target == null || it.text == target) && (view == null || it.viewId == view)
+                    } ?: return RecipeOutcome.Failed("set_wheel target wheel was not found.")
+                    val result = device.setWheel(match.text, match.viewId, value)
+                    if (result.success) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                 }
                 "global_action" -> { val a=fields["action"].orEmpty(); if(a !in GLOBAL_ACTIONS) return RecipeOutcome.Blocked("Unknown global_action '$a'."); if(device.globalAction(a)) RecipeOutcome.DispatchedUnverified("Global action '$a' dispatched.") else RecipeOutcome.Failed("Global action '$a' was rejected or unavailable.") }
                 "gesture" -> { val p=fields["paths"].orEmpty(); val ms=fields["duration_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("gesture duration_ms invalid."); if(!validGesture(p,ms)) return RecipeOutcome.Blocked("gesture paths or duration invalid."); if(device.gesturePercent(p,ms)) RecipeOutcome.DispatchedUnverified("Multi-stroke gesture dispatched.") else RecipeOutcome.Failed("Gesture dispatch failed.") }

@@ -17,7 +17,7 @@ object RecipeImport {
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
-        "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+        "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
@@ -151,6 +151,16 @@ object RecipeImport {
                         if (!valid) errors += "step $index: node_action $action needs numeric $k"
                     }
                     if (action == "set_text" && step.fields["text_value"] == null) errors += "step $index: node_action set_text needs text_value"
+                }
+                "set_wheel" -> {
+                    if (listOf("text", "target_text", "view_id").none { !step.fields[it].isNullOrBlank() })
+                        errors += "step $index: set_wheel needs text, target_text, or view_id"
+                    step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: set_wheel surface has invalid package syntax" }
+                    val raw = step.fields["value"]
+                    val valid = if (raw != null && Regex("\\{[a-z][a-z0-9_]*}").matches(raw))
+                        parsed.input(raw.substring(1, raw.length - 1))?.type == RecipeInputType.INTEGER
+                    else raw?.toIntOrNull() != null
+                    if (!valid) errors += "step $index: set_wheel value must be an integer literal or declared INTEGER input"
                 }
                 "global_action" -> if (step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center")) errors += "step $index: global_action unknown action"
                 "gesture" -> {

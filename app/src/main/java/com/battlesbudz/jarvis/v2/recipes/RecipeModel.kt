@@ -150,7 +150,7 @@ object RecipeValidator {
         "long_press_text", "clipboard_write", "paste_clipboard",
         "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
         "write_audit", "ui_click_xy_percent", "ui_click_identity",
-        "node_action", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+        "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
@@ -244,6 +244,7 @@ object RecipeValidator {
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: ${step.type} requires class C per-action approval"
             if (step.type == "web_capture") WebVerbs.validateCapture(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "set_wheel") SetWheelVerb.validate(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "web_evaluate_js") WebVerbs.validateEvaluate(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "web_site_mode") WebVerbs.validateSiteMode(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "web_script") WebScripts.validateScript(step.fields).forEach { errors += "step $index: $it" }
