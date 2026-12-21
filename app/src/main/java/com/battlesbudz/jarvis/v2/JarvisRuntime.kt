@@ -92,6 +92,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Application-context runtime. The foreground service owns voice execution; UI only observes. */
 internal class JarvisRuntime private constructor(context: android.content.Context) : android.content.ContextWrapper(context),
@@ -562,6 +564,47 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             val startMs = System.currentTimeMillis()
             val appLabel = target ?: recipeName
             fun record(line: String) = diagnosticRecorder.recordImportant("Piece1 $line")
+            val imeControl = com.battlesbudz.jarvis.v2.recipes.MainScreenRecipeDevice(
+                applicationContext, diagnosticRecorder::recordImportant)
+            val imeContainMutex = Mutex()
+            fun configuredImePackage(): String? = try {
+                android.provider.Settings.Secure.getString(contentResolver, android.provider.Settings.Secure.DEFAULT_INPUT_METHOD)
+                    ?.substringBefore('/')?.takeIf { com.battlesbudz.jarvis.v2.recipes.RecipeFences.validPackageName(it) }
+            } catch (_: Exception) { null }
+            suspend fun containMainIme(reason: String): Boolean {
+                imeContainMutex.withLock {
+                    val imePackage = configuredImePackage()
+                    val foreground = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
+                        .displayForegroundPackages()[0]
+                    if (!com.battlesbudz.jarvis.v2.recipes.ImeSpillDecision.isImeForeground(foreground, imePackage)) return@withLock true
+                    record("ime_spill_detected displayId=0 package=$foreground reason=$reason")
+                    val maxRetries = 3
+                    for (attempt in 1..maxRetries) {
+                        val before = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
+                            .displayForegroundPackages()[0]
+                        if (!com.battlesbudz.jarvis.v2.recipes.ImeSpillDecision.isImeForeground(before, imePackage)) {
+                            record("ime_spill_contained displayId=0 package=$foreground attempt=${attempt - 1} action=already_gone")
+                            return@withLock true
+                        }
+                        val accepted = runCatching { imeControl.globalAction("back") }.getOrDefault(false)
+                        kotlinx.coroutines.delay(120)
+                        val after = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
+                            .displayForegroundPackages()[0]
+                        val gone = !com.battlesbudz.jarvis.v2.recipes.ImeSpillDecision.isImeForeground(after, imePackage)
+                        when (com.battlesbudz.jarvis.v2.recipes.ImeSpillDecision.decide(
+                            imeDetected = true, imeGoneAfterDismiss = gone, retries = attempt, maxRetries = maxRetries)) {
+                            com.battlesbudz.jarvis.v2.recipes.ImeSpillDecision.Result.CONTAINED -> {
+                                record("ime_spill_contained displayId=0 package=$foreground attempt=$attempt action=back accepted=$accepted")
+                                return@withLock true
+                            }
+                            com.battlesbudz.jarvis.v2.recipes.ImeSpillDecision.Result.ESCALATE -> break
+                            else -> Unit
+                        }
+                    }
+                    record("ime_spill_uncontained displayId=0 package=$imePackage retries=$maxRetries")
+                    false
+                }
+            }
             record("start recipe=$recipeName surface=operated app=${target ?: "unknown"} batteryWhitelist=$whitelist")
             record("main_before displayId=0 foreground=${mainBefore ?: "none"}")
 
@@ -586,6 +629,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                     Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
                 },
                 diagnostics = diagnosticRecorder::recordImportant,
+                prepareMainIme = { containMainIme("before_type_text") },
                 onDisplayCreated = { id, width, height, dpi ->
                     com.battlesbudz.jarvis.v2.display.OperatedRunWatch.update { it.copy(displayId = id) }
                     record("display_created displayId=$id width=$width height=$height densityDpi=$dpi")
@@ -685,6 +729,18 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                                     record("foreground displayId=$id package=${foregrounds[id] ?: "none"} mainForeground displayId=0 package=${main ?: "none"}")
                                     foregroundReported = true
                                 }
+                                val imePackage = configuredImePackage()
+                                if (com.battlesbudz.jarvis.v2.recipes.ImeSpillDecision
+                                        .isImeForeground(main, imePackage)) {
+                                    if (!containMainIme("spill_watch")) {
+                                        spilled = true
+                                        spillFlag.set(true)
+                                        record("spill displayId=0 package=$main reason=ime_uncontained")
+                                        job.cancel()
+                                        break
+                                    }
+                                    continue
+                                }
                                 if (session.launchBlockReason != "open_on_main_screen" && mainBefore != currentTarget &&
                                     watch.isSpill(currentTarget, main)) {
                                     spilled = true
@@ -707,6 +763,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                     }
                 }
             } finally {
+                runCatching { imeControl.close() }
                 spilled = spilled || spillFlag.get()
                 displayId = session.operatedDisplayId ?: displayId
                 val mainAfter = com.battlesbudz.jarvis.v2.perception.OperatedTreeAccessibilityService
