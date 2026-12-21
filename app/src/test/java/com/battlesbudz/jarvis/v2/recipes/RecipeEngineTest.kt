@@ -467,6 +467,63 @@ class RecipeEngineTest {
         assertTrue(d.tappedTexts.isEmpty())
     }
 
+    @Test fun operatedSpotifyAddTextAnchorsTapDerivedRowPointOnce() = runBlocking {
+        val json = """{"name":"spotify-row","version":1,"title":"Spotify row","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{"query":{"type":"string","required":true,"max_length":80}},"steps":[{"ui_click":{"target":"spotify-first-result-row"}}],"verify":[{"manual":"read result"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val bounds = RecipeBounds(842, 293, 950, 419)
+        val d = FakeDevice().apply {
+            foreground = "com.spotify.music"
+            nodes = listOf(
+                node("", flags = setOf("editable", "focused"), bounds = RecipeBounds(100, 100, 700, 280)),
+                node("Add Example Playlist to My Library", flags = setOf("clickable"), bounds = bounds),
+                node(null, flags = setOf("clickable"), cls = "android.view.View", bounds = RecipeBounds(20, 900, 1000, 1000)),
+                node("Play", flags = setOf("clickable"), bounds = RecipeBounds(500, 900, 600, 950)),
+            )
+            observationForegrounds = listOf("com.spotify.music", "com.spotify.music", "com.spotify.music")
+        }
+        val result = RecipeExecutor(d, sleeper = {}, registry = listOf(recipe)).run(recipe.name, mapOf("query" to "Example"))
+        assertEquals(listOf(421 to 356), d.pointTaps)
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+    }
+
+    @Test fun spotifyAddButtonViewIdAnchorStillWorksAndRejectsUnsafeRegions() = runBlocking {
+        val json = """{"name":"spotify-row-id","version":1,"title":"Spotify row","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click":{"target":"spotify-first-result-row"}}],"verify":[{"manual":"read result"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        fun run(nodes: List<RecipeNode>): FakeDevice {
+            val d = FakeDevice().apply { foreground = "com.spotify.music"; this.nodes = nodes }
+            RecipeExecutor(d, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+            return d
+        }
+        val editor = node("", flags = setOf("editable"), bounds = RecipeBounds(100, 100, 700, 280))
+        val safe = run(listOf(editor, node("Add", flags = setOf("clickable"), viewId = "com.spotify:id/add_button", bounds = RecipeBounds(842, 293, 950, 419)), node(null, flags = setOf("clickable"), bounds = RecipeBounds(20, 900, 1000, 1000))))
+        assertEquals(listOf(421 to 356), safe.pointTaps)
+        val unsafe = run(listOf(editor,
+            node("Add First to My Library", flags = setOf("clickable"), bounds = RecipeBounds(842, 200, 950, 260)),
+            node("Add Player to My Library", flags = setOf("clickable", "focused"), bounds = RecipeBounds(842, 800, 950, 860))))
+        assertTrue(unsafe.pointTaps.isEmpty())
+        val noAnchor = run(listOf(
+            node("Add Orphan to My Library", flags = setOf("clickable"), bounds = RecipeBounds(842, 293, 950, 419)),
+            node(null, flags = setOf("clickable"), bounds = RecipeBounds(20, 900, 1000, 1000))))
+        assertTrue(noAnchor.pointTaps.isEmpty())
+    }
+
+    @Test fun spotifyPlaylistDeeplinkUiClickIsFencedAndVerified() = runBlocking {
+        val id = "0123456789ABCDEFGHIJKL"
+        fun imported(playlist: String) = (RecipeImport.validate("""{"name":"spotify-link","version":1,"title":"Spotify link","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click":{"target":"spotify-playlist-deeplink","playlist":"$playlist"}}],"verify":[{"manual":"read result"}]}""") as RecipeImport.Validation.Accepted).recipe
+        val accepted = imported("https://open.spotify.com/playlist/$id?si=test")
+        val d = FakeDevice().apply { nodes = listOf(node("Play playlist", flags = setOf("clickable"), bounds = RecipeBounds(200, 300, 500, 360))) }
+        val result = RecipeExecutor(d, sleeper = {}, registry = listOf(accepted)).run(accepted.name, emptyMap())
+        assertEquals(listOf("spotify:playlist:$id"), d.intentUris)
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        val invalid = imported("https://open.spotify.com/album/$id")
+        val badDevice = FakeDevice()
+        assertTrue(RecipeExecutor(badDevice, sleeper = {}, registry = listOf(invalid)).run(invalid.name, emptyMap()).outcome is RecipeOutcome.Blocked)
+        assertTrue(badDevice.intentUris.isEmpty())
+        val targetJson = """{"name":"spotify-target","version":1,"title":"Spotify target","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click":{"target":"spotify-playlist-deeplink","playlist":"$id"}}],"verify":[{"manual":"read result"}]}"""
+        assertTrue(RecipeImport.validate(targetJson) is RecipeImport.Validation.Accepted)
+        assertTrue(RecipeImport.validate(targetJson.replace("spotify-playlist-deeplink", "arbitrary-node")) is RecipeImport.Validation.Rejected)
+    }
+
     @Test fun importedRecipeInterpreterRunsTorchAndWaitSteps() = runBlocking {
         val json = """
             {"name":"imported-torch","version":1,"title":"Imported torch",
