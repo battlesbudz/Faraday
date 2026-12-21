@@ -809,7 +809,7 @@ class RecipeExecutor(
                             (target == null || it.text == target) && (view == null || it.viewId == view)
                     } ?: return RecipeOutcome.Failed("set_wheel target wheel was not found.")
                     val result = device.setWheel(match.text, match.viewId, value)
-                    if (result.success) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
+                    if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                 }
                 "global_action" -> { val a=fields["action"].orEmpty(); if(a !in GLOBAL_ACTIONS) return RecipeOutcome.Blocked("Unknown global_action '$a'."); if(device.globalAction(a)) RecipeOutcome.DispatchedUnverified("Global action '$a' dispatched.") else RecipeOutcome.Failed("Global action '$a' was rejected or unavailable.") }
                 "gesture" -> { val p=fields["paths"].orEmpty(); val ms=fields["duration_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("gesture duration_ms invalid."); if(!validGesture(p,ms)) return RecipeOutcome.Blocked("gesture paths or duration invalid."); if(device.gesturePercent(p,ms)) RecipeOutcome.DispatchedUnverified("Multi-stroke gesture dispatched.") else RecipeOutcome.Failed("Gesture dispatch failed.") }
