@@ -105,11 +105,11 @@ class ModelDetailsComposeTest {
         } }
         compose.onNodeWithTag("model_details_speed")
             .assertTextEquals("Observed TTFT median: 55 ms (1 sample)")
-        compose.onNodeWithText("Tool-call fixture agreement: 80% (4/5)").assertExists()
-        compose.onNodeWithText("Exact agreement with the fixture set and tool schema. This does not prove " +
-            "a requested phone action would succeed.").assertExists()
+        compose.onNodeWithText("Tool request match: 80% (4/5)").assertExists()
+        compose.onNodeWithText("Matched sample tool requests and required fields. This does not guarantee " +
+            "a requested phone action will succeed.").assertExists()
         compose.runOnIdle { fingerprint.value = "replacement-model-fixture" }
-        compose.onNodeWithText("Tool-call fixture agreement: 80% (4/5)").assertDoesNotExist()
+        compose.onNodeWithText("Tool request match: 80% (4/5)").assertDoesNotExist()
         compose.onNodeWithText("Tool reliability: not yet measured.").assertExists()
         compose.onNodeWithTag("model_details_speed")
             .assertTextEquals("Observed TTFT median: 55 ms (1 sample)")

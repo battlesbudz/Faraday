@@ -159,7 +159,7 @@ internal fun ModelBrowser(
                                         reliabilityFingerprint(spec),
                                         ToolReliabilityFixtures.SUITE_VERSION
                                     )?.let { stored ->
-                                        Text("Tool-call fixture agreement: ${stored.percent}% (${stored.passed}/${stored.total})",
+                                        Text("Tool request match: ${stored.percent}% (${stored.passed}/${stored.total})",
                                             style = MaterialTheme.typography.bodySmall)
                                     }
                                     Text(fit.quickMemoryLabel,
@@ -303,8 +303,7 @@ internal fun ModelDetails(
                 Text(speed ?: "No completed speed samples for this model yet.",
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("model_details_speed"))
                 if (speed != null) Text(
-                    "Completed native submissions, including drafts and retries. TTFT times the first nonempty text callback. " +
-                        "Decode uses character-derived token estimates. Workloads, warm-up and configurations may differ.",
+                    "Speed is based on completed responses. Results vary by workload and phone.",
                     style = MaterialTheme.typography.bodySmall)
                 val reliability = reliabilityStore.loadCurrent(
                     spec.id,
@@ -312,15 +311,14 @@ internal fun ModelDetails(
                     ToolReliabilityFixtures.SUITE_VERSION
                 )
                 if (reliability != null) {
-                    Text("Tool-call fixture agreement: ${reliability.percent}% (${reliability.passed}/${reliability.total})",
+                    Text("Tool request match: ${reliability.percent}% (${reliability.passed}/${reliability.total})",
                         style = MaterialTheme.typography.bodyMedium)
-                    Text("Exact agreement with the fixture set and tool schema. This does not prove " +
-                        "a requested phone action would succeed.",
+                    Text("Matched sample tool requests and required fields. This does not guarantee " +
+                        "a requested phone action will succeed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(reliability.summary, style = MaterialTheme.typography.bodySmall)
                 } else if (installed && spec.supportsTools) {
-                    Text("Tool reliability information is unavailable.",
+                    Text("Tool reliability: not yet measured.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

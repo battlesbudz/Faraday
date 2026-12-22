@@ -131,7 +131,7 @@ class ReleaseJourneyModelUiTest {
         compose.onNodeWithTag("model_browse").performClick()
         compose.onNodeWithTag("model_search").performTextInput("Zamba2-2.7B")
         compose.onNodeWithTag("model_family_Zamba").performClick()
-        compose.onNodeWithText("Warning: GPU startup reportedly rebooted", substring = true)
+        compose.onNodeWithText("GPU startup can restart some phones", substring = true)
             .performScrollTo().assertExists()
         compose.onNodeWithTag("model_choose_Zamba2-2.7B-instruct").performScrollTo().performClick()
         compose.onNodeWithText("Known issue — read before choosing").assertExists()

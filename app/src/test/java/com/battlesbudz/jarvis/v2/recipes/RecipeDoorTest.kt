@@ -146,7 +146,7 @@ class RecipeDoorTest {
         val tapReply = door.handle("GET", "/verbs/verb/Tap", auth, "")
         assertEquals(200, tapReply.status)
         assertTrue(JSONObject(tapReply.json).getJSONObject("verb")
-            .getString("provider").contains("ui_click"))
+            .getString("provider").contains("Screen taps"))
         assertEquals(404, door.handle("GET", "/verbs/verb/Nope", auth, "").status)
         assertEquals(401, door.handle("GET", "/verbs", emptyMap(), "").status)
     }

@@ -73,7 +73,7 @@ class VerbCatalogTest {
         assertNull(VerbCatalog.categoryJson("nope"))
 
         val detail = JSONObject(VerbCatalog.detailJson("PhoneCommand")!!).getJSONObject("verb")
-        assertTrue(detail.getString("provider").contains("feature/shell-command"))
+        assertEquals("Phone commands", detail.getString("provider"))
         assertEquals("built", detail.getString("status"))
         assertNull(VerbCatalog.detailJson("nope"))
     }

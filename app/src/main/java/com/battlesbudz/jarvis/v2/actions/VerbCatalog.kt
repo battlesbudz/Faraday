@@ -86,11 +86,11 @@ object VerbCatalog {
         VerbEntry("WaitFor", VerbCategory.WEB, VerbAccess.READ, "Screen reading", VerbStatus.BUILT, "Waits for text to appear on screen."),
         VerbEntry("KeepOpen", VerbCategory.WEB, VerbAccess.WRITE, "App control", VerbStatus.BUILT, "Keeps an app open after a task."),
 
-        VerbEntry("RunCommand", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "Sandbox", VerbStatus.BUILT, "Runs an approved command in the sandbox."),
+        VerbEntry("RunCommand", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "Commands", VerbStatus.BUILT, "Runs an approved command."),
         VerbEntry("RunBundledScript", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "Bundled scripts", VerbStatus.BUILT, "Runs a bundled script."),
-        VerbEntry("ReadFile", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "Workspace files", VerbStatus.BUILT, "Reads text files in the Faraday workspace."),
-        VerbEntry("WriteFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "Workspace files", VerbStatus.BUILT, "Writes text files in the Faraday workspace with approval."),
-        VerbEntry("SearchFiles", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "Workspace files", VerbStatus.BUILT, "Searches text files in the Faraday workspace."),
+        VerbEntry("ReadFile", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "Workspace files", VerbStatus.BUILT, "Reads text files in the workspace."),
+        VerbEntry("WriteFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "Workspace files", VerbStatus.BUILT, "Writes text files in the workspace with approval."),
+        VerbEntry("SearchFiles", VerbCategory.SANDBOX_FILES, VerbAccess.READ, "Workspace files", VerbStatus.BUILT, "Searches text files in the workspace."),
         VerbEntry("ShareFile", VerbCategory.SANDBOX_FILES, VerbAccess.WRITE, "Workspace files", VerbStatus.BUILT, "Shares a workspace file with approval."),
 
         VerbEntry("Wait", VerbCategory.INTERACTION, VerbAccess.CONTROL, "Phone recipes", VerbStatus.BUILT, "Waits for a set time."),

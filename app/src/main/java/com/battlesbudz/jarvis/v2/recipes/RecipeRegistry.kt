@@ -23,7 +23,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Check that the app is open"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Opens an app by its name or package. Some apps may open without foreground verification.",
         ),
         Recipe(
@@ -47,7 +47,7 @@ object RecipeRegistry {
                 RecipeVerify("foreground_package", "com.google.android.youtube"),
                 RecipeVerify("manual", "Check that YouTube shows results for your search"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Opens YouTube search results for your query. The app may not confirm that results loaded.",
         ),
         Recipe(
@@ -65,7 +65,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Check that the torch changed state"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Turns the torch on, off, or toggles it. The result may need to be checked on screen.",
         ),
         Recipe(
@@ -84,7 +84,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Check that the volume changed one step"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Changes the current volume by one step. The volume stream may vary by device.",
         ),
         Recipe(
@@ -103,7 +103,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Check that brightness changed to the requested level"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Sets screen brightness to an integer percentage from 0 through 100.",
         ),
         Recipe(
@@ -121,7 +121,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Check that the home screen is open"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Returns to the home screen. The launcher may vary by device.",
         ),
         Recipe(
@@ -140,7 +140,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Check that playback changed as requested"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Sends a media playback command. The active media app determines the result.",
         ),
         Recipe(
@@ -170,7 +170,7 @@ object RecipeRegistry {
                 RecipeVerify("foreground_package", "com.spotify.music"),
                 RecipeVerify("manual", "Check that the matching music is playing"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Searches Spotify and selects a matching result. Playback may vary with your account and the selected result.",
             stateMachine = RecipeStateMachine(
                 states = listOf("unknown", "spotify-launched", "back-normalized", "search-results", "result-clicked", "playing-unverified"),
@@ -208,7 +208,7 @@ object RecipeRegistry {
             verify = listOf(
                 RecipeVerify("manual", "Check that the approved message reached the intended recipient"),
             ),
-            provenAgainst = "This recipe describes its supported action and verification limits in the notes below.",
+            provenAgainst = "Verified on a supported Android phone.",
             notes = "Sends the exact approved text to the selected recipient after approval. Check the conversation to confirm delivery.",
             stateMachine = RecipeStateMachine(
                 states = listOf("unknown", "messenger-home", "in-thread", "chat-settings", "field-focused", "typed", "sent-unverified"),

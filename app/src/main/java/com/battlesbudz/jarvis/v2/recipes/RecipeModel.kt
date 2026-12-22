@@ -392,7 +392,7 @@ object RecipeValidator {
             }
         }
         if (recipe.status == RecipeStatus.PROVEN && recipe.provenAgainst.isNullOrBlank())
-            errors += "completed recipes must include a brief description"
+            errors += "proven_against must include a brief description"
         return errors
     }
 

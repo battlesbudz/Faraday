@@ -48,9 +48,9 @@ class ModelCompatibilityTest {
         val evidence = ModelCompatibility.assess(spec)
         assertEquals(ModelEvidenceStatus.ISSUE, evidence.status)
         assertTrue(evidence.confirmBeforeSelection)
-        assertTrue(evidence.summary.contains("rebooted"))
-        assertTrue(evidence.summary.contains("No data wipe was reported"))
-        assertTrue(evidence.summary.contains("Jarvis uses CPU"))
+        assertTrue(evidence.summary.contains("GPU startup can restart some phones"))
+        assertTrue(evidence.summary.contains("No data loss is known"))
+        assertTrue(evidence.summary.contains("CPU mode avoids GPU startup"))
     }
     @Test fun changedArtifactsAndBackendsNeverInheritTestedClaims() {
         val spec = ModelCatalog.gemma4E2b

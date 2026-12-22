@@ -207,7 +207,7 @@ object ModelCompatibility {
             ModelEvidence(ModelEvidenceStatus.TESTED, "Shown to work on an Android phone. Performance on yours may vary.",
                 "Compatibility and performance vary by phone and task. Check that the model works for your needs.", "https://huggingface.co/litert-community/Zamba2-1.2B-instruct", false)),
         "Zamba2-2.7B-instruct" to Entry("601e96057ddeb6fc1a7451f193e475419c7b121408d841c08cef391f051835f1", false, 1280,
-            ModelEvidence(ModelEvidenceStatus.ISSUE, "GPU startup may restart some phones. Use CPU if available.",
+            ModelEvidence(ModelEvidenceStatus.ISSUE, "GPU startup can restart some phones. No data loss is known. CPU mode avoids GPU startup.",
                 "Compatibility and performance vary by phone and task. Check that the model works for your needs.", "https://huggingface.co/litert-community/Zamba2-2.7B-instruct", true)),
         "codegemma-7b-it-int4-litertlm" to Entry("895b4ef975512d67d3a9160305f1e9d7525bf87bbfa01ec33225325b35983f5b", true, 1280,
             ModelEvidence(ModelEvidenceStatus.EXPERIMENTAL, "Compatibility with this download may vary by phone.",
