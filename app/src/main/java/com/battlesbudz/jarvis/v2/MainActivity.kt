@@ -20,8 +20,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+
+    private val capsuleActivityVisible = MutableStateFlow(false)
+    private val capsuleServiceAvailable = MutableStateFlow(false)
 
     private val runtime get() = JarvisRuntime.get(applicationContext)
     private val modelSetup by lazy {
@@ -86,6 +90,31 @@ class MainActivity : ComponentActivity() {
         // the keyboard height twice and leaving a keyboard-sized empty gap
         // under the chat composer. Pin the insets model explicitly.
         enableEdgeToEdge()
+        capsuleServiceAvailable.value = com.battlesbudz.jarvis.v2.actions.ScreenControlService.connectedInstance() != null
+        com.battlesbudz.jarvis.v2.capsule.CapsuleOverlayController.start(applicationContext,
+            com.battlesbudz.jarvis.v2.capsule.CapsuleOverlayPorts(
+                journal = runtime.phoneTasks,
+                busy = runtime.chatBusy,
+                activityVisible = capsuleActivityVisible,
+                serviceAvailable = capsuleServiceAvailable,
+                operatedRun = com.battlesbudz.jarvis.v2.display.OperatedRunWatch.state,
+                agentActivity = runtime.agentActivity,
+                currentConversationId = { runtime.conversationHistory.current.value.id },
+                sendCurrent = { text, attachment ->
+                    runtime.sendChat(text, attachment).also { error ->
+                        if (error != null && attachment != null) com.battlesbudz.jarvis.v2.chat.ChatMediaStore.discard(applicationContext, attachment)
+                    }
+                },
+                taskAction = runtime::phoneTaskAction,
+                cancelGroup = runtime::cancelPhoneTask,
+                stopScreen = { com.battlesbudz.jarvis.v2.actions.ScreenControlService.sharedSession.requestStop() },
+                stopOperated = com.battlesbudz.jarvis.v2.display.OperatedRunWatch::requestStop,
+                captureScreenshot = {
+                    com.battlesbudz.jarvis.v2.actions.ScreenControlService.captureScreenshot()?.let { bytes ->
+                        runCatching { com.battlesbudz.jarvis.v2.chat.ChatMediaStore.prepareScreenshot(applicationContext, bytes) }.getOrNull()
+                    }
+                },
+            ))
         val interruptedSession = runtime.sessionPreferences.getBoolean("sending", false)
         if (!runtime.voiceSessionArmed) runtime.shortTermContext.restoreSummary(
             if (interruptedSession) null else {
@@ -317,15 +346,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        capsuleActivityVisible.value = true
+        capsuleServiceAvailable.value = com.battlesbudz.jarvis.v2.actions.ScreenControlService.connectedInstance() != null
+        com.battlesbudz.jarvis.v2.capsule.CapsuleOverlayController.refresh()
         runtime.privilegeSupervisor.onForeground()
         runtime.activityVisible = true
         runtime.resumePhoneTasksAfterUnlock()
     }
     override fun onPause() {
         runtime.activityVisible = false
+        capsuleActivityVisible.value = false
+        com.battlesbudz.jarvis.v2.capsule.CapsuleOverlayController.refresh()
         super.onPause()
     }
     override fun onDestroy() {
+        com.battlesbudz.jarvis.v2.capsule.CapsuleOverlayController.stop()
         runtime.detachUi()
         // Voice jobs and models belong to the service runtime, including during Activity recreation.
         super.onDestroy()

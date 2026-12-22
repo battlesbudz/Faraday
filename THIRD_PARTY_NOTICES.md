@@ -1,5 +1,22 @@
 # Third-party notices
 
+## Mika floating capsule logic adaptations
+
+`CapsuleDomain.kt`, `CapsuleModel.kt`, `CapsuleCardModel.kt`, `CapsuleDock.kt`,
+`DoubleTap.kt`, `CapsuleIdle.kt`,
+`CapsulePreview.kt`, and `CapsuleVoice.kt` adapt pure floating-capsule domain,
+selection, timing, placement, preview, and routing logic from Mika by Wang Zan
+(Apache License 2.0), source revision `2ca391c4c868`:
+https://github.com/wangzan101/Mika/tree/2ca391c4c868/app/src/main/java/com/wangzan101/mika/capsule.
+Android overlay layout/gesture behavior in `CapsuleOverlayController.kt`, card
+view-model additions, dock preferences, and projection timing conventions adapt
+Mika's `CapsuleController.kt`, `CapsuleContent.kt`, `CapsuleCardContent.kt`, and
+`CapsuleDock.kt`. Faraday's journal and process-state projection, window
+management, package names, and English public-facing copy are new or changed;
+each adapted file marks those changes in its header. The full license is
+included at `app/src/main/assets/licenses/smart-turn/Apache-2.0.txt`; the
+upstream LICENSE is at https://github.com/wangzan101/Mika/blob/2ca391c4c868/LICENSE.
+
 ## Mika ADB pairing primitives
 
 `AdbEd25519.kt`, `AdbSpake2.kt`, and `AdbPairingAuth.kt` are adaptations of

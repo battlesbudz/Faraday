@@ -12,6 +12,20 @@ import java.util.UUID
 
 /** Copy user-selected content locally; no enduring provider permission or full-size bitmap needed. */
 @Keep object ChatMediaStore {
+    fun prepareScreenshot(context: Context, png: ByteArray): ChatAttachment {
+        require(png.isNotEmpty()) { "The screen could not be captured." }
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(png))) { decoder, info, _ ->
+            val scale = minOf(1.0, 1536.0 / maxOf(info.size.width, info.size.height))
+            decoder.setTargetSize(maxOf(1, (info.size.width * scale).toInt()), maxOf(1, (info.size.height * scale).toInt()))
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        val bytes = try { ByteArrayOutputStream().use { out ->
+            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)) { "The screen image could not be prepared." }
+            out.toByteArray()
+        } } finally { bitmap.recycle() }
+        return store(context, bytes, ".jpg", AttachmentKind.IMAGE)
+    }
+
     fun prepare(context: Context, source: Uri, kind: AttachmentKind): ChatAttachment {
         val input = context.contentResolver.openInputStream(source) ?: error("This file could not be opened.")
         val raw = input.use(AttachmentPolicy::readBounded)
