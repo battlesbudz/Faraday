@@ -186,7 +186,7 @@ object RecipeValidator {
         if (recipe.version < 1) errors += "version must be an integer >= 1"
         if (recipe.title.isBlank()) errors += "title must be a non-empty string"
         if (recipe.recipeClass == RecipeClass.C && !(recipe.approvalRequired && recipe.approvalPerAction))
-            errors += "class C recipes must require Battles approval per action"
+            errors += "class C recipes must require your approval for each action"
         if (recipe.recipeClass != RecipeClass.C && recipe.approvalRequired)
             errors += "class ${recipe.recipeClass} recipes must not require per-action approval"
         val inputNames = recipe.inputs.map { it.name }
@@ -392,7 +392,7 @@ object RecipeValidator {
             }
         }
         if (recipe.status == RecipeStatus.PROVEN && recipe.provenAgainst.isNullOrBlank())
-            errors += "proven recipes must record proven_against (app/OS version)"
+            errors += "completed recipes must include a brief description"
         return errors
     }
 

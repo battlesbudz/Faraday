@@ -320,7 +320,7 @@ internal fun ModelDetails(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(reliability.summary, style = MaterialTheme.typography.bodySmall)
                 } else if (installed && spec.supportsTools) {
-                    Text("Tool reliability: not yet measured.",
+                    Text("Tool reliability information is unavailable.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

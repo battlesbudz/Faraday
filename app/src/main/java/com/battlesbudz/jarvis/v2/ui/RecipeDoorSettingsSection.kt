@@ -82,11 +82,10 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
     Column {
         Text("Recipe door", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Local door for Scout to run named phone recipes directly " +
-                "(port ${RecipeDoorSettings.PORT}, token required). Recipes only; " +
-                "sending a message still needs your exact approval each time. " +
-                "Starts immediately — never force-stop Faraday to start it; " +
-                "force-stop turns recipe control accessibility off.",
+            "Lets another app on your phone run named recipes through a local connection " +
+                "(port ${RecipeDoorSettings.PORT}; connection token required). Sending a message " +
+                "still needs your approval each time. The setting takes effect immediately. " +
+                "If recipe control stops working, check that its accessibility service is on.",
             style = MaterialTheme.typography.bodySmall)
         Row {
             Text("Recipe door on", style = MaterialTheme.typography.bodyMedium)
@@ -105,7 +104,7 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
                 "Token: ${RecipeDoorSettings.token(context)}",
                 style = MaterialTheme.typography.bodySmall)
         }
-        Text("Imported recipes hot-load without an APK rebuild or restart. MacroDroid .macro files import as-is. Class C still needs exact approval.",
+        Text("Imported recipes are available immediately. MacroDroid .macro files can be imported. Some actions need your approval.",
             style = MaterialTheme.typography.bodySmall)
         TextButton(enabled = enabled, onClick = { recipeFilePicker.launch(arrayOf("*/*")) }) {
             Text("Import recipe / .macro file")
@@ -146,7 +145,7 @@ internal fun RecipeDoorSettingsSection(enabled: Boolean, onDoorChanged: () -> Un
         }
         if (!batteryUnrestricted) {
             Text(
-                "Samsung sleep and battery limits can turn accessibility off. Allow unrestricted battery for Faraday.",
+                "Battery restrictions may turn accessibility off. Allow unrestricted battery use for Faraday.",
                 style = MaterialTheme.typography.bodySmall)
             TextButton(
                 enabled = enabled,

@@ -229,7 +229,7 @@ class RecipeEngineTest {
         assertTrue(coordinates is RecipeImport.Validation.Rejected)
     }
 
-    private val exactSetAlarmV3 = """{"app":"com.sec.android.app.clockpackage","approval":{"per_action":false,"required":false},"class":"B","exec":{"extra1_name":"android.intent.extra.alarm.HOUR","extra1_value":"{hour}","extra2_name":"android.intent.extra.alarm.MINUTES","extra2_value":"{minute}","intent_action":"android.intent.action.SET_ALARM","intent_data":"","message":"{label}","op":"intent","package":"com.sec.android.app.clockpackage","verify_package":"com.sec.android.app.clockpackage"},"idempotency":"safe_to_repeat","inputs":{"hour":{"max":23,"min":0,"required":true,"type":"integer"},"label":{"default":"","max_length":60,"required":false,"type":"string"},"minute":{"max":59,"min":0,"required":true,"type":"integer"}},"name":"set-alarm","notes":"Router v7 typed-extra branch: HOUR/MINUTES int extras (EXTRA_TYPE_INT=3), SKIP_UI boolean false, MESSAGE string. Android AlarmClock docs: HOUR Integer 0-23, MINUTES 0-59, requires SET_ALARM permission held by MacroDroid - unverified until proof. Clock foreground verify in v7; foreground does not prove alarm saved, manual confirm decides proven. Draft pending proof. v7 proof 2026-12-16: verified ok (Clock foreground, 07:00). Draft until Battles confirms alarm saved.","on_failure":"escalate","status":"draft","steps":[{"set_alarm":"{hour}:{minute}"},{"wait_seconds":3},{"write_audit":true}],"title":"Set an alarm in the Clock app","verify":[{"foreground_package":"com.sec.android.app.clockpackage"},{"manual":"Battles sees the alarm set in Clock"}],"version":3}"""
+    private val exactSetAlarmV3 = """{"app":"com.sec.android.app.clockpackage","approval":{"per_action":false,"required":false},"class":"B","exec":{"extra1_name":"android.intent.extra.alarm.HOUR","extra1_value":"{hour}","extra2_name":"android.intent.extra.alarm.MINUTES","extra2_value":"{minute}","intent_action":"android.intent.action.SET_ALARM","intent_data":"","message":"{label}","op":"intent","package":"com.sec.android.app.clockpackage","verify_package":"com.sec.android.app.clockpackage"},"idempotency":"safe_to_repeat","inputs":{"hour":{"max":23,"min":0,"required":true,"type":"integer"},"label":{"default":"","max_length":60,"required":false,"type":"string"},"minute":{"max":59,"min":0,"required":true,"type":"integer"}},"name":"set-alarm","notes":"Sets an alarm in Clock. Check the app to confirm it was saved.","on_failure":"escalate","status":"draft","steps":[{"set_alarm":"{hour}:{minute}"},{"wait_seconds":3},{"write_audit":true}],"title":"Set an alarm in the Clock app","verify":[{"foreground_package":"com.sec.android.app.clockpackage"},{"manual":"Check that the alarm appears in Clock"}],"version":3}"""
 
     @Test fun exactSetAlarmV3AndCanonicalV4ParseWithoutThrowing() {
         val canonicalV4 = exactSetAlarmV3
@@ -678,13 +678,13 @@ class RecipeEngineTest {
         }
         val toast = RecipeStep("toast", mapOf("text" to "must not run"))
         assertStops(recipe("ask-test", listOf(RecipeStep("ask_user", mapOf("question" to "Which?", "options" to "A or B")), toast)),
-            RecipeOutcome.Blocked::class.java, "Needs Battles: Which?\nOptions: A or B")
+            RecipeOutcome.Blocked::class.java, "Needs your decision: Which?\nOptions: A or B")
         assertStops(recipe("ask-no-options", listOf(RecipeStep("ask_user", mapOf("question" to "Choose?")), toast)),
-            RecipeOutcome.Blocked::class.java, "Needs Battles: Choose?")
+            RecipeOutcome.Blocked::class.java, "Needs your decision: Choose?")
         assertStops(recipe("obstacle-ask", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "ask_user")), toast)),
-            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Needs Battles to decide how to handle it.")
+            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Needs your decision on how to handle it.")
         assertStops(recipe("obstacle-hand", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "hand_to_user")), toast)),
-            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Handed to Battles to handle.")
+            RecipeOutcome.Blocked::class.java, "Obstacle: No route. Handed to you.")
         assertStops(recipe("obstacle-end", listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "No route", "strategy" to "end_not_done")), toast)),
             RecipeOutcome.Failed::class.java, "Obstacle: No route. Ended not done.")
         assertStops(recipe("end-test", listOf(RecipeStep("end_not_done", mapOf("reason" to "Could not finish")), toast)),
@@ -695,7 +695,7 @@ class RecipeEngineTest {
         val placeholderDevice = FakeDevice()
         val expanded = executor(placeholderDevice, registry=listOf(placeholder)).run(placeholder.name, mapOf("question" to "Expanded question"))
         assertTrue(expanded.outcome is RecipeOutcome.Blocked)
-        assertEquals("Needs Battles: Expanded question", expanded.outcome.message)
+        assertEquals("Needs your decision: Expanded question", expanded.outcome.message)
         assertTrue(placeholderDevice.toasts.isEmpty())
 
         val strategyInput = RecipeInput("strategy", RecipeInputType.STRING, true, maxLength=100)
@@ -856,7 +856,7 @@ class RecipeEngineTest {
              "inputs":{"state":{"type":"string","required":false,"max_length":6,
                         "enum":["on","off","toggle"],"default":"toggle"}},
              "steps":[{"torch":"{state}"},{"write_audit":true}],
-             "verify":[{"manual":"Battles sees it"}]}
+             "verify":[{"manual":"Check the result"}]}
         """.trimIndent()
         val parsed = RecipeJson.parse(json)
         assertTrue(parsed is RecipeJson.Result.Parsed)
@@ -877,7 +877,7 @@ class RecipeEngineTest {
                {"intent_view":{"package":"com.spotify.music","uri":"https://open.spotify.com/search/{query_urlencoded}"}},
                {"ui_click":{"target":"spotify-first-result-row"}},
                {"ui_click":{"target":"spotify-playlist-play-button"}}],
-             "verify":[{"manual":"Battles confirms playback"}]}
+             "verify":[{"manual":"Check that playback changed as requested"}]}
         """.trimIndent()
         assertTrue(RecipeImport.validate(playMusic) is RecipeImport.Validation.Accepted)
         val classBMessage = playMusic.replace("\"steps\":[", "\"steps\":[{\"send_message\":true},")
@@ -1388,7 +1388,7 @@ class RecipeEngineTest {
                {"intent_view":{"package":"com.spotify.music","uri":"https://open.spotify.com/search/{query_urlencoded}"}},
                {"ui_click":{"target":"spotify-first-result-row","exclude_text_prefixes":"Sponsored"}},
                {"ui_click":{"target":"spotify-playlist-play-button"}}],
-             "verify":[{"manual":"Battles confirms playback"}]}
+             "verify":[{"manual":"Check that playback changed as requested"}]}
         """.trimIndent()
         val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
         val device = FakeDevice()

@@ -257,7 +257,7 @@ class RecipeExecutor(
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, logValues)}")
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
             return finish(RecipeOutcome.Blocked(
-                "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
+                "Recipe ${recipe.name} is class C and needs your exact approval; no approval gate is installed, so nothing ran."))
         val outcome = try {
             if (recipe.source == "macro" && recipe.macroText != null)
                 MacroDroidMacro.execute(recipe, values, device, sleeper, ::log)
@@ -351,7 +351,7 @@ class RecipeExecutor(
                         return RecipeOutcome.Blocked("web_evaluate_js requires class C per-action approval.")
                     val gate = approvals ?: return RecipeOutcome.Blocked("web_evaluate_js needs an exact approval gate.")
                     if (!gate.awaitApproval(recipe, slots + mapOf("web_url" to url, "web_script" to script)))
-                        return RecipeOutcome.Declined("Battles declined web_evaluate_js.")
+                        return RecipeOutcome.Declined("You declined web_evaluate_js.")
                     val result = device.webEvaluateJs(url, script)
                     log("imported_step=$index web_evaluate_js host=${WebVerbs.hostOf(url)} script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
@@ -365,7 +365,7 @@ class RecipeExecutor(
                             return RecipeOutcome.Blocked("web_site_mode requires class C per-action approval.")
                         val gate = approvals ?: return RecipeOutcome.Blocked("web_site_mode needs an exact approval gate.")
                         if (!gate.awaitApproval(recipe, slots + mapOf("site_host" to host, "site_mode" to fields["mode"].orEmpty())))
-                            return RecipeOutcome.Declined("Battles declined web_site_mode.")
+                            return RecipeOutcome.Declined("You declined web_site_mode.")
                     }
                     val result = device.webSiteMode(fields)
                     log("imported_step=$index web_site_mode action=$action host=$host${if (action == "set") " mode=${fields["mode"]}" else ""} ok=${result.ok}")
@@ -387,13 +387,13 @@ class RecipeExecutor(
                             "save" -> {
                                 val script = fields["script"].orEmpty()
                                 if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_script" to script)))
-                                    return RecipeOutcome.Declined("Battles declined web_script.")
+                                    return RecipeOutcome.Declined("You declined web_script.")
                                 val result = device.webScript(fields)
                                 log("imported_step=$index web_script action=save name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
                                 if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                             }
                             "delete" -> {
-                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name))) return RecipeOutcome.Declined("Battles declined web_script.")
+                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name))) return RecipeOutcome.Declined("You declined web_script.")
                                 val result = device.webScript(fields)
                                 log("imported_step=$index web_script action=delete name=$name ok=${result.ok} message_length=${result.message.length}")
                                 if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
@@ -404,7 +404,7 @@ class RecipeExecutor(
                                 val refusal = device.webModeRefusal(url)
                                 if (refusal != null) return RecipeOutcome.Failed(refusal)
                                 if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_url" to url, "web_script" to script)))
-                                    return RecipeOutcome.Declined("Battles declined web_script.")
+                                    return RecipeOutcome.Declined("You declined web_script.")
                                 val result = device.webEvaluateJs(url, script)
                                 log("imported_step=$index web_script action=run name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
                                 if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
@@ -428,7 +428,7 @@ class RecipeExecutor(
                         val approvalValues = if (action == "add") slots + mapOf("site_host" to host, "site_command" to name,
                             "site_command_kind" to fields["kind"].orEmpty(), "site_command_target" to fields["target"].orEmpty())
                             else slots + mapOf("site_host" to host, "site_command" to name)
-                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("Battles declined web_site_command.")
+                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("You declined web_site_command.")
                         val result = device.webSiteCommand(fields)
                         log("imported_step=$index web_site_command action=$action host=$host name=$name kind=${fields["kind"] ?: "-"} ok=${result.ok} message_length=${result.message.length}")
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
@@ -452,7 +452,7 @@ class RecipeExecutor(
                         val approvalValues = slots + mapOf("site_host" to host, "site_command" to name,
                             "site_command_kind" to command.kind, "site_command_target" to command.target) +
                             (if (script == null) emptyMap() else mapOf("web_url" to url, "web_script" to script))
-                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("Battles declined web_site_command.")
+                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("You declined web_site_command.")
                         val result = if (script == null) device.webCapture(url) else device.webEvaluateJs(url, script)
                         log("imported_step=$index web_site_command action=run host=$host name=$name kind=${command.kind} ok=${result.ok} message_length=${result.message.length}${if (script == null) "" else " script_length=${script.length}"}")
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
@@ -514,7 +514,7 @@ class RecipeExecutor(
                             return RecipeOutcome.Blocked("profile_edit field or value is invalid.")
                     }
                     val gate = approvals ?: return RecipeOutcome.Blocked("${step.type} needs an exact approval gate.")
-                    if (!gate.awaitApproval(recipe, slots + approvalValues)) return RecipeOutcome.Declined("Battles declined ${step.type}.")
+                    if (!gate.awaitApproval(recipe, slots + approvalValues)) return RecipeOutcome.Declined("You declined ${step.type}.")
                     if (step.type == "spawn_agent") {
                         val result = device.spawnAgent(fields)
                         log("imported_step=$index spawn_agent title_length=${spawnParsed!!.title.length} task_length=${spawnParsed.task.length} max_tool_calls=${spawnParsed.maxToolCalls} max_wall_minutes=${spawnParsed.maxWallMs / 60_000L} tool_groups=${spawnParsed.toolGroups.size} ok=${result.ok}")
@@ -912,7 +912,7 @@ class RecipeExecutor(
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
                 "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
                 "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
-                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface.") }; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
+                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("You declined sharing to the messaging surface.") }; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
                 "calendar_event" -> { val extras=linkedMapOf("title" to fields["title"].orEmpty(),"beginTime" to "\u00014:${fields["begin_ms"]}"); listOf("end_ms" to "endTime","location" to "eventLocation","description" to "description").forEach{(k,v)->fields[k]?.let{extras[v]=if(k=="end_ms")"\u00014:$it" else it}}; fields["all_day"]?.let{extras["allDay"]="\u00012:${it.toBoolean()}"}; val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Calendar event editor opened.") else RecipeOutcome.Failed("Calendar insert intent was rejected.") }
                 "show_alarms" -> if(device.sendIntent("android.intent.action.SHOW_ALARMS",null,null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Alarm list opened.") else RecipeOutcome.Failed("Show alarms intent rejected.")
                 "dial" -> if(device.sendIntent("android.intent.action.DIAL","tel:${fields["number"]}",null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Dialer opened with number; no call placed.") else RecipeOutcome.Failed("Dial intent rejected.")
@@ -1497,7 +1497,7 @@ class RecipeExecutor(
         log("send_message typed_verified recipient=$recipient len=${text.length}")
 
         val gate = approvals ?: return RecipeOutcome.Blocked(
-            "Class C send needs Battles's exact approval; no approval gate is installed, so nothing was sent.")
+            "Class C send needs your exact approval; no approval gate is installed, so nothing was sent.")
         if (!gate.awaitApproval(recipe, values)) {
             log("send_message approval_declined")
             return RecipeOutcome.Declined("The message to $recipient wasn't sent — you declined the approval.")

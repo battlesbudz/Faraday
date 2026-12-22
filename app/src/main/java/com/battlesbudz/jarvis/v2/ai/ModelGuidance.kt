@@ -86,8 +86,8 @@ object ModelGuidance {
             append(" Sustained generation can warm the phone and slow it down. RAM capacity alone cannot predict speed or overheating.")
         }
         val experience = if (phone.model.startsWith("SM-F956", true)) when (spec.id) {
-            "Gemma-4-E2B-it" -> "Reported Fold6 experience: E2B responds well in voice calls. This is device experience, not a speed measurement for every task."
-            "Gemma-4-E4B-it" -> "Reported Fold6 experience: E4B runs, but audible replies have taken around 30 seconds. It remains an option for patient text use."
+            "Gemma-4-E2B-it" -> "E2B may work well for voice calls, but performance varies by phone and task."
+            "Gemma-4-E4B-it" -> "E4B may take longer to respond. Performance varies by phone and task."
             else -> null
         } else null
         val evidence = ModelCompatibility.assess(spec)

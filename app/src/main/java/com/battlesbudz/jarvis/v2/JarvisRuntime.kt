@@ -758,7 +758,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         try {
                             try { job.await() } catch (_: kotlinx.coroutines.CancellationException) {
                                 com.battlesbudz.jarvis.v2.recipes.RecipeRunResult(
-                                    com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.Failed("Stopped by Battles."),
+                                    com.battlesbudz.jarvis.v2.recipes.RecipeOutcome.Failed("Stopped by you."),
                                     listOf("Piece1 stop requested=true stepReached=none"))
                             }
                         } finally {

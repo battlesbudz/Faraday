@@ -31,11 +31,11 @@ object ControlVerbs {
     fun validStrategy(value: String): Boolean = value in STRATEGIES
 
     fun askUserMessage(question: String, options: String?): String =
-        "Needs Battles: $question" + if (!options.isNullOrBlank()) "\nOptions: $options" else ""
+        "Needs your decision: $question" + if (!options.isNullOrBlank()) "\nOptions: $options" else ""
 
     fun handleObstacleMessage(obstacle: String, strategy: String): String = when (strategy) {
-        "ask_user" -> "Obstacle: $obstacle. Needs Battles to decide how to handle it."
-        "hand_to_user" -> "Obstacle: $obstacle. Handed to Battles to handle."
+        "ask_user" -> "Obstacle: $obstacle. Needs your decision on how to handle it."
+        "hand_to_user" -> "Obstacle: $obstacle. Handed to you."
         else -> "Obstacle: $obstacle. Ended not done."
     }
 

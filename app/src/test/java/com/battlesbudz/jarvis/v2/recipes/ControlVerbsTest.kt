@@ -19,10 +19,10 @@ class ControlVerbsTest {
     }
 
     @Test fun buildsMessagesForAllControlOutcomes() {
-        assertEquals("Needs Battles: What next?\nOptions: Retry or stop", ControlVerbs.askUserMessage("What next?", "Retry or stop"))
-        assertEquals("Needs Battles: What next?", ControlVerbs.askUserMessage("What next?", " "))
-        assertEquals("Obstacle: Screen is blocked. Needs Battles to decide how to handle it.", ControlVerbs.handleObstacleMessage("Screen is blocked", "ask_user"))
-        assertEquals("Obstacle: Screen is blocked. Handed to Battles to handle.", ControlVerbs.handleObstacleMessage("Screen is blocked", "hand_to_user"))
+        assertEquals("Needs your decision: What next?\nOptions: Retry or stop", ControlVerbs.askUserMessage("What next?", "Retry or stop"))
+        assertEquals("Needs your decision: What next?", ControlVerbs.askUserMessage("What next?", " "))
+        assertEquals("Obstacle: Screen is blocked. Needs your decision on how to handle it.", ControlVerbs.handleObstacleMessage("Screen is blocked", "ask_user"))
+        assertEquals("Obstacle: Screen is blocked. Handed to you.", ControlVerbs.handleObstacleMessage("Screen is blocked", "hand_to_user"))
         assertEquals("Obstacle: Screen is blocked. Ended not done.", ControlVerbs.handleObstacleMessage("Screen is blocked", "end_not_done"))
         assertEquals("Ended not done: Could not finish", ControlVerbs.endNotDoneMessage("Could not finish"))
     }
