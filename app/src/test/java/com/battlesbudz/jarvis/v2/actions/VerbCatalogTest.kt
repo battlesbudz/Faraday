@@ -61,7 +61,11 @@ class VerbCatalogTest {
         assertEquals(0, summary.getInt("cannot_work"))
         assertEquals(8, summary.getJSONArray("categories").length())
         assertFalse(summaryText.contains("branch feature/"))
-        assertTrue(VerbCatalog.entries.none { summaryText.contains(it.provider) })
+        assertFalse(summary.has("provider"))
+        val categories = summary.getJSONArray("categories")
+        for (index in 0 until categories.length()) {
+            assertFalse(categories.getJSONObject(index).has("provider"))
+        }
 
         val webText = VerbCatalog.categoryJson("web")!!
         val web = JSONObject(webText).getJSONArray("verbs")
