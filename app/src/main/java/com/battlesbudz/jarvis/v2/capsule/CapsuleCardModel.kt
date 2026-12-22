@@ -9,7 +9,7 @@ enum class CapsuleDoubleTapAction { SendScreen, Expand }
 
 object CapsuleTargetSelection {
     fun doubleTap(kind: CapsuleKind?): CapsuleDoubleTapAction = if (kind in setOf(
-        CapsuleKind.NeedTakeover, CapsuleKind.NeedConfirm, CapsuleKind.KeptPage)) CapsuleDoubleTapAction.Expand
+        CapsuleKind.HandedOver, CapsuleKind.NeedTakeover, CapsuleKind.NeedConfirm, CapsuleKind.KeptPage)) CapsuleDoubleTapAction.Expand
     else CapsuleDoubleTapAction.SendScreen
 }
 

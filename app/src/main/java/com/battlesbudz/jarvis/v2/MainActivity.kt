@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
         // under the chat composer. Pin the insets model explicitly.
         enableEdgeToEdge()
         capsuleServiceAvailable.value = com.battlesbudz.jarvis.v2.actions.ScreenControlService.connectedInstance() != null
+        val capsuleDictation = com.battlesbudz.jarvis.v2.voice.LocalChatDictation(applicationContext)
         com.battlesbudz.jarvis.v2.capsule.CapsuleOverlayController.start(applicationContext,
             com.battlesbudz.jarvis.v2.capsule.CapsuleOverlayPorts(
                 journal = runtime.phoneTasks,
@@ -114,6 +115,15 @@ class MainActivity : ComponentActivity() {
                         runCatching { com.battlesbudz.jarvis.v2.chat.ChatMediaStore.prepareScreenshot(applicationContext, bytes) }.getOrNull()
                     }
                 },
+                thread = runtime.conversationHistory.current,
+                recentThreads = runtime.conversationHistory::list,
+                selectConversation = runtime.conversationHistory::select,
+                newConversation = runtime.conversationHistory::newConversation,
+                recordVoice = { onStatus ->
+                    capsuleDictation.record(onStatus)
+                },
+                transcribeVoice = capsuleDictation::transcribe,
+                finishVoice = capsuleDictation::finish,
             ))
         val interruptedSession = runtime.sessionPreferences.getBoolean("sending", false)
         if (!runtime.voiceSessionArmed) runtime.shortTermContext.restoreSummary(

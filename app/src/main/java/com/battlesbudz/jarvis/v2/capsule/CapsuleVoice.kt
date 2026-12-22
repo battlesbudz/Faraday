@@ -6,7 +6,11 @@ enum class CapsuleVoiceOutcome { Submit, OpenDraft, Discard, NoMatch, OpenFarada
 data class CapsuleVoiceRoute(val outcome: CapsuleVoiceOutcome, val input: CapsuleInputKind? = null, val note: String? = null,
     val noteDurationMs: Long = 0L, val openCard: Boolean = false)
 object CapsuleVoice {
-    fun drop(x: Float, y: Float, cancel: CapsuleRect, edit: CapsuleRect, slop: Float = 14f): CapsuleVoiceDrop = when {
+    const val HOLD_TO_START_MS = 400L
+    const val MIN_HOLD_MS = 500L
+    const val MAX_HOLD_MS = 60_000L
+    const val TARGET_SLOP_DP = 14
+    fun drop(x: Float, y: Float, cancel: CapsuleRect, edit: CapsuleRect, slop: Float = TARGET_SLOP_DP.toFloat()): CapsuleVoiceDrop = when {
         cancel.expanded(slop).contains(x, y) -> CapsuleVoiceDrop.Cancel
         edit.expanded(slop).contains(x, y) -> CapsuleVoiceDrop.Edit
         else -> CapsuleVoiceDrop.Send
@@ -36,6 +40,10 @@ object CapsuleVoice {
     }
     const val SENT_CHARS = 12
     const val SENT_NOTE_MS = 1_500L
+
+    fun shouldStart(pressedMs: Long) = pressedMs >= HOLD_TO_START_MS
+    fun shouldFinish(pressedMs: Long) = pressedMs >= MIN_HOLD_MS
+    fun clampDuration(pressedMs: Long) = pressedMs.coerceIn(MIN_HOLD_MS, MAX_HOLD_MS)
 }
 data class CapsuleRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     fun expanded(amount: Float) = CapsuleRect(left - amount, top - amount, right + amount, bottom + amount)

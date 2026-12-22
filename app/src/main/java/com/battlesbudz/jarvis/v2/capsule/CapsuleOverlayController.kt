@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
-/** App-owned values and actions. This package deliberately has no JarvisRuntime dependency. */
+/** App-owned values and actions, passed in through composition ports. */
 data class CapsuleOverlayPorts(
     val journal: StateFlow<com.battlesbudz.jarvis.v2.actions.ToolTaskJournal?>,
     val busy: StateFlow<Boolean>,
@@ -50,6 +50,13 @@ data class CapsuleOverlayPorts(
     val stopScreen: () -> Unit,
     val stopOperated: () -> Unit,
     val captureScreenshot: () -> com.battlesbudz.jarvis.v2.chat.ChatAttachment?,
+    val thread: StateFlow<com.battlesbudz.jarvis.v2.chat.ConversationThread>,
+    val recentThreads: () -> List<com.battlesbudz.jarvis.v2.chat.ConversationThread>,
+    val selectConversation: (String) -> Unit,
+    val newConversation: () -> Unit,
+    val recordVoice: suspend (onStatus: (String) -> Unit) -> ByteArray,
+    val transcribeVoice: suspend (ByteArray, onStatus: (String) -> Unit) -> String,
+    val finishVoice: () -> Unit,
 )
 
 /** Mika-derived overlay behavior adapted to Faraday's journal ports. */
@@ -72,7 +79,29 @@ object CapsuleOverlayController {
     private var dockDragged = false
     private var attachment: com.battlesbudz.jarvis.v2.chat.ChatAttachment? = null
     private var pendingTap: Runnable? = null
+    private var threadLoaded = CapsuleInteraction.THREAD_PAGE_SIZE
+    private var pressedAt = 0L
+    private var lastTouchedAt = android.os.SystemClock.uptimeMillis()
+    private var voiceJob: Job? = null
+    private var voiceRelease: kotlinx.coroutines.CompletableDeferred<CapsuleVoiceDrop>? = null
+    private var voiceStarted = false
+    private var voicePanel: View? = null
+    private var voiceDim: View? = null
+    private var noteJob: Job? = null
+    private var noteWindow: View? = null
+    private var displayedView: CapsuleView.Shown? = null
+    private var dockWidthEpoch = Int.MIN_VALUE
+    private var widestPillWidth = 0
+    private var previewZoomed = false
+    private val previewGate = CapsulePreviewGate<android.graphics.Bitmap>(sameFrame = ::sameCapsuleBitmap)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val changeSideAction = View.generateViewId()
+    private val startVoice = Runnable { beginVoice() }
+    private var fadeScheduled = false
+    private val fadeRefresh = Runnable { fadeScheduled = false; refresh() }
+    private val voiceMaximum = Runnable {
+        if (voiceStarted) finishVoice(0f, 0f, CapsuleVoice.MAX_HOLD_MS, CapsuleVoiceDrop.Send)
+    }
 
     @Synchronized
     fun start(context: Context, ports: CapsuleOverlayPorts) {
@@ -83,7 +112,7 @@ object CapsuleOverlayController {
         registerScreenReceiver(context.applicationContext)
         collector = scope?.launch {
             merge(ports.journal.map { Unit }, ports.busy.map { Unit }, ports.activityVisible.map { Unit },
-                ports.serviceAvailable.map { Unit }, ports.operatedRun.map { Unit }, ports.agentActivity.map { Unit })
+                ports.serviceAvailable.map { Unit }, ports.operatedRun.map { Unit }, ports.agentActivity.map { Unit }, ports.thread.map { Unit })
                 .collect { refresh() }
         }
         refresh()
@@ -131,6 +160,9 @@ object CapsuleOverlayController {
         val model = MODEL
         val shown = model.update(inputs, System.currentTimeMillis()) as? CapsuleView.Shown
         if (shown == null) { removeAll(); return }
+        if (shown.kind == CapsuleKind.HandedOver && voiceStarted) {
+            ports?.finishVoice(); voiceJob?.cancel(); endVoice()
+        }
         try {
             ensureDock(ctx)
             updateDock(shown)
@@ -151,18 +183,31 @@ object CapsuleOverlayController {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(0xffffffff.toInt())
-            contentDescription = "Faraday capsule. Double tap to show the current screen in the conversation. Swipe up to change sides."
+            contentDescription = "Faraday capsule. Double tap to send the screen; hold to talk; tap to open. Use Change capsule side to move it."
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             background = shape(0xff212126.toInt(), 24)
             setOnTouchListener(::dragDock)
             setTag("capsule-ball")
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        changeSideAction, "Change capsule side"))
+                }
+                override fun performAccessibilityAction(host: View, action: Int, args: android.os.Bundle?): Boolean {
+                    if (action == changeSideAction) {
+                        swapDockSide(); return true
+                    }
+                    return super.performAccessibilityAction(host, action, args)
+                }
+            }
         }
-        val params = WindowManager.LayoutParams(dp(ctx, 56), dp(ctx, 56),
+        val params = WindowManager.LayoutParams(dp(ctx, 40), dp(ctx, 40),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = if (dockSide == CapsuleDockSide.Left) dp(ctx, 8) else ctx.resources.displayMetrics.widthPixels - dp(ctx, 64)
+            x = if (dockSide == CapsuleDockSide.Left) dp(ctx, 8) else ctx.resources.displayMetrics.widthPixels - dp(ctx, 48)
             y = (ctx.resources.displayMetrics.heightPixels * CapsuleSettings.dockHeight(ctx)).toInt()
         }
         manager?.addView(view, params)
@@ -171,40 +216,75 @@ object CapsuleOverlayController {
     }
 
     private fun updateDock(view: CapsuleView.Shown) {
+        displayedView = view
         val dock = dockWindow as? TextView ?: return
+        val ctx = context ?: return
         dockParams?.let { params ->
-            val width = if (view.pill) minOf(dp(context ?: return, 300), (context?.resources?.displayMetrics?.widthPixels ?: 400) * 3 / 5) else dp(context ?: return, 56)
-            if (params.width != width) { params.width = width; runCatching { manager?.updateViewLayout(dock, params) } }
+            if (dockWidthEpoch != view.widthEpoch) { dockWidthEpoch = view.widthEpoch; widestPillWidth = dp(ctx, 40) }
+            val maxWidth = minOf(dp(ctx, 300), ctx.resources.displayMetrics.widthPixels * 3 / 5)
+            val targetWidth = (dock.paint.measureText(if (view.pill) "F   ${view.text}" else "F").toInt() + dp(ctx, 36))
+                .coerceIn(dp(ctx, 40).coerceAtMost(maxWidth), maxWidth)
+            if (view.pill) widestPillWidth = maxOf(widestPillWidth, targetWidth)
+            val width = if (view.pill) widestPillWidth else dp(ctx, 40)
+            if (params.width != width || params.height != dp(ctx, 40)) {
+                val morph = view.pill || params.width != dp(ctx, 40)
+                params.width = width; params.height = dp(ctx, 40)
+                if (dockSide == CapsuleDockSide.Right) params.x = ctx.resources.displayMetrics.widthPixels - width - dp(ctx, 8)
+                runCatching { manager?.updateViewLayout(dock, params) }
+                if (morph && !voiceStarted) {
+                    dock.animate().cancel(); dock.scaleX = 0.96f
+                    dock.animate().scaleX(1f).setDuration(260).start()
+                }
+            }
         }
         dock.text = when {
+            view.count >= 2 -> "F  ${view.count}"
             view.kind.needsYou -> "!"
             view.kind == CapsuleKind.Done -> "✓"
             view.kind == CapsuleKind.Failed -> "!"
             view.kind == CapsuleKind.Cancelled -> "■"
+            view.kind == CapsuleKind.KeptPage -> "●"
             else -> "F"
         }
         if (view.pill) dock.text = "F   ${view.text}"
         dock.contentDescription = when {
-            view.kind.needsYou -> "Faraday needs you: ${view.text}. Open capsule."
-            view.kind.active -> "Faraday is working. ${view.text}. Open capsule."
-            else -> "Faraday. ${view.text}. Open capsule."
+            view.kind.needsYou -> "Faraday needs you${if (view.needCount > 1) ", ${view.needCount} items" else ""}: ${view.text}. Double tap to send the screen; hold to talk; use Change capsule side to move it."
+            view.kind == CapsuleKind.Done -> "Faraday finished. Double tap to send the screen; hold to talk; tap to open."
+            view.kind == CapsuleKind.Failed -> "Faraday could not finish. Double tap to send the screen; hold to talk; tap to open."
+            view.kind == CapsuleKind.Cancelled -> "Faraday stopped. Double tap to send the screen; hold to talk; tap to open."
+            view.kind.active -> "Faraday is working. ${view.text}. Double tap to send the screen; hold to talk; tap to open."
+            else -> "Faraday. ${view.text}. Hold to talk; tap to open."
         }
-        dock.alpha = if (view.kind == CapsuleKind.Idle && !view.pill && !cardOpen) 0.65f else 1f
-        dock.background = shape(if (view.kind.needsYou) 0xffb45a19.toInt() else 0xff25252b.toInt(), 28)
+        val iconAlpha = CapsuleInteraction.alpha(android.os.SystemClock.uptimeMillis(), lastTouchedAt,
+            view.kind, view.pill, cardOpen)
+        if (view.kind == CapsuleKind.Idle && !view.pill && !cardOpen && !fadeScheduled) {
+            fadeScheduled = true
+            mainHandler.postDelayed(fadeRefresh, (lastTouchedAt + CapsuleInteraction.IDLE_FADE_DELAY_MS - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0))
+        }
+        val ring = CapsuleInteraction.ring(view.kind)
+        val baseColor = if (view.kind.needsYou) 0xffb45a19.toInt() else 0xff25252b.toInt()
+        val bg = shape(if (iconAlpha < 1f) (baseColor and 0x00ffffff) or (0x66 shl 24) else baseColor, 28)
+        when (ring) {
+            CapsuleRing.NeedsYou -> bg.setStroke(dp(ctx, 2), 0xffffa23a.toInt())
+            CapsuleRing.Running -> bg.setStroke(dp(ctx, 2), 0xff76a9ff.toInt())
+            CapsuleRing.Held -> bg.setStroke(dp(ctx, 2), 0xff98989f.toInt())
+            CapsuleRing.None -> CapsuleInteraction.badge(view.kind, view.count)
+        }
+        dock.background = bg
+        dock.alpha = 1f
+        dock.setTextColor(if (iconAlpha < 1f) 0x66ffffff else 0xffffffff.toInt())
+        dock.setScaleX(if (voiceStarted) 1.06f else 1f); dock.setScaleY(if (voiceStarted) 1.06f else 1f)
     }
 
     private fun onTap() {
+        if (voiceStarted || voiceJob?.isActive == true) return
         if (cardOpen) { collapse(); return }
         if (pendingTap != null) {
             pendingTap?.let(mainHandler::removeCallbacks)
             pendingTap = null
             val p = ports ?: return
-            val ctx = context ?: return
             val current = p.currentConversationId()
-            val shown = MODEL.update(CapsuleInputs(CapsuleFaradayProjection.project(p.journal.value,
-                System.currentTimeMillis()), CapsuleSettings.mode(ctx), serviceAvailable = true),
-                System.currentTimeMillis()) as? CapsuleView.Shown
-            if (CapsuleTargetSelection.doubleTap(shown?.kind) == CapsuleDoubleTapAction.Expand) { expand(); return }
+            if (CapsuleTargetSelection.doubleTap(displayedView?.kind) == CapsuleDoubleTapAction.Expand) { expand(); return }
             if (current.isNotBlank()) {
                 remove(cardWindow); cardWindow = null
                 remove(dockWindow); dockWindow = null; manager = null
@@ -212,6 +292,7 @@ object CapsuleOverlayController {
                 val message = if (shot == null) "Could not capture the screen." else p.sendCurrent("What is on my screen?", shot)
                     ?: "Screen sent"
                 refresh()
+                if (shot != null) flashScreenshot()
                 flashNote(message)
             } else expand()
         } else {
@@ -231,7 +312,14 @@ object CapsuleOverlayController {
         val params = WindowManager.LayoutParams(dp(ctx, 240), dp(ctx, 56),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(ctx, 80) }
-        runCatching { manager?.addView(view, params); mainHandler.postDelayed({ remove(view); refresh() }, 1_500) }
+        noteWindow?.let(::remove)
+        runCatching { manager?.addView(view, params) }
+        noteWindow = view
+        noteJob?.cancel()
+        noteJob = scope?.launch {
+            kotlinx.coroutines.delay(if (message.startsWith("Sent:") || message == "Screen sent") 1_500 else if (message.contains("hear", true)) 2_000 else 3_500)
+            remove(view); if (noteWindow === view) noteWindow = null; refresh()
+        }
     }
 
     private fun expand() {
@@ -259,6 +347,12 @@ object CapsuleOverlayController {
             maxHeight = dp(ctx, 180)
             setTag("capsule-preview")
             visibility = View.GONE
+            contentDescription = "Screen preview. Tap to zoom."
+            setOnClickListener {
+                previewZoomed = !previewZoomed
+                scaleType = if (previewZoomed) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+                contentDescription = if (previewZoomed) "Zoomed screen preview. Tap to fit." else "Screen preview. Tap to zoom."
+            }
         }
         column.addView(preview)
         val body = TextView(ctx).apply { textSize = 14f; setTextColor(0xffdddddf.toInt()); setPadding(0, dp(ctx, 8), 0, dp(ctx, 8)); setTag("capsule-body") }
@@ -274,16 +368,26 @@ object CapsuleOverlayController {
             PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = (ctx.resources.displayMetrics.heightPixels * CapsuleSettings.cardTop(ctx)).toInt()
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
         try {
             manager?.addView(column, params)
             cardWindow = column; cardParams = params
+            column.viewTreeObserver.addOnGlobalLayoutListener {
+                val activeParams = cardParams ?: return@addOnGlobalLayoutListener
+                val visibleFrame = android.graphics.Rect()
+                column.getWindowVisibleDisplayFrame(visibleFrame)
+                val screenHeight = ctx.resources.displayMetrics.heightPixels
+                val imeHeight = screenHeight - visibleFrame.bottom
+                val top = if (imeHeight > dp(ctx, 120)) (visibleFrame.bottom - column.height).coerceAtLeast(visibleFrame.top)
+                    else (screenHeight * CapsuleSettings.cardTop(ctx)).toInt()
+                if (activeParams.y != top) {
+                    activeParams.y = top
+                    runCatching { manager?.updateViewLayout(column, activeParams) }
+                }
+            }
             column.setOnTouchListener { _, event -> if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) collapse(); false }
             fillCard(ctx, column)
-            if (column.findViewWithTag<EditText>("capsule-field") != null) {
-                setCardFocusable(true)
-                column.requestFocus()
-            }
             (dockWindow as? TextView)?.setOnClickListener { collapse() }
         } catch (_: RuntimeException) { cardOpen = false; throw RuntimeException("Capsule card window unavailable") }
         refresh()
@@ -293,30 +397,73 @@ object CapsuleOverlayController {
         val p = ports ?: return
         val runs = CapsuleFaradayProjection.project(p.journal.value, System.currentTimeMillis())
         val idle = runs.isEmpty()
-        val card = CapsuleCards.of(runs.map(MODEL::cardRunOf), idle = if (idle) CapsuleIdleTarget(
-            p.currentConversationId(), "Faraday", current = true) else null) ?: return
+        val recent = p.recentThreads().firstOrNull { it.id != p.currentConversationId() }
+        val target = CapsuleIdle.select(
+            com.battlesbudz.jarvis.v2.capsule.CurrentCapsuleChat(p.currentConversationId(), p.thread.value.title),
+            recent?.let { com.battlesbudz.jarvis.v2.capsule.CurrentCapsuleChat(it.id, it.title) },
+        )
+        val card = CapsuleCards.of(runs.map(MODEL::cardRunOf), idle = if (idle) target else null) ?: return
         val elapsed = card.run?.startedAt?.let { at ->
             val seconds = ((System.currentTimeMillis() - at).coerceAtLeast(0) / 1_000)
             " · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
         }.orEmpty()
         root.findViewWithTag<TextView>("capsule-header")?.text = (card.title.ifBlank { "Faraday" } + elapsed)
         val body = root.findViewWithTag<TextView>("capsule-body")
-        val draft = root.findViewWithTag<EditText>("capsule-field")?.text?.toString().orEmpty()
+        val existingField = root.findViewWithTag<EditText>("capsule-field")
+        val draft = existingField?.text?.toString().orEmpty()
+        val hadFocus = existingField?.hasFocus() == true
         root.findViewWithTag<EditText>("capsule-field")?.let(root::removeView)
         val preview = root.findViewWithTag<ImageView>("capsule-preview")
         val operated = card.run?.run?.exchange as? com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State
-        if (operated?.bitmap != null) {
-            preview?.setImageBitmap(operated.bitmap)
+        val frame = operated?.bitmap
+        if (frame != null) {
+            previewGate.offer(frame, android.os.SystemClock.uptimeMillis())?.let { preview?.setImageBitmap(it) }
             preview?.visibility = View.VISIBLE
-        } else preview?.visibility = View.GONE
+        } else { previewGate.offer(null, android.os.SystemClock.uptimeMillis()); preview?.visibility = View.GONE }
         body?.text = buildString {
             append(card.body.ifBlank { card.run?.line ?: "Ready when you are." })
             if (card.queueAhead > 0) append("\nWaiting behind ${card.queueAhead} task${if (card.queueAhead == 1) "" else "s"}.")
             if (card.steps.isNotEmpty()) card.steps.take(CapsuleCards.MAX_STEPS).forEachIndexed { index, step -> append("\n${index + 1}. $step") }
+            card.options.forEachIndexed { index, option -> append("\n${index + 1}. $option") }
+            if (card.queueBehind > 0) append("\n${CapsuleCopy.behind(card.queueBehind)}")
+            val thread = p.thread.value
+            if (thread.id == card.conversationId) {
+                val start = CapsuleInteraction.threadStart(thread.messages.size, threadLoaded)
+                thread.messages.drop(start).forEach { turn ->
+                    append("\n\n${if (turn.role == "You") "You" else "Faraday"}: ${turn.text}")
+                    if (turn.actions.isNotEmpty()) append("\nUsed: ${turn.actions.joinToString { it.name }}")
+                }
+            }
         }
         val actions = root.findViewWithTag<LinearLayout>("capsule-actions") ?: return
         actions.removeAllViews()
         val selectedCardRun = card.run?.run
+        val thread = p.thread.value
+        if (card.conversationId == thread.id && thread.messages.size > threadLoaded) {
+            button(ctx, "Load earlier", "capsule-load-earlier") {
+                threadLoaded = CapsuleInteraction.loadEarlier(thread.messages.size, threadLoaded)
+                fillCard(ctx, root)
+            }.also(actions::addView)
+        }
+        if (card.kind == CapsuleCardKind.Chat || card.kind == CapsuleCardKind.Idle) {
+            if (card.kind == CapsuleCardKind.Idle && recent != null && recent.id != card.conversationId) {
+                button(ctx, "Recent conversation", "capsule-recent-chat") {
+                    if (!p.busy.value) p.selectConversation(recent.id)
+                    else body?.text = "Wait for the current response to finish before opening another conversation."
+                }.also(actions::addView)
+            }
+            button(ctx, "New conversation", "capsule-new-chat") {
+                if (!p.busy.value) { p.newConversation(); threadLoaded = CapsuleInteraction.THREAD_PAGE_SIZE; fillCard(ctx, root) }
+                else body?.text = "Wait for the current response to finish before starting a new conversation."
+            }.also(actions::addView)
+        }
+        if (card.kind == CapsuleCardKind.Kept) {
+            button(ctx, "Open chat", "capsule-kept-open-chat") {
+                card.conversationId?.let(p.selectConversation)
+                threadLoaded = CapsuleInteraction.THREAD_PAGE_SIZE
+                refresh()
+            }.also(actions::addView)
+        }
         root.findViewWithTag<TextView>("capsule-attachment")?.let { root.removeView(it) }
         attachment?.let { attached ->
             val chip = TextView(ctx).apply {
@@ -326,7 +473,7 @@ object CapsuleOverlayController {
             }
             root.addView(chip, root.indexOfChild(actions))
         }
-        if (card.content == CapsuleContentKind.Confirm) {
+            if (card.content == CapsuleContentKind.Confirm) {
             val approval = selectedCardRun?.approvalPayload as? com.battlesbudz.jarvis.v2.actions.ActionApprovalRequest
             approval?.let {
                 val run = selectedCardRun ?: return@let
@@ -334,8 +481,23 @@ object CapsuleOverlayController {
                 val generation = run.exchangeGeneration(attemptId)
                 if (attemptId.isNotBlank()) {
                     button(ctx, "Deny", "capsule-deny") { p.taskAction(attemptId, generation, "deny") }.also(actions::addView)
-                    button(ctx, "Approve", "capsule-approve") { p.taskAction(attemptId, generation, "approve") }.also(actions::addView)
+                    button(ctx, "Approve once", "capsule-approve") { p.taskAction(attemptId, generation, "approve") }.also(actions::addView)
                 }
+            }
+        }
+        if (card.content == CapsuleContentKind.Question) {
+            card.options.forEachIndexed { index, option ->
+                button(ctx, option, "capsule-answer-$index") {
+                    val decision = CapsuleFaradayProjection.routeInput(CapsuleInputKind.Answer, p.busy.value,
+                        card.conversationId == p.currentConversationId())
+                    val response = if (decision == CapsuleFaradayProjection.InputDecision.SendCurrent) p.sendCurrent(option, null)
+                    else when (decision) {
+                        is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
+                        is CapsuleFaradayProjection.InputDecision.Error -> decision.message
+                        else -> "This conversation is not ready for a reply."
+                    }
+                    if (response == null) collapse() else body?.text = response
+                }.also(actions::addView)
             }
         }
         val stoppable = selectedCardRun?.exchange is com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State ||
@@ -349,10 +511,21 @@ object CapsuleOverlayController {
             val field = EditText(ctx).apply {
                 hint = when (inputKind) { CapsuleInputKind.Steer -> "Guide this task"; CapsuleInputKind.Answer -> "Your answer"; else -> "Message Faraday" }
                 maxLines = 3; setTag("capsule-field")
-                setOnFocusChangeListener { _, focused -> setCardFocusable(focused) }
+                setOnFocusChangeListener { view, focused ->
+                    setCardFocusable(focused)
+                    if (focused) (ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                        .showSoftInput(view, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                }
+                setOnKeyListener { _, keyCode, event ->
+                    if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) { collapse(); true } else false
+                }
                 setText(draft)
             }
             root.addView(field, root.indexOfChild(actions))
+            if (hadFocus) {
+                field.requestFocus()
+                setCardFocusable(true)
+            }
             button(ctx, "Send", "capsule-send") {
                 val decision = CapsuleFaradayProjection.routeInput(inputKind, p.busy.value,
                     card.conversationId == p.currentConversationId())
@@ -360,6 +533,10 @@ object CapsuleOverlayController {
                 if (message.isNotEmpty()) {
                     val result = when (decision) {
                         CapsuleFaradayProjection.InputDecision.SendCurrent -> p.sendCurrent(message, attachment)
+                        CapsuleFaradayProjection.InputDecision.SelectThenSend -> {
+                            card.conversationId?.let(p.selectConversation)
+                            p.sendCurrent(message, attachment)
+                        }
                         is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
                         is CapsuleFaradayProjection.InputDecision.Error -> decision.message
                     }
@@ -375,6 +552,7 @@ object CapsuleOverlayController {
                 expand()
                 if (captured == null) (cardWindow as? LinearLayout)?.findViewWithTag<TextView>("capsule-body")?.text = "Could not capture the screen."
                 else {
+                    flashScreenshot()
                     attachment?.let { com.battlesbudz.jarvis.v2.chat.ChatMediaStore.discard(ctx, it) }
                     attachment = captured
                     (cardWindow as? LinearLayout)?.let { fillCard(ctx, it) }
@@ -399,6 +577,10 @@ object CapsuleOverlayController {
     }
 
     private fun collapse() {
+        (cardWindow?.findViewWithTag<EditText>("capsule-field"))?.let { field ->
+            (context?.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.hideSoftInputFromWindow(field.windowToken, 0)
+        }
         cardOpen = false
         setCardFocusable(false)
         remove(cardWindow); cardWindow = null; cardParams = null
@@ -420,23 +602,191 @@ object CapsuleOverlayController {
         val ctx = context ?: return false
         val wm = manager ?: return false
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { dockDragged = false; dragStart = floatArrayOf(event.rawX, event.rawY, params.x.toFloat(), params.y.toFloat()); return true }
+            MotionEvent.ACTION_DOWN -> {
+                lastTouchedAt = android.os.SystemClock.uptimeMillis()
+                dockDragged = false; pressedAt = android.os.SystemClock.uptimeMillis()
+                dragStart = floatArrayOf(event.rawX, event.rawY, params.x.toFloat(), params.y.toFloat())
+                mainHandler.postDelayed(startVoice, CapsuleVoice.HOLD_TO_START_MS)
+                return true
+            }
             MotionEvent.ACTION_MOVE -> {
                 val state = dragStart ?: return true
-                if (kotlin.math.hypot((event.rawX - state[0]).toDouble(), (event.rawY - state[1]).toDouble()) > dp(ctx, 8)) dockDragged = true
+                if (kotlin.math.hypot((event.rawX - state[0]).toDouble(), (event.rawY - state[1]).toDouble()) > dp(ctx, 8)) {
+                    dockDragged = true
+                    if (!voiceStarted) mainHandler.removeCallbacks(startVoice)
+                }
                 if (!dockDragged) return true
+                if (voiceStarted) { updateVoicePanel(event.rawX, event.rawY); return true }
                 params.x = (state[2] + event.rawX - state[0]).toInt(); params.y = (state[3] + event.rawY - state[1]).toInt()
                 runCatching { wm.updateViewLayout(view, params) }; return true
             }
             MotionEvent.ACTION_UP -> {
+                lastTouchedAt = android.os.SystemClock.uptimeMillis()
+                mainHandler.removeCallbacks(startVoice)
+                if (voiceStarted) {
+                    val duration = android.os.SystemClock.uptimeMillis() - pressedAt
+                    finishVoice(event.rawX, event.rawY, duration)
+                    dragStart = null
+                    return true
+                }
                 if (!dockDragged) { onTap(); return true }
                 dockSide = if (event.rawX < ctx.resources.displayMetrics.widthPixels / 2f) CapsuleDockSide.Left else CapsuleDockSide.Right
-                params.x = if (dockSide == CapsuleDockSide.Left) dp(ctx, 8) else ctx.resources.displayMetrics.widthPixels - dp(ctx, 64)
+                params.x = if (dockSide == CapsuleDockSide.Left) dp(ctx, 8) else ctx.resources.displayMetrics.widthPixels - params.width - dp(ctx, 8)
                 CapsuleSettings.setDock(ctx, dockSide, params.y.toFloat() / ctx.resources.displayMetrics.heightPixels)
                 runCatching { wm.updateViewLayout(view, params) }; return true
             }
         }
         return true
+    }
+
+    private fun beginVoice() {
+        val p = ports ?: return
+        if (cardOpen || failureLatched || !CapsuleSettings.overlayAllowed(context ?: return) || voiceStarted) return
+        pendingTap?.let(mainHandler::removeCallbacks); pendingTap = null
+        voiceStarted = true
+        voiceRelease = kotlinx.coroutines.CompletableDeferred()
+        if (!showVoicePanel()) return
+        mainHandler.postDelayed(voiceMaximum, CapsuleVoice.MAX_HOLD_MS)
+        voiceJob = scope?.launch {
+            try {
+                val pcm = p.recordVoice { _ -> mainHandler.post { (voicePanel as? LinearLayout)?.findViewWithTag<TextView>("capsule-voice-status")?.text = "Listening…" } }
+                pendingVoiceDrop = voiceRelease?.await() ?: CapsuleVoiceDrop.Cancel
+                if (pendingVoiceDrop == CapsuleVoiceDrop.Cancel) { completeVoice(null, null); return@launch }
+                val transcript = p.transcribeVoice(pcm) { _ -> mainHandler.post { (voicePanel as? LinearLayout)?.findViewWithTag<TextView>("capsule-voice-status")?.text = "Converting…" } }
+                completeVoice(transcript, null)
+            } catch (failure: Throwable) {
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
+                val detail = failure.message.orEmpty()
+                val problem = when {
+                    detail.contains("permission", true) || detail.contains("microphone", true) -> VoiceProblem.NoPermission
+                    detail.contains("speech", true) || detail.contains("audio recorded", true) -> VoiceProblem.NoMatch
+                    else -> VoiceProblem.Unavailable
+                }
+                completeVoice(null, problem)
+            }
+        }
+    }
+
+    private fun showVoicePanel(): Boolean {
+        val ctx = context ?: return false
+        val wm = manager ?: return false
+        val dim = View(ctx).apply { setBackgroundColor(0x66000000); isClickable = true }
+        val dimParams = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT)
+        val panel = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(ctx, 18), dp(ctx, 12), dp(ctx, 18), dp(ctx, 12))
+            background = shape(0xf2212126.toInt(), 24)
+            addView(TextView(ctx).apply { text = "Listening…"; textSize = 16f; setTextColor(-1); gravity = Gravity.CENTER; setTag("capsule-voice-status") })
+            addView(TextView(ctx).apply { text = "Cancel                         Edit"; textSize = 14f; setTextColor(-1); gravity = Gravity.CENTER; setPadding(0, dp(ctx, 12), 0, 0); setTag("capsule-voice-targets") })
+            contentDescription = "Listening. Release over Cancel to discard or Edit to review."
+        }
+        val panelParams = WindowManager.LayoutParams(dp(ctx, 260), dp(ctx, 104), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            val dock = dockParams
+            val rightOfDock = dockSide == CapsuleDockSide.Left
+            x = (if (rightOfDock) (dock?.x ?: dp(ctx, 8)) + (dock?.width ?: dp(ctx, 40)) + dp(ctx, 8)
+                else (dock?.x ?: ctx.resources.displayMetrics.widthPixels - dp(ctx, 48)) - dp(ctx, 268))
+                .coerceIn(0, (ctx.resources.displayMetrics.widthPixels - dp(ctx, 268)).coerceAtLeast(0))
+            y = dock?.y ?: dp(ctx, 180)
+        }
+        return runCatching { wm.addView(dim, dimParams); wm.addView(panel, panelParams); voiceDim = dim; voicePanel = panel; true }
+            .getOrElse { remove(dim); voiceStarted = false; voiceDim = null; voicePanel = null; flashNote("Voice input unavailable"); ports?.finishVoice(); false }
+    }
+
+    private fun updateVoicePanel(x: Float, y: Float) {
+        val panel = voicePanel ?: return
+        val loc = IntArray(2); panel.getLocationOnScreen(loc)
+        val target = panel.findViewWithTag<TextView>("capsule-voice-targets") ?: return
+        val slop = dp(context ?: return, CapsuleVoice.TARGET_SLOP_DP).toFloat()
+        val cancel = CapsuleRect(loc[0].toFloat(), loc[1].toFloat(), (loc[0] + panel.width / 2).toFloat(), (loc[1] + panel.height).toFloat())
+        val edit = CapsuleRect((loc[0] + panel.width / 2).toFloat(), loc[1].toFloat(), (loc[0] + panel.width).toFloat(), (loc[1] + panel.height).toFloat())
+        target.text = when (CapsuleVoice.drop(x, y, cancel, edit, slop)) {
+            CapsuleVoiceDrop.Cancel -> "Release to cancel"
+            CapsuleVoiceDrop.Edit -> "Release to edit"
+            CapsuleVoiceDrop.Send -> "Release to send"
+        }
+    }
+
+    private fun finishVoice(x: Float, y: Float, durationMs: Long, forcedDrop: CapsuleVoiceDrop? = null) {
+        val p = ports ?: return
+        if (!CapsuleVoice.shouldFinish(durationMs)) { p.finishVoice(); voiceJob?.cancel(); endVoice(); return }
+        p.finishVoice()
+        mainHandler.removeCallbacks(voiceMaximum)
+        val panel = voicePanel
+        val loc = IntArray(2); panel?.getLocationOnScreen(loc)
+        val drop = forcedDrop ?: if (panel == null) CapsuleVoiceDrop.Cancel else {
+            val cancel = CapsuleRect(loc[0].toFloat(), loc[1].toFloat(), (loc[0] + panel.width / 2).toFloat(), (loc[1] + panel.height).toFloat())
+            val edit = CapsuleRect((loc[0] + panel.width / 2).toFloat(), loc[1].toFloat(), (loc[0] + panel.width).toFloat(), (loc[1] + panel.height).toFloat())
+            CapsuleVoice.drop(x, y, cancel, edit, dp(context ?: return, CapsuleVoice.TARGET_SLOP_DP).toFloat())
+        }
+        pendingVoiceDrop = drop
+        voiceRelease?.complete(drop)
+        voiceJob?.invokeOnCompletion { mainHandler.post { endVoice() } }
+    }
+
+    private var pendingVoiceDrop = CapsuleVoiceDrop.Send
+    private fun completeVoice(transcript: String?, problem: VoiceProblem?) {
+        val p = ports ?: return
+        val run = CapsuleFaradayProjection.project(p.journal.value, System.currentTimeMillis()).map(MODEL::cardRunOf)
+        val idle = if (run.isEmpty()) CapsuleIdleTarget(p.currentConversationId(), "Faraday", current = true) else null
+        val card = CapsuleCards.of(run, idle = idle)
+        val route = CapsuleVoice.route(pendingVoiceDrop, card?.input, transcript, problem)
+        if (route.outcome == CapsuleVoiceOutcome.Submit && card?.run?.kind?.let { it in setOf(
+                CapsuleKind.NeedTakeover, CapsuleKind.NeedConfirm, CapsuleKind.KeptPage, CapsuleKind.HandedOver) } == true) {
+            expand()
+            return
+        }
+        when (route.outcome) {
+            CapsuleVoiceOutcome.Submit -> {
+                val target = card?.conversationId
+                val result = if (card != null && target != p.currentConversationId() && !p.busy.value) {
+                    target?.let(p.selectConversation); p.sendCurrent(transcript.orEmpty(), null)
+                } else CapsuleFaradayProjection.routeInput(route.input ?: CapsuleInputKind.Start, p.busy.value, target == p.currentConversationId()).let { decision ->
+                    if (decision == CapsuleFaradayProjection.InputDecision.SendCurrent) p.sendCurrent(transcript.orEmpty(), null) else when (decision) {
+                        is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
+                        is CapsuleFaradayProjection.InputDecision.Error -> decision.message
+                        else -> "This conversation is not ready for a message."
+                    }
+                }
+                flashNote(result ?: CapsuleVoice.sent(transcript.orEmpty()))
+            }
+            CapsuleVoiceOutcome.OpenDraft -> {
+                expand()
+                cardWindow?.let { root ->
+                    root.findViewWithTag<EditText>("capsule-field")?.let { field ->
+                        field.setText(transcript.orEmpty()); field.setSelection(field.text.length); field.requestFocus(); setCardFocusable(true)
+                        (context?.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                            ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+            }
+            CapsuleVoiceOutcome.NoMatch, CapsuleVoiceOutcome.OpenFaraday, CapsuleVoiceOutcome.Error -> flashNote(route.note ?: "Voice input unavailable")
+            CapsuleVoiceOutcome.Discard -> Unit
+        }
+    }
+
+    private fun endVoice() {
+        mainHandler.removeCallbacks(voiceMaximum)
+        remove(voicePanel); remove(voiceDim); voicePanel = null; voiceDim = null; voiceStarted = false
+        refresh()
+    }
+
+    private fun flashScreenshot() {
+        val dock = dockWindow ?: return
+        dock.animate().cancel()
+        dock.animate().alpha(0.2f).setDuration(80).withEndAction {
+            dock.animate().alpha(1f).setDuration(240).start()
+        }.start()
+    }
+
+    private fun swapDockSide() {
+        val ctx = context ?: return
+        val params = dockParams ?: return
+        dockSide = if (dockSide == CapsuleDockSide.Left) CapsuleDockSide.Right else CapsuleDockSide.Left
+        params.x = if (dockSide == CapsuleDockSide.Left) dp(ctx, 8) else ctx.resources.displayMetrics.widthPixels - params.width - dp(ctx, 8)
+        CapsuleSettings.setDock(ctx, dockSide, params.y.toFloat() / ctx.resources.displayMetrics.heightPixels)
+        runCatching { dockWindow?.let { manager?.updateViewLayout(it, params) } }
     }
 
     private fun dragCardHeader(view: View, event: MotionEvent): Boolean {
@@ -483,7 +833,12 @@ object CapsuleOverlayController {
     }
 
     private fun removeAll() {
+        mainHandler.removeCallbacks(startVoice); mainHandler.removeCallbacks(voiceMaximum); mainHandler.removeCallbacks(fadeRefresh)
+        ports?.finishVoice(); voiceJob?.cancel(); voiceJob = null; voiceStarted = false
+        remove(voicePanel); voicePanel = null; remove(voiceDim); voiceDim = null
+        noteJob?.cancel(); noteJob = null; noteWindow?.let(::remove); noteWindow = null
         remove(cardWindow); cardWindow = null; remove(dockWindow); dockWindow = null; manager = null; cardOpen = false
+        cardParams = null; dockParams = null; displayedView = null
         clearAttachment()
     }
     private fun clearAttachment() {

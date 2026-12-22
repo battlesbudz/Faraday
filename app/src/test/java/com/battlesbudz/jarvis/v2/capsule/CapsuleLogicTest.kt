@@ -161,6 +161,21 @@ class CapsuleLogicTest {
         assertEquals(2, gate.poll(100)); assertNull(gate.offer(null, 101)); assertEquals(2, gate.offer(2, 102))
     }
 
+    @Test fun threadPagingPreviewBadgeFadeAndImeStateMatchAudit() {
+        assertEquals(10, CapsuleInteraction.loadEarlier(30, 0))
+        assertEquals(20, CapsuleInteraction.loadEarlier(30, 10))
+        assertEquals(20, CapsuleInteraction.threadStart(30, 10))
+        assertEquals(CapsuleBadge.Count(3, true), CapsuleInteraction.badge(CapsuleKind.NeedConfirm, 3))
+        assertEquals(CapsuleBadge.Mark("✓", 0xff43c47a.toInt()), CapsuleInteraction.badge(CapsuleKind.Done, 1))
+        assertEquals(CapsuleBadge.Live, CapsuleInteraction.badge(CapsuleKind.KeptPage, 1))
+        assertEquals(CapsuleRing.Running, CapsuleInteraction.ring(CapsuleKind.Running))
+        assertEquals(0.4f, CapsuleInteraction.alpha(3_000, 0, CapsuleKind.Idle, false, false))
+        assertEquals(1f, CapsuleInteraction.alpha(9_000, 0, CapsuleKind.Idle, true, false))
+        assertFalse(CapsuleInteraction.windowFocusable(false, true))
+        assertTrue(CapsuleInteraction.windowFocusable(true, true))
+        assertFalse(CapsuleInteraction.windowFocusable(true, false))
+    }
+
     @Test fun voiceDropCancelEditAndSubmitRouting() {
         val cancel = CapsuleRect(0f, 0f, 20f, 20f); val edit = CapsuleRect(40f, 0f, 60f, 20f)
         assertEquals(CapsuleVoiceDrop.Cancel, CapsuleVoice.drop(20f, 10f, cancel, edit))

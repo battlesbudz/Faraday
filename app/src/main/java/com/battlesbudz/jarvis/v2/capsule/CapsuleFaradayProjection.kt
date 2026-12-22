@@ -61,13 +61,14 @@ object CapsuleFaradayProjection {
     fun routeInput(kind: CapsuleInputKind, busy: Boolean, targetIsCurrent: Boolean): InputDecision = when {
         kind == CapsuleInputKind.Steer -> InputDecision.Busy("This task is still running. You can continue the conversation when it finishes.")
         !targetIsCurrent && busy -> InputDecision.Error("This conversation is not open while another response is running.")
-        !targetIsCurrent -> InputDecision.Error("Open this conversation in Faraday before sending a message.")
+        !targetIsCurrent -> InputDecision.SelectThenSend
         busy -> InputDecision.Busy("Wait for the current response to finish before sending another message.")
         else -> InputDecision.SendCurrent
     }
 
     sealed interface InputDecision {
         data object SendCurrent : InputDecision
+        data object SelectThenSend : InputDecision
         data class Busy(val message: String) : InputDecision
         data class Error(val message: String) : InputDecision
     }

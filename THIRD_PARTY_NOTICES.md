@@ -4,7 +4,7 @@
 
 `CapsuleDomain.kt`, `CapsuleModel.kt`, `CapsuleCardModel.kt`, `CapsuleDock.kt`,
 `DoubleTap.kt`, `CapsuleIdle.kt`,
-`CapsulePreview.kt`, and `CapsuleVoice.kt` adapt pure floating-capsule domain,
+`CapsulePreview.kt`, `CapsuleVoice.kt`, and `CapsuleInteraction.kt` adapt pure floating-capsule domain,
 selection, timing, placement, preview, and routing logic from Mika by Wang Zan
 (Apache License 2.0), source revision `2ca391c4c868`:
 https://github.com/wangzan101/Mika/tree/2ca391c4c868/app/src/main/java/com/wangzan101/mika/capsule.

@@ -20,6 +20,7 @@ internal class LocalChatDictation(context: Context) : ChatDictation {
     override fun finish() { finishRequested = true }
 
     override suspend fun record(onStatus: (String) -> Unit): ByteArray = withContext(Dispatchers.Default) {
+        finishRequested = false
         check(!VoiceSessionUi.armed.value) { "End the voice call before recording a message." }
         check(MicrophoneHandoff.requestDictation()) { "The microphone is already in use for dictation." }
         val input = AndroidAudioInput(this, audioManager = context.getSystemService(AudioManager::class.java), dictation = true)

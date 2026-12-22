@@ -32,6 +32,8 @@ class CapsuleFaradayProjectionTest {
         assertTrue(CapsuleFaradayProjection.routeInput(CapsuleInputKind.Continue, true, false) is CapsuleFaradayProjection.InputDecision.Error)
         assertEquals(CapsuleFaradayProjection.InputDecision.SendCurrent,
             CapsuleFaradayProjection.routeInput(CapsuleInputKind.Continue, false, true))
+        assertEquals(CapsuleFaradayProjection.InputDecision.SelectThenSend,
+            CapsuleFaradayProjection.routeInput(CapsuleInputKind.Continue, false, false))
     }
 
     @Test fun idleCardNeverShowsStop() {
@@ -44,6 +46,7 @@ class CapsuleFaradayProjectionTest {
 
     @Test fun screenGestureKeepsAttentionCardsAndKeptPageAsExpansionTargets() {
         assertEquals(CapsuleDoubleTapAction.Expand, CapsuleTargetSelection.doubleTap(CapsuleKind.NeedTakeover))
+        assertEquals(CapsuleDoubleTapAction.Expand, CapsuleTargetSelection.doubleTap(CapsuleKind.HandedOver))
         assertEquals(CapsuleDoubleTapAction.Expand, CapsuleTargetSelection.doubleTap(CapsuleKind.NeedConfirm))
         assertEquals(CapsuleDoubleTapAction.Expand, CapsuleTargetSelection.doubleTap(CapsuleKind.KeptPage))
         assertEquals(CapsuleDoubleTapAction.SendScreen, CapsuleTargetSelection.doubleTap(CapsuleKind.Running))
@@ -55,5 +58,18 @@ class CapsuleFaradayProjectionTest {
         assertEquals(CapsuleInputKind.Answer, route.input)
         val edit = CapsuleVoice.route(CapsuleVoiceDrop.Edit, CapsuleInputKind.Continue, "Add one detail")
         assertEquals(CapsuleVoiceOutcome.OpenDraft, edit.outcome)
+    }
+
+    @Test fun voiceHoldAndDropRoutingMatchesMikaThresholds() {
+        assertFalse(CapsuleVoice.shouldStart(399))
+        assertTrue(CapsuleVoice.shouldStart(400))
+        assertFalse(CapsuleVoice.shouldFinish(499))
+        assertTrue(CapsuleVoice.shouldFinish(500))
+        assertEquals(60_000L, CapsuleVoice.clampDuration(70_000))
+        val cancel = CapsuleRect(0f, 0f, 40f, 40f)
+        val edit = CapsuleRect(60f, 0f, 100f, 40f)
+        assertEquals(CapsuleVoiceDrop.Cancel, CapsuleVoice.drop(-14f, 20f, cancel, edit))
+        assertEquals(CapsuleVoiceDrop.Edit, CapsuleVoice.drop(114f, 20f, cancel, edit))
+        assertEquals(1_500L, CapsuleVoice.route(CapsuleVoiceDrop.Send, CapsuleInputKind.Start, "hello").noteDurationMs)
     }
 }
