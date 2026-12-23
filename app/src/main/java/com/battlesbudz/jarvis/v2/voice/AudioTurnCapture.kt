@@ -251,6 +251,7 @@ class AudioTurnCapture(
                     }
                     val signal = Pcm16Signal.measure(chunk)
                     val decision = frame.decision
+                    val rawPossibleSpeech = frame.rawDecision.probability >= 0.15f
                     val now = nowMs()
                     val audioAt = frame.capturedAtMs
                     var awaitingConfirmation = unconfirmedOnsetAt?.let { audioAt - it < 96 } == true
@@ -275,6 +276,12 @@ class AudioTurnCapture(
                             fusedWaitDeferred = false
                             fusedContinueDeferred = false
                             fusedMetrics = null
+                        }
+                        // Native encoder revocation follows sensitive raw VAD evidence,
+                        // while the confirmed speech clock remains tied to the smoothed
+                        // decision/corroborated transcript below.
+                        if (!decision.isSpeech && rawPossibleSpeech) {
+                            nativePause?.invalidate(NativePauseInvalidation.RESUMED_OR_UNCERTAIN_AUDIO)
                         }
                         var resumedAudio: ByteArray? = null
                         if (pendingEndpoint) pendingAudio.append(chunk)
@@ -352,7 +359,7 @@ class AudioTurnCapture(
                         // shares this retained PCM, but never blocks capture or owns Gemma.
                         fun endpointFrame(corroborated: Boolean = false) = CaptureShadowFrame(
                             audioBytes / 2, audioAt * 1_000_000L, hasSpeech,
-                            decision.isSpeech || decision.probability >= 0.15f || corroborated ||
+                            decision.isSpeech || rawPossibleSpeech || corroborated ||
                                 frame.rawDecision.rawCoverage == null,
                             (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                         shadow { it.onFrame(endpointFrame()) }
@@ -433,7 +440,7 @@ class AudioTurnCapture(
                         }
                     }
                     val currentSmartFrame = CaptureShadowFrame(audioBytes / 2, audioAt * 1_000_000L,
-                        hasSpeech, decision.isSpeech || decision.probability >= 0.15f ||
+                        hasSpeech, decision.isSpeech || rawPossibleSpeech ||
                             frame.rawDecision.rawCoverage == null || lastSpeechAt == audioAt,
                         (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                     shadow { it.onFrame(currentSmartFrame) }
