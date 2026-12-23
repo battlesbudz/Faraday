@@ -35,6 +35,7 @@ class OperatedTaskRunner(
     private val textEntry: OperatedTextEntry = OperatedTextEntry(injector, AndroidKeyEventMapper),
     private val maxSteps: Int = 40,
     private val maxActiveMs: Long = 10 * 60_000L,
+    private val sleeper: suspend (Long) -> Unit = { delay(it) },
 ) : OperatedTaskControls.Runner {
     @Volatile private var activeTaskId: String? = null
     @Volatile private var paused = false
@@ -115,13 +116,8 @@ class OperatedTaskRunner(
         if (identity.displayId <= 0) return OperatedTaskOutcome.Failed("The helper returned an invalid operated display.")
         OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
         checkpoint()
-        val launched = try { launcher.launch(packageName, identity) } catch (failure: Exception) {
-            return OperatedTaskOutcome.Failed("Launch on the operated display failed: ${failure.message ?: failure.javaClass.simpleName}")
-        }
-        if (!launched) return OperatedTaskOutcome.Failed("The $packageName app did not launch on the operated display.")
-        var observation = observe(identity) ?: return OperatedTaskOutcome.Failed("No focused app window was observed on the operated display.")
-        if (observation.foregroundPackage != packageName)
-            return OperatedTaskOutcome.Failed("The operated display showed ${observation.foregroundPackage}, not $packageName.")
+        var observation = launchWithRetries(request.appName, packageName, identity)
+            ?: return OperatedTaskOutcome.Failed(launchFailureMessage(request.appName, packageName, identity))
 
         var thread = false
         var searched = false
@@ -244,13 +240,8 @@ class OperatedTaskRunner(
         OperatedFrameFeed(display).also { frameFeed = it; it.start(feedScope) }
         checkpoint()
         diagnostics("Operated search start app=${request.appName} package=$packageName query=$query display=${identity.displayId}")
-        val launched = try { launcher.launch(packageName, identity) } catch (failure: Exception) {
-            return OperatedTaskOutcome.Failed("Launch on the operated display failed: ${failure.message ?: failure.javaClass.simpleName}")
-        }
-        if (!launched)
-            return OperatedTaskOutcome.Failed("The ${request.appName} app did not launch on the operated display.")
-        var observation = observeUntilForeground(identity, packageName)
-            ?: return OperatedTaskOutcome.Failed("No focused ${request.appName} window was observed on the operated display.")
+        var observation = launchWithRetries(request.appName, packageName, identity)
+            ?: return OperatedTaskOutcome.Failed(launchFailureMessage(request.appName, packageName, identity))
 
         // Find and tap the search control, re-observing between attempts:
         // app home screens (YouTube especially) redraw constantly, so a
@@ -333,16 +324,47 @@ class OperatedTaskRunner(
                 if (preview.isNotBlank()) " Top results I could see: $preview" else " The results screen loaded.")
     }
 
-    private suspend fun observeUntilForeground(
-        identity: OperatedDisplayIdentity, packageName: String,
-    ): com.battlesbudz.jarvis.v2.perception.OperatedObservation? {
-        repeat(12) {
-            val observation = observe(identity)
-            if (observation != null && observation.foregroundPackage == packageName) return observation
-            delay(500)
+    private var launchStartedAt = 0L
+    private var launchAttempts = 0
+    private var lastForeground: String? = null
+    private var lastDispatched = "false"
+
+    private suspend fun launchWithRetries(
+        appName: String, packageName: String, identity: OperatedDisplayIdentity,
+    ): OperatedObservation? {
+        launchStartedAt = clock()
+        launchAttempts = 0
+        lastForeground = null
+        lastDispatched = "false"
+        while (launchAttempts < 10 && clock() - launchStartedAt < 30_000L) {
+            checkpoint()
+            launchAttempts++
+            lastDispatched = try {
+                launcher.launch(packageName, identity).toString()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                failure.javaClass.simpleName
+            }
+            var state = "none"
+            repeat(4) { poll ->
+                if (clock() - launchStartedAt >= 30_000L) return@repeat
+                awaitControl()
+                val seen = observations.read(identity)
+                lastForeground = seen?.foregroundPackage
+                state = if (seen == null) "none" else if (seen.foregroundPackage == packageName) "focused target" else "other package"
+                val elapsed = (clock() - launchStartedAt).coerceAtLeast(0)
+                diagnostics("Operated launch attempt=$launchAttempts elapsedMs=$elapsed app=$appName package=$packageName displayId=${identity.displayId} launchDispatched=$lastDispatched observedForegroundPackage=${lastForeground ?: "none"} windowState=$state helper=unknown accessibility=unknown")
+                if (seen?.foregroundPackage == packageName) return seen
+                if (poll < 3 && clock() - launchStartedAt < 30_000L) sleeper(500)
+            }
         }
+        diagnostics("Operated launch failure app=$appName package=$packageName displayId=${identity.displayId} attempts=$launchAttempts elapsedMs=${(clock() - launchStartedAt).coerceAtLeast(0)} lastForeground=${lastForeground ?: "none"} launchDispatched=$lastDispatched windowState=${if (lastForeground == null) "none" else "other package"} helper=unknown accessibility=unknown")
         return null
     }
+
+    private fun launchFailureMessage(appName: String, packageName: String, identity: OperatedDisplayIdentity): String =
+        "$appName ($packageName) never focused on operated display ${identity.displayId} after $launchAttempts launch attempts in ${(clock() - launchStartedAt).coerceAtLeast(0) / 1000.0} seconds; last foreground was ${lastForeground ?: "none"}; launch intent dispatched on the last attempt: $lastDispatched."
 
     private fun chooseSearchEditor(nodes: List<com.battlesbudz.jarvis.v2.perception.ObservedNode>) =
         nodes.filter { "editable" in it.stateFlags && "password" !in it.stateFlags }
