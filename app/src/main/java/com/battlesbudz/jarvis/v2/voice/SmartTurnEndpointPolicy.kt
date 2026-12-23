@@ -135,7 +135,8 @@ internal object SmartTurnEndpointPolicy {
                           collectedBytes: Long, lastSpeechSample: Long, captureSilenceMs: Long): Long {
         if (endpoint.cue != "smart_turn_continue") {
             return if (endpoint.cue == "smart_turn_complete" ||
-                endpoint.cue == CUE_FUSED_TRANSCRIPT_COMPLETE) minOf(captureSilenceMs, endpoint.silenceMs)
+                endpoint.cue == CUE_FUSED_TRANSCRIPT_COMPLETE ||
+                endpoint.cue == CUE_FUSED_CEILING) minOf(captureSilenceMs, endpoint.silenceMs)
             else captureSilenceMs
         }
         if (raw == null || raw.receivedPcmBytes != collectedBytes || collectedBytes % 2 != 0L ||
