@@ -41,7 +41,10 @@ internal class VoiceTurnCaptureFactory(
                nativePauseObserver: com.battlesbudz.jarvis.v2.voice.NativePauseObserver? = null,
                nativePauseTurnId: String = "",
                nativePauseGeneration: Long = 0): AudioTurnCapture {
-        (shadowObserver as? SmartTurnCaptureObserver)?.configureDeadlineFirstEndpointing()
+        // Conversation endpointing admits inference on the first candidate
+        // pause so model work overlaps ASR instead of adding another silence
+        // window before the 300–600 ms endpoint policy can decide.
+        (shadowObserver as? SmartTurnCaptureObserver)?.configureDeadlineFirstEndpointing(pauseAdmissionMs = 0L)
         return AudioTurnCapture(
             QuietSpeechAudioInput(input, maxGain = 1.0, log = {
                 diagnosticRecorder.record("Voice input: $it")
