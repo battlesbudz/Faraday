@@ -860,7 +860,22 @@ class SmartTurnAudioEndpointTest {
             assertEquals("floor", m.fusedBoundApplied)
             assertEquals("complete", m.transcriptCompleteness)
             assertEquals(300L, m.silenceWaitedMs)
+            assertTrue(r.logs.any { it.contains("silenceEvidenceMs=300") })
             r.completeWav(); assertEquals(1, r.finalCalls)
+        } finally { r.close() }
+    }
+
+    @Test fun deadlineObserverAdmitsInferenceOnFirstCandidatePause() = runBlocking<Unit> {
+        val r = Rig(this, deadline = true)
+        try {
+            r.capture.start(); repeat(3) { r.emit(.99f) }
+            assertEquals(0, r.backend.calls.get())
+            r.emit(.01f)
+            eventually { r.backend.calls.get() == 1 }
+            assertEquals(1, r.backend.calls.get())
+            assertTrue(r.telemetry.config["smart_turn_budget"].orEmpty().contains("pause_ms=0"))
+            // First quiet frame is at 100 ms; inference overlaps the remaining
+            // floor instead of starting after a separate admission timer.
         } finally { r.close() }
     }
 
@@ -876,8 +891,8 @@ class SmartTurnAudioEndpointTest {
             r.caption = "What is the weather today?"
             r.backend.probability = .9f
             // The next admitted refresh can correct CONTINUE; the old veto latch no longer locks it.
-            // Admission needs both 8,000 new samples since the first quiet-frame
-            // snapshot and 500 ms since the prior request; both are already met
+            // Admission needs 1,600 new samples since the first quiet-frame
+            // snapshot and 100 ms since the prior request; both are already met
             // at the ceiling. The refresh result must then land inside the
             // shadow's 250 ms request deadline, so release it as soon as the
             // refresh call is observed: every extra emitted frame first ages
