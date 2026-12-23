@@ -42,7 +42,7 @@ class Decision9InputTest {
         val invalid = recipeJson.replace("com.example.app", "not a package")
         val rejected = RecipeImport.validate(invalid) as RecipeImport.Validation.Rejected
         assertTrue(rejected.errors.any { it.contains("step 1") && it.contains("finish_display") })
-        val parsedInvalid = RecipeJson.parse(invalid) as RecipeJson.Result.Parsed
-        assertTrue(RecipeValidator.validate(parsedInvalid.recipe).any { it.contains("step 1") && it.contains("finish_display") })
+        val parsedInvalid = RecipeJson.parse(invalid) as RecipeJson.Result.Rejected
+        assertTrue(parsedInvalid.errors.any { it.contains("step 1") && it.contains("finish_display") })
     }
 }

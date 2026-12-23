@@ -818,7 +818,25 @@ internal class ConversationGeneration(
         // authoritative pass; native calls must stay on audio-plan admission.
         val frontDoorPlan = if (!invocation.directVoiceAudio && routedPlan == null && audioPlan == null)
             frontDoorPlanFromCalls(draft) else null
-        val plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
+        val legacyPlan = legacyMarkupPlan(draft)
+        var plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyPlan
+        // Parse-failure recovery can salvage one strict call after the router
+        // has classified ordinary text as NotAction. Admit that call only when
+        // the final user text independently produces the exact same one-step
+        // deterministic plan. This is intentionally unavailable to sandbox
+        // commands and to multi-call drafts.
+        if (plan == null && draft.generated.toolCalls.size == 1) {
+            val recognizedText = if (invocation.voiceAudio != null)
+                invocation.asrTranscript.orEmpty() else invocation.prompt
+            val deterministic = ActionTurnPlan.parse(recognizedText) as? ActionTurnPlan.Ready
+            val step = deterministic?.steps?.singleOrNull()
+            val decoded = NativeActionDecoder.decodeStrict(draft.generated.toolCalls.single())
+            if (step != null && decoded != null && decoded.name != "run_in_sandbox" &&
+                sameDeterministicRequest(decoded, step.request) &&
+                FinalVoiceToolGuard.allows(step.sourceClause, decoded.name, decoded.arguments)) {
+                plan = deterministic
+            }
+        }
         if (plan == null) {
             // A well-formed call rejected by intent admission is dropped
             // without manufacturing an action result; the text retry below
@@ -870,6 +888,25 @@ internal class ConversationGeneration(
         diagnostics.important("Action turn\nuser=${(invocation.asrTranscript ?: invocation.prompt).take(500)}\nsteps=${plan.steps.map { it.request }}\n" +
             "receipts=${outcome.receipts}\ncompleted=${outcome.completed} result=${outcome.message}")
         return ExecutedActions(plan.steps, outcome.receipts)
+    }
+
+    private fun sameDeterministicRequest(left: ActionRequest, right: ActionRequest): Boolean {
+        if (left.name != right.name) return false
+        if (left.name != "run_recipe") return left.arguments == right.arguments
+        if (left.arguments.keys != right.arguments.keys) return false
+        fun slots(request: ActionRequest): Map<String, String>? = runCatching {
+            val json = JSONObject(request.arguments["slots"] ?: "{}")
+            buildMap {
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = json.opt(key) as? String ?: return null
+                    put(key, value)
+                }
+            }
+        }.getOrNull()
+        return left.arguments.filterKeys { it != "slots" } == right.arguments.filterKeys { it != "slots" } &&
+            slots(left) != null && slots(left) == slots(right)
     }
 
     /**

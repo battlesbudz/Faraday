@@ -175,17 +175,20 @@ private fun node(
 ) = RecipeNode(text, viewId, cls, flags, bounds, actions)
 
 class RecipeEngineTest {
+    private val importedRecipes = mutableListOf<Recipe>()
+
     private fun executor(
         device: FakeDevice,
         approvals: RecipeApprovalGate? = null,
         dedupe: RecipeDedupeStore = RecipeDedupeStore(),
-    ) = RecipeExecutor(device, approvals, dedupe, sleeper = {})
+    ) = RecipeExecutor(device, approvals, dedupe, registry = RecipeRegistry.all + importedRecipes, sleeper = {})
 
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
 
     private fun imported(name: String, steps: String): Recipe =
-        (RecipeImport.validate("""{"name":"$name","version":1,"title":"$name","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$steps],"verify":[{"manual":"done"}]}""") as RecipeImport.Validation.Accepted).recipe
+        (RecipeImport.validate("""{"name":"$name","version":1,"title":"$name","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$steps],"verify":[{"manual":"done"}]}""") as RecipeImport.Validation.Accepted)
+            .recipe.also { importedRecipes += it }
 
     @Test fun unavailableClipboardSetContinuesAndPasteReadbackVerifiesWithoutLeakingText() = runBlocking {
         val marker = "clipboard-secret-marker"
@@ -288,7 +291,7 @@ class RecipeEngineTest {
     }
 
     @Test fun controlKeysRequireFocusedEditorAndVerifyOrReportHonestly() = runBlocking {
-        fun recipe(key: String) = imported("control-$key", """{"press_key":{"key":"$key"}}""")
+        fun recipe(key: String) = imported("control-${key.replace('_', '-')}", """{"press_key":{"key":"$key"}}""")
         fun device(text: String = "editor text") = FakeDevice().apply {
             foreground = "com.example.app"
             nodes = listOf(node(text, flags=setOf("editable", "focused"), cls="android.widget.EditText"))
