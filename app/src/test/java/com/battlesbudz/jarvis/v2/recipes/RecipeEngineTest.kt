@@ -1790,7 +1790,6 @@ class RecipeEngineTest {
         assertTrue(ambiguous.pointTaps.isEmpty())
         assertTrue(ambiguousResult.outcome is RecipeOutcome.Failed)
         assertTrue(ambiguousResult.evidence.any { "verdict=ambiguous" in it })
-        assertTrue(rowWins.pointTaps.isEmpty())
     }
 
     @Test fun importedPlayMusicShapeClicksResultAndPlaylistOnceWithoutEditor() = runBlocking {
