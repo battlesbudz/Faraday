@@ -112,7 +112,7 @@ class DiagnosticRecorder(
      * snapshot of its most recent completed call. Null when the conversation
      * has no recorded call — never another conversation's call.
      */
-    fun snapshotForConversation(conversationId: String?): String? {
+    internal fun snapshotForConversation(conversationId: String?): String? {
         if (conversationId == null) return null
         if (isLiveCallFor(conversationId)) return snapshot()
         return synchronized(entries) { callArchive[conversationId] }
@@ -125,7 +125,7 @@ class DiagnosticRecorder(
     }
 
     /** Copy Diagnostics body for the open conversation: its call, or the plain no-call line. */
-    fun exportForConversation(conversationId: String?): String =
+    internal fun exportForConversation(conversationId: String?): String =
         snapshotForConversation(conversationId) ?: NO_CALL_RECORDED_MESSAGE
 
     fun restore(): List<String> {
@@ -202,7 +202,7 @@ class DiagnosticRecorder(
      */
     @Volatile var liveSection: (() -> String?)? = null
 
-    fun snapshot(): String {
+    internal fun snapshot(): String {
         val body = synchronized(entries) {
             "Running build: $buildLabel\n$sessionLabel\n\nExact Gemma prompt submissions (latest 48; includes drafts and retries):\n${inferencePrompts.joinToString("\n\n")}\n\nRetained turn evidence (up to 32 turns):\n${turnEvidence.values.joinToString("\n\n")}\n\nApp-control, tool and speaker events (whole session, up to $MAX_ACTION_EVENTS):\n${actionEvents.joinToString("\n\n")}\n\nTiming and recognition summaries:\n${summaries.joinToString("\n\n")}\n\nCall actions and turns:\n${important.joinToString("\n\n")}\n\nRecent audio events:\n" + entries.takeLast(256).joinToString("\n\n")
                 .ifBlank { "No runtime events in this session yet." }
@@ -213,11 +213,10 @@ class DiagnosticRecorder(
         return buildString {
             append(body).append("\n\n").append(backendSection)
             if (section != null) append("\n\n").append(section)
-            append("\n\n").append(TraceExport.permissionAndBackupSection())
         }
     }
 
-    // The share-safe twin of snapshot(); the raw snapshot stays for Battles's own copy-diagnostics use.
+    // The share-safe twin of the internal raw snapshot.
     fun redactedTraceExport(): String = TraceExport.traceExport(snapshot(), System.currentTimeMillis())
 
     /**
@@ -227,7 +226,7 @@ class DiagnosticRecorder(
      * text. The live section rides as its own field, exactly as the text
      * export appends it.
      */
-    fun snapshotJson(): org.json.JSONObject {
+    internal fun snapshotJson(): org.json.JSONObject {
         val section = runCatching { liveSection?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
         return synchronized(entries) {
             org.json.JSONObject().apply {
@@ -242,12 +241,6 @@ class DiagnosticRecorder(
                 put("recentAudioEvents", JSONArray().also { array -> entries.takeLast(256).forEach(array::put) })
                 put("engineBackends", EngineBackendLog.json())
                 put("liveSection", section ?: org.json.JSONObject.NULL)
-                put("permissions", org.json.JSONArray().also { array ->
-                    TraceExport.PERMISSIONS.forEach { item ->
-                        array.put(org.json.JSONObject().put("name", item.name).put("kind", item.kind).put("why", item.why))
-                    }
-                })
-                put("backupPosture", org.json.JSONArray().also { array -> TraceExport.BACKUP_POSTURE.forEach(array::put) })
             }
         }
     }

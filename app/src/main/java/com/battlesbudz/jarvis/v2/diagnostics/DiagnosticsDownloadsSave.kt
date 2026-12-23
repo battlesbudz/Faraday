@@ -49,22 +49,40 @@ internal object DiagnosticsDownloadsSave {
     }
 
     /**
-     * The exact text the save writes: the Copy diagnostics content as a
-     * structured JSON envelope around [DiagnosticRecorder.snapshotJson].
+     * The Copy diagnostics sections as a structured JSON envelope around
+     * [DiagnosticRecorder.snapshotJson]. Every string is redacted recursively
+     * before this value can be written to Downloads.
      */
     fun payload(
         recorder: DiagnosticRecorder,
         microphoneHandoff: String,
         generatedAtMs: Long,
         appControl: String = "app control state not recorded",
+        sandbox: String = "sandbox state not recorded",
+        code: String = "code state not recorded",
+        serverVision: String? = null,
     ): String =
-        JSONObject().apply {
+        redactJson(JSONObject().apply {
             put("title", "Jarvis OS V2 — latest Voice Call diagnostics")
             put("generatedAtMs", generatedAtMs)
             put("diagnostics", recorder.snapshotJson())
             put("microphoneHandoff", microphoneHandoff)
             put("appControl", appControl)
-        }.toString(2)
+            put("sandbox", sandbox)
+            put("code", code)
+            put("serverVision", serverVision ?: JSONObject.NULL)
+        }).toString(2)
+
+    private fun redactJson(value: Any?): Any? = when (value) {
+        is String -> TraceExport.redact(value).text
+        is JSONObject -> JSONObject().also { safe ->
+            value.keys().forEach { key -> safe.put(TraceExport.redact(key).text, redactJson(value.opt(key))) }
+        }
+        is org.json.JSONArray -> org.json.JSONArray().also { safe ->
+            for (index in 0 until value.length()) safe.put(redactJson(value.opt(index)))
+        }
+        else -> value
+    }
 
     fun save(destination: Destination, buildNumber: String, payload: String, nowMs: Long): Outcome =
         try {

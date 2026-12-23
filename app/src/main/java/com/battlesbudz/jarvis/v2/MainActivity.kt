@@ -281,7 +281,9 @@ class MainActivity : ComponentActivity() {
         } else ""
         val diagnostics = "Jarvis OS V2 — Voice Call diagnostics for conversation $conversationId\n\n${recorder.exportForConversation(conversationId)}$handoff\n\n${com.battlesbudz.jarvis.v2.privilege.PrivilegeSupervisor.diagnosticsText(this)}\n\n${com.battlesbudz.jarvis.v2.sandbox.SandboxDiagnostics.snapshot(this)}\n\n${com.battlesbudz.jarvis.v2.code.CodeDiagnostics.snapshot(this)}" + (serverVision?.let { "\n\n$it" } ?: "")
         val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Jarvis diagnostics", diagnostics))
+        val safeDiagnostics = com.battlesbudz.jarvis.v2.diagnostics.TraceExport.traceExport(
+            diagnostics, System.currentTimeMillis())
+        clipboard.setPrimaryClip(ClipData.newPlainText("Faraday diagnostics", safeDiagnostics))
     }
 
     private fun saveDiagnostics(onResult: (String) -> Unit) {
@@ -293,7 +295,11 @@ class MainActivity : ComponentActivity() {
             runtime.diagnosticRecorder,
             com.battlesbudz.jarvis.v2.voice.MicrophoneHandoff.diagnostics(),
             System.currentTimeMillis(),
-            com.battlesbudz.jarvis.v2.privilege.PrivilegeSupervisor.diagnosticsText(this))
+            com.battlesbudz.jarvis.v2.privilege.PrivilegeSupervisor.diagnosticsText(this),
+            com.battlesbudz.jarvis.v2.sandbox.SandboxDiagnostics.snapshot(this),
+            com.battlesbudz.jarvis.v2.code.CodeDiagnostics.snapshot(this),
+            getSharedPreferences(com.battlesbudz.jarvis.v2.voice.ServerVisionDiagnostics.PREFS_NAME, MODE_PRIVATE)
+                .getString(com.battlesbudz.jarvis.v2.voice.ServerVisionDiagnostics.KEY_LATEST_TEXT, null))
         val buildNumber = runCatching {
             packageManager.getPackageInfo(packageName, 0).longVersionCode.toString()
         }.getOrDefault("unknown")

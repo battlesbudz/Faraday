@@ -28,21 +28,6 @@ class TraceExportTest {
         assertEquals(0, TraceExport.redact("").redactionCount)
     }
 
-    @Test fun listsTheDeclaredPermissionsAndBackupPosture() {
-        val items = TraceExport.PERMISSIONS
-        assertEquals(19, items.size)
-        assertEquals(19, items.map { it.name }.distinct().size)
-        assertTrue(items.all { it.name.startsWith("android.permission.") })
-        assertTrue(items.any { it.name.endsWith("SCHEDULE_EXACT_ALARM") })
-        assertTrue(items.any { it.name.endsWith("WAKE_LOCK") })
-        assertTrue(items.all { it.why.isNotBlank() })
-        assertTrue(items.all { it.kind in setOf("runtime", "special", "normal") })
-        val section = TraceExport.permissionAndBackupSection()
-        assertTrue(section.contains("Permissions Faraday asks for (19)"))
-        assertTrue(section.contains("android.permission.RECORD_AUDIO"))
-        assertTrue(section.contains("allowBackup=false"))
-    }
-
     @Test fun traceExportRedactsAndTruncatesTheBody() {
         val input = "door_token=planted-secret-value\n${"x".repeat(100)}"
         val output = TraceExport.traceExport(input, 1234)
@@ -51,5 +36,27 @@ class TraceExportTest {
         assertFalse(output.contains("planted-secret-value"))
         assertTrue(output.contains(CredentialBoundary.REDACTED))
         assertTrue(TraceExport.traceExport(input, 1234, 20).contains("[trace truncated at 20 characters]"))
+    }
+
+    @Test fun falsePositiveWordsStayReadableAndExplanationsAreNotExported() {
+        val input = "typing=fast spinner=on score=0.541 package=com.example.app build=release-42"
+        val output = TraceExport.traceExport(input, 7)
+        assertTrue(output.contains(input))
+        assertFalse(output.contains("Permissions Faraday asks for"))
+        assertFalse(output.contains("Backup and encryption posture"))
+    }
+
+    @Test fun assembledCopySectionsAreMaskedTogether() {
+        val assembled = "recorder password=rec-secret\n\n" +
+            "handoff Bearer handoff-secret\n\n" +
+            "privilege api-key=priv-secret\n\n" +
+            "sandbox https://person:url-secret@example.test\n\n" +
+            "code typing=normal build=release-12"
+        val exported = TraceExport.traceExport(assembled, 99)
+        listOf("rec-secret", "handoff-secret", "priv-secret", "person:url-secret").forEach {
+            assertFalse("copy retained $it", exported.contains(it))
+        }
+        assertTrue(exported.contains("typing=normal build=release-12"))
+        assertTrue(exported.contains("(4 masked)."))
     }
 }
