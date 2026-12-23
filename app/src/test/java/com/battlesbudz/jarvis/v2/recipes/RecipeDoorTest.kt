@@ -97,4 +97,21 @@ class RecipeDoorTest {
         val reply=handler(runner).handle("POST","/recipes/import",auth,raw)
         assertEquals(200,reply.status);assertEquals(raw,runner.importedText)
     }
+
+    @Test fun importRunnerThrowableBecomesInternalErrorReply() = runBlocking {
+        val runner = object : RecipeDoorRunner {
+            override suspend fun run(recipe: String, slots: Map<String, String>, surface: String): RecipeRunResult =
+                error("not used")
+            override fun accessibilityConnected() = true
+            override suspend fun importRecipe(jsonText: String): RecipeImportResult =
+                throw LinkageError("simulated import failure")
+        }
+        val diagnostics = mutableListOf<String>()
+        val reply = RecipeDoorHandler("secret-token", runner, diagnostics::add).handle(
+            "POST", "/recipes/import", auth, """{"name":"import-test"}""")
+        assertEquals(500, reply.status)
+        assertEquals("rejected", JSONObject(reply.json).getString("result"))
+        assertEquals("internal_error", JSONObject(reply.json).getString("error"))
+        assertTrue(diagnostics.single().contains("LinkageError"))
+    }
 }

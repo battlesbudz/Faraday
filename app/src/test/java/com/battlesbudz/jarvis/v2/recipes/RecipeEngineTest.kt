@@ -53,7 +53,15 @@ private class FakeDevice : RecipeDevice {
     var observeCount = 0
     var onObserve: (() -> Unit)? = null
     var observationForegrounds: List<String> = emptyList()
+    var locked: Boolean? = null
+    var shellResult = com.battlesbudz.jarvis.v2.privilege.ShellCommandResult(0, "", "")
+    var shellCommand: Pair<String, Int>? = null
 
+    override fun isLocked(): Boolean? = locked
+    override suspend fun runShellCommand(command: String, timeoutMs: Int): com.battlesbudz.jarvis.v2.privilege.ShellCommandResult {
+        shellCommand = command to timeoutMs
+        return shellResult
+    }
     override suspend fun launch(packageName: String): Boolean {
         launched += packageName; foreground = packageName; return true
     }
@@ -130,6 +138,63 @@ class RecipeEngineTest {
 
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
+
+    private fun shellRecipe(command: String = "id; printf 'faraday-shell-ok\\n'") =
+        """{"name":"probe-shell-command","version":1,"title":"Shell command identity proof","class":"C","status":"draft","idempotency":"run_once","on_failure":"escalate","approval":{"required":true,"per_action":true},"inputs":{"dedupe_key":{"type":"string","required":true,"max_length":64}},"steps":[{"shell_command":{"command":${org.json.JSONObject.quote(command)},"timeout_ms":"5000"}}],"verify":[{"manual":"approval exact"}]}"""
+
+    @Test fun shellImportAcceptsExactDeviceProofAndRejectsMalformedFences() {
+        val exact = """{"app":"com.battlesbudz.jarvis.v2","approval":{"per_action":true,"required":true},"class":"C","idempotency":"run_once","inputs":{"dedupe_key":{"max_length":64,"required":true,"type":"string"}},"name":"probe-shell-command","notes":"proof","on_failure":"escalate","proven_against":"Not yet run.","status":"draft","steps":[{"shell_command":{"command":"id; printf 'faraday-shell-ok\\n'","timeout_ms":"5000"}},{"write_audit":true}],"title":"Shell command identity proof","verify":[{"manual":"approval exact"}],"version":1}"""
+        assertTrue(RecipeImport.validate(exact) is RecipeImport.Validation.Accepted)
+        val base = shellRecipe()
+        val badRecipes = listOf(
+            shellRecipe(" "),
+            base.replace("\"5000\"", "\"later\""),
+            base.replace("\"5000\"", "\"60001\""),
+            base.replace("\"5000\"", "5000"), // JSON integer timeouts are accepted as their decimal value.
+            base.replace("\"class\":\"C\"", "\"class\":\"B\""),
+            base.replace("\"per_action\":true", "\"per_action\":false"),
+            base.replace("\"required\":true", "\"required\":false"),
+        )
+        assertTrue("JSON numeric timeout is accepted", RecipeImport.validate(badRecipes[3]) is RecipeImport.Validation.Accepted)
+        listOf(0, 1, 2, 4, 5, 6).forEach { index ->
+            assertTrue("invalid shell recipe $index", RecipeImport.validate(badRecipes[index]) is RecipeImport.Validation.Rejected)
+        }
+    }
+
+    @Test fun shellApprovalUsesExactCommandAndPreservesLockMixedStepAndRedactionFences() = runBlocking {
+        val command = "id; printf 'faraday-shell-ok\\n'"
+        var gateValues: Map<String, String>? = null
+        val gate = RecipeApprovalGate { _, values -> gateValues = values; true }
+        val device = FakeDevice().apply {
+            shellResult = com.battlesbudz.jarvis.v2.privilege.ShellCommandResult(0, "uid=2000(shell) token=topsecret faraday-shell-ok", "")
+        }
+        val evidence = mutableListOf<String>()
+        val recipe = (RecipeImport.validate(shellRecipe(command)) as RecipeImport.Validation.Accepted).recipe
+        val result = RecipeExecutor(device, gate, evidenceSink = evidence::add, sleeper = {}, registry = listOf(recipe))
+            .run(recipe.name, mapOf("dedupe_key" to "shell-test"))
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertTrue(result.outcome.message.contains("faraday-shell-ok"))
+        assertEquals(command to 5000, device.shellCommand)
+        assertEquals(command, gateValues?.get("shell_command"))
+        assertEquals("5000", gateValues?.get("shell_timeout_ms"))
+        assertEquals("none", gateValues?.get("shell_irreversible_flags"))
+        assertFalse((result.evidence + evidence).joinToString(" ").contains("topsecret"))
+        assertTrue((result.evidence + evidence).joinToString(" ").contains("[REDACTED]"))
+
+        var lockedApprovalCalls = 0
+        val locked = FakeDevice().apply { this.locked = true }
+        val lockedResult = RecipeExecutor(locked, RecipeApprovalGate { _, _ -> lockedApprovalCalls++; true }, sleeper = {}, registry = listOf(recipe))
+            .run(recipe.name, mapOf("dedupe_key" to "locked-test"))
+        assertTrue(lockedResult.outcome is RecipeOutcome.Blocked)
+        assertEquals(0, lockedApprovalCalls)
+
+        val mixed = recipe.copy(steps = recipe.steps + RecipeStep("send_message", mapOf(
+            "surface" to "com.whatsapp", "recipient" to "contact", "text" to "hello", "dedupe_key" to "message")))
+        val mixedResult = RecipeExecutor(FakeDevice(), gate, sleeper = {}, registry = listOf(mixed))
+            .run(mixed.name, mapOf("dedupe_key" to "mixed-test"))
+        assertTrue(mixedResult.outcome is RecipeOutcome.Blocked)
+        assertTrue((mixedResult.outcome as RecipeOutcome.Blocked).message.contains("combining"))
+    }
 
     @Test fun everyValidatorTypeIsImportableAndHandledByExecutor() = runBlocking {
         val samples = linkedMapOf(

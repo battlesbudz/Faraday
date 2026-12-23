@@ -15,7 +15,7 @@ object ActionControlPolicy {
     }
 
     private val exactApprovalTools = setOf(
-        "screen_tap", "screen_scroll", "screen_type", "browse_submit", "run_in_sandbox",
+        "screen_tap", "screen_scroll", "screen_type", "browse_submit", "run_in_sandbox", "shell_command",
         "post_notification", "send", "send_message", "send_email", "delete", "delete_item",
         "change_setting", "purchase", "pay", "checkout"
     )

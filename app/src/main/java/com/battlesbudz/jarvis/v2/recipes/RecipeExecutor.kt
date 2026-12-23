@@ -95,7 +95,7 @@ interface RecipeDevice {
     fun launcherPackage(): String?
 }
 
-/** Class C gate: Battles approves the exact recipient and exact text, every time. */
+/** Per-action gate: each class-C effect receives its exact approval. */
 fun interface RecipeApprovalGate {
     suspend fun awaitApproval(recipe: Recipe, values: Map<String, String>): Boolean
 }
@@ -195,7 +195,7 @@ class RecipeExecutor(
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, values)}")
         if (recipe.recipeClass == RecipeClass.C && approvals == null && recipe.steps.none { it.type == "shell_command" })
             return finish(RecipeOutcome.Blocked(
-                "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
+                "Recipe ${recipe.name} is class C and needs exact approval; no approval gate is installed, so nothing ran."))
         val outcome = try {
             if (recipe.source == "macro" && recipe.macroText != null)
                 MacroDroidMacro.execute(recipe, values, device, sleeper, ::log)
@@ -523,14 +523,14 @@ class RecipeExecutor(
                     val gate = approvals
                     if (gate == null) {
                         audit(-1, false, false, "blocked_no_approval_gate")
-                        return RecipeOutcome.Blocked("shell_command requires exact Battles approval; no approval gate is installed.")
+                        return RecipeOutcome.Blocked("shell_command requires exact approval; no approval gate is installed.")
                     }
                     val approvalValues = values + derived + mapOf(
                         "shell_command" to command, "shell_timeout_ms" to timeout.toString(),
                         "shell_irreversible_flags" to flags.joinToString(", ").ifBlank { "none" })
                     if (!gate.awaitApproval(recipe, approvalValues)) {
                         audit(-1, false, false, "declined")
-                        return RecipeOutcome.Declined("Battles declined the shell command.")
+                        return RecipeOutcome.Declined("The shell command was declined.")
                     }
                     if (device.isLocked() == true) {
                         audit(-1, false, false, "blocked_locked_after_approval", err = "device locked")

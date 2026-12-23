@@ -84,22 +84,27 @@ class RecipeDoorHandler(
     data class Reply(val status: Int, val json: String)
 
     suspend fun handle(method: String, path: String, headers: Map<String, String>, body: String): Reply {
-        if (!authorized(headers)) {
-            diagnostics("Recipe door rejected reason=unauthorized path=$path")
-            return Reply(401, errorJson("unauthorized", "Missing or wrong recipe door token."))
-        }
-        return when {
-            method == "GET" && path == "/health" -> Reply(200, JSONObject()
-                .put("result", "ok")
-                .put("accessibility_connected", runner.accessibilityConnected())
-                .put("accessibility_enabled", runner.accessibilityEnabled())
-                .put("recipes", runner.listRecipes().filter { it.status != RecipeStatus.BROKEN }.map { it.name })
-                .put("recipe_entries", recipeEntries())
-                .toString())
-            method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
-            method == "POST" && path == "/recipes/import" -> importRecipe(body)
-            method == "POST" && path == "/recipe" -> runRecipe(body)
-            else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+        return try {
+            if (!authorized(headers)) {
+                diagnostics("Recipe door rejected reason=unauthorized path=$path")
+                return Reply(401, errorJson("unauthorized", "Missing or wrong recipe door token."))
+            }
+            when {
+                method == "GET" && path == "/health" -> Reply(200, JSONObject()
+                    .put("result", "ok")
+                    .put("accessibility_connected", runner.accessibilityConnected())
+                    .put("accessibility_enabled", runner.accessibilityEnabled())
+                    .put("recipes", runner.listRecipes().filter { it.status != RecipeStatus.BROKEN }.map { it.name })
+                    .put("recipe_entries", recipeEntries())
+                    .toString())
+                method == "GET" && path == "/recipes" -> Reply(200, recipesJson())
+                method == "POST" && path == "/recipes/import" -> importRecipe(body)
+                method == "POST" && path == "/recipe" -> runRecipe(body)
+                else -> Reply(404, errorJson("unknown_path", "Use GET /health, GET /recipes, POST /recipe, or POST /recipes/import."))
+            }
+        } catch (failure: Throwable) {
+            runCatching { diagnostics("Recipe door handler failed type=${failure.javaClass.simpleName} message=${failure.message.orEmpty()}") }
+            Reply(500, errorJson("internal_error", "The request could not be completed."))
         }
     }
 
@@ -197,24 +202,29 @@ class RecipeDoorHandler(
     }
 
     private suspend fun importRecipe(body: String): Reply {
-        if (MacroDroidMacro.isMacroText(body)) {
-            val result = runner.importRecipe(body)
-            return if (result.imported) Reply(200, JSONObject().put("result", "imported")
+        return try {
+            if (MacroDroidMacro.isMacroText(body)) {
+                val result = runner.importRecipe(body)
+                return if (result.imported) Reply(200, JSONObject().put("result", "imported")
+                    .put("name", result.name).put("version", result.version).toString())
+                else Reply(400, JSONObject().put("result", "rejected").put("errors", JSONArray(result.errors)).toString())
+            }
+            val text = try {
+                val root = JSONObject(body)
+                (root.optJSONObject("recipe") ?: root).toString()
+            } catch (_: Exception) {
+                return Reply(400, JSONObject().put("result", "rejected")
+                    .put("errors", JSONArray().put("body must be recipe JSON or a raw MacroDroid .macro object")).toString())
+            }
+            val result = runner.importRecipe(text)
+            if (result.imported) Reply(200, JSONObject().put("result", "imported")
                 .put("name", result.name).put("version", result.version).toString())
-            else Reply(400, JSONObject().put("result", "rejected").put("errors", JSONArray(result.errors)).toString())
+            else Reply(400, JSONObject().put("result", "rejected")
+                .put("errors", JSONArray(result.errors)).toString())
+        } catch (failure: Throwable) {
+            runCatching { diagnostics("Recipe door import failed type=${failure.javaClass.simpleName} message=${failure.message.orEmpty()}") }
+            Reply(500, errorJson("internal_error", "The recipe could not be imported."))
         }
-        val text = try {
-            val root = JSONObject(body)
-            (root.optJSONObject("recipe") ?: root).toString()
-        } catch (_: Exception) {
-            return Reply(400, JSONObject().put("result", "rejected")
-                .put("errors", JSONArray().put("body must be recipe JSON or a raw MacroDroid .macro object")).toString())
-        }
-        val result = runner.importRecipe(text)
-        return if (result.imported) Reply(200, JSONObject().put("result", "imported")
-            .put("name", result.name).put("version", result.version).toString())
-        else Reply(400, JSONObject().put("result", "rejected")
-            .put("errors", JSONArray(result.errors)).toString())
     }
 
     private fun rejectedJson(recipe: String, requestId: String, message: String): String =
@@ -264,42 +274,54 @@ class RecipeDoorServer(
     }
 
     private fun serve(client: Socket) {
-        client.use { socket ->
-            socket.soTimeout = 120_000
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
-            val parts = requestLine.split(" ")
-            if (parts.size < 2) return
-            val method = parts[0].uppercase()
-            val path = parts[1].substringBefore('?')
-            val headers = mutableMapOf<String, String>()
-            var contentLength = 0
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (line.isBlank()) break
-                val colon = line.indexOf(':')
-                if (colon > 0) {
-                    val name = line.substring(0, colon).trim().lowercase()
-                    val value = line.substring(colon + 1).trim()
-                    headers[name] = value
-                    if (name == "content-length") contentLength = value.toIntOrNull() ?: 0
+        try {
+            client.use { socket ->
+                try {
+                    socket.soTimeout = 120_000
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                    val requestLine = reader.readLine() ?: return
+                    val parts = requestLine.split(" ")
+                    if (parts.size < 2) return
+                    val method = parts[0].uppercase()
+                    val path = parts[1].substringBefore('?')
+                    val headers = mutableMapOf<String, String>()
+                    var contentLength = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isBlank()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val name = line.substring(0, colon).trim().lowercase()
+                            val value = line.substring(colon + 1).trim()
+                            headers[name] = value
+                            if (name == "content-length") contentLength = value.toIntOrNull() ?: 0
+                        }
+                    }
+                    if (contentLength > MAX_BODY_BYTES) {
+                        writeReply(socket, 413, """{"result":"rejected","error":"body_too_large"}""")
+                        return
+                    }
+                    val bodyChars = CharArray(contentLength)
+                    var read = 0
+                    while (read < contentLength) {
+                        val count = reader.read(bodyChars, read, contentLength - read)
+                        if (count < 0) break
+                        read += count
+                    }
+                    val reply = runBlocking {
+                        handler.handle(method, path, headers, String(bodyChars, 0, read))
+                    }
+                    writeReply(socket, reply.status, reply.json)
+                } catch (failure: Throwable) {
+                    runCatching { diagnostics("Recipe door client failed type=${failure.javaClass.simpleName} message=${failure.message.orEmpty()}") }
+                    runCatching {
+                        writeReply(socket, 500,
+                            """{"result":"rejected","error":"internal_error","message":"The request could not be completed."}""")
+                    }
                 }
             }
-            if (contentLength > MAX_BODY_BYTES) {
-                writeReply(socket, 413, """{"result":"rejected","error":"body_too_large"}""")
-                return
-            }
-            val bodyChars = CharArray(contentLength)
-            var read = 0
-            while (read < contentLength) {
-                val count = reader.read(bodyChars, read, contentLength - read)
-                if (count < 0) break
-                read += count
-            }
-            val reply = runBlocking {
-                handler.handle(method, path, headers, String(bodyChars, 0, read))
-            }
-            writeReply(socket, reply.status, reply.json)
+        } catch (failure: Throwable) {
+            runCatching { diagnostics("Recipe door socket close failed type=${failure.javaClass.simpleName} message=${failure.message.orEmpty()}") }
         }
     }
 

@@ -544,7 +544,15 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         com.battlesbudz.jarvis.v2.recipes.RecipeApprovalGate { recipe, values ->
             val approvalStore = com.battlesbudz.jarvis.v2.actions.ActionApprovalStore(phoneActionStore)
             val conversationId = conversationHistory.current.value.id
-            val action = com.battlesbudz.jarvis.v2.actions.ActionRequest(
+            val shellCommand = values["shell_command"]
+            val action = if (shellCommand != null) {
+                com.battlesbudz.jarvis.v2.actions.ActionRequest(
+                    "shell_command",
+                    mapOf(
+                        "command" to shellCommand,
+                        "timeout_ms" to values["shell_timeout_ms"].orEmpty(),
+                        "irreversible_flags" to values["shell_irreversible_flags"].orEmpty()))
+            } else com.battlesbudz.jarvis.v2.actions.ActionRequest(
                 "send_message",
                 mapOf(
                     "app" to values["surface"].orEmpty(),
@@ -567,9 +575,18 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 }
                 approvalStore.presentQuestion(approval.id)
                 phoneTaskCoordinator.refreshPhoneTasks()
+                val notificationTitle: String
+                val notificationBody: String
+                if (shellCommand != null) {
+                    notificationTitle = "Shell command"
+                    notificationBody = "$shellCommand\nTimeout: ${values["shell_timeout_ms"].orEmpty()} ms\n" +
+                        "Irreversible effects: ${values["shell_irreversible_flags"].orEmpty()}"
+                } else {
+                    notificationTitle = "Send message"
+                    notificationBody = "send to ${values["recipient"].orEmpty()}"
+                }
                 com.battlesbudz.jarvis.v2.display.OperatedApprovalNotifier.post(
-                    applicationContext, "Send message",
-                    "send to ${values["recipient"].orEmpty()}")
+                    applicationContext, notificationTitle, notificationBody)
                 var approved = false
                 var decided = false
                 while (!decided) {

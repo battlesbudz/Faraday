@@ -246,28 +246,35 @@ fun recipeImportVersionError(name: String, version: Int, bundledVersion: Int, im
 class RecipeImportStore(context: Context) {
     private val directory = File(context.filesDir, "recipes-imported")
 
-    @Synchronized fun loadAll(): List<Recipe> = directory.listFiles()
-        .orEmpty().filter { it.isFile && (it.extension.equals("json", true) || it.extension.equals("macro", true)) }
-        .mapNotNull { file -> runCatching {
-            val text = file.readText()
-            if (file.extension.equals("macro", true)) (MacroDroidMacro.parse(text) as? MacroDroidMacro.Result.Accepted)?.recipe
-            else RecipeImport.parse(text)?.recipe
-        }.getOrNull() }
-        .sortedWith(compareBy<Recipe> { it.name }.thenBy { it.version })
+    @Synchronized fun loadAll(): List<Recipe> = try {
+        directory.listFiles().orEmpty()
+            .filter { it.isFile && (it.extension.equals("json", true) || it.extension.equals("macro", true)) }
+            .mapNotNull { file -> try {
+                val text = file.readText()
+                if (file.extension.equals("macro", true)) (MacroDroidMacro.parse(text) as? MacroDroidMacro.Result.Accepted)?.recipe
+                else RecipeImport.parse(text)?.recipe
+            } catch (_: Throwable) { null } }
+            .sortedWith(compareBy<Recipe> { it.name }.thenBy { it.version })
+    } catch (_: Throwable) { emptyList() }
 
     @Synchronized fun importRecipe(jsonText: String): RecipeImportResult {
-        if (MacroDroidMacro.isMacroText(jsonText)) {
-            val parsed = when (val result = MacroDroidMacro.parse(jsonText)) {
-                is MacroDroidMacro.Result.Accepted -> result.recipe
-                is MacroDroidMacro.Result.Rejected -> return RecipeImportResult(errors = result.errors)
+        return try {
+            if (MacroDroidMacro.isMacroText(jsonText)) {
+                val parsed = when (val result = MacroDroidMacro.parse(jsonText)) {
+                    is MacroDroidMacro.Result.Accepted -> result.recipe
+                    is MacroDroidMacro.Result.Rejected -> return RecipeImportResult(errors = result.errors)
+                }
+                storeText(parsed, jsonText, "macro")
+            } else {
+                val recipe = when (val result = RecipeImport.validate(jsonText)) {
+                    is RecipeImport.Validation.Accepted -> result.recipe
+                    is RecipeImport.Validation.Rejected -> return RecipeImportResult(errors = result.errors)
+                }
+                storeText(recipe, jsonText, "json")
             }
-            return storeText(parsed, jsonText, "macro")
+        } catch (_: Throwable) {
+            RecipeImportResult(errors = listOf("could not import recipe"))
         }
-        val recipe = when (val result = RecipeImport.validate(jsonText)) {
-            is RecipeImport.Validation.Accepted -> result.recipe
-            is RecipeImport.Validation.Rejected -> return RecipeImportResult(errors = result.errors)
-        }
-        return storeText(recipe, jsonText, "json")
     }
 
     private fun storeText(recipe: Recipe, text: String, extension: String): RecipeImportResult {
@@ -284,9 +291,9 @@ class RecipeImportStore(context: Context) {
             temp.writeText(text)
             if (!temp.renameTo(target)) { temp.copyTo(target, overwrite = true); temp.delete() }
             RecipeImportResult(recipe.name, recipe.version)
-        } catch (failure: Exception) {
-            temp.delete()
-            RecipeImportResult(errors = listOf("could not store recipe: ${failure.message ?: "I/O error"}"))
+        } catch (_: Throwable) {
+            runCatching { temp.delete() }
+            RecipeImportResult(errors = listOf("could not store recipe"))
         }
     }
 }
