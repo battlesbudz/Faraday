@@ -373,7 +373,7 @@ class QualityEvidenceBinding(unittest.TestCase):
         producer=workflow.split('  build-streaming-sdk:',1)[1].split('  verify-streaming-quality:',1)[0]
         self.assertNotIn('continue-on-error',producer)
         self.assertIn('< /dev/null',producer)
-        self.assertIn('timeout-minutes: 45',producer)
+        self.assertIn('timeout-minutes: 75',producer)
         self.assertIn('streaming-sdk/source-receipt.json',producer)
         self.assertNotIn('run_quality.py',producer)
         quality=workflow.split('  verify-streaming-quality:',1)[1].split('  build-release:',1)[0]
