@@ -37,6 +37,26 @@ class ToolCallParseFailureTest {
         assertNull(ToolCallParseFailure.rawCallText(RuntimeException("unrelated")))
     }
 
+    @Test fun youtubeDuplicateCallIsSalvagedBeforeSdkTrailingText() {
+        val call = "call:open_app{app:<|\"|>YouTube<|\"|>YouTube<|\"|>}"
+        val error = RuntimeException("Failed to parse tool calls from code block: $call | full response: malformed")
+        assertEquals(call, ToolCallParseFailure.rawCallText(error))
+        val salvaged = MalformedToolCallSalvage.salvage(error)
+        assertEquals("YouTube", JSONObject(salvaged!!.arguments).getString("app"))
+    }
+
+    @Test fun aSecondCallAfterTheFirstCallIsRejected() {
+        val error = RuntimeException("Failed to parse tool calls from code block: $dumpCall | call:set_volume{level:50}")
+        assertNull(ToolCallParseFailure.rawCallText(error))
+        assertNull(MalformedToolCallSalvage.salvage(error))
+    }
+
+    @Test fun bracesInsideDelimitedStringDoNotEndTheCall() {
+        val raw = "call:open_app{app:<|\"|>You{Tube}<|\"|>You{Tube}<|\"|>}"
+        val parsed = MalformedToolCallSalvage.parse(raw)
+        assertEquals("You{Tube}", JSONObject(parsed!!.arguments).getString("app"))
+    }
+
     @Test fun dumpMalformationSalvagesToTheCallTheModelIntended() {
         val salvaged = MalformedToolCallSalvage.salvage(dumpError)
         assertNotNull(salvaged)
