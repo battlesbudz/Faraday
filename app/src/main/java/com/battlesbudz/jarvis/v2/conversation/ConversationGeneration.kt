@@ -906,8 +906,13 @@ internal class ConversationGeneration(
         turnOwnership?.checkCurrent()
         val salvaged = com.battlesbudz.jarvis.v2.ai.MalformedToolCallSalvage.salvage(error)
         val request = salvaged?.let { NativeActionDecoder.decodeStrict(it) }
-        if (salvaged != null && request != null && recognizedText.isNotBlank() &&
-            (request.name == "run_in_sandbox" || FinalVoiceToolGuard.allows(recognizedText, request.name, request.arguments))) {
+        val voiceGuardPassed = request != null && recognizedText.isNotBlank() &&
+            (request.name == "run_in_sandbox" || FinalVoiceToolGuard.allows(recognizedText, request.name, request.arguments))
+        if (salvaged?.name == "open_app") {
+            val app = request?.arguments?.get("app") ?: "unknown"
+            diagnostics.summary("Tool call parse failure salvage validation app=$app strictSchema=${request != null} voiceGuard=$voiceGuardPassed")
+        }
+        if (salvaged != null && request != null && voiceGuardPassed) {
             if (routedPlanSteps >= 2) {
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
                     "policy=regenerate_with_no_call_correction reason=multi_step_plan_tool_results_need_call_context")
@@ -936,7 +941,14 @@ internal class ConversationGeneration(
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val retryPrompt = prompt + "\nThe previous output contained a tool call that could not be read. " +
             "Answer the user's current message directly as normal text. Do not call a tool."
-        return input.retry(engine, retryPrompt, onToken)
+        return try {
+            input.retry(engine, retryPrompt, onToken)
+        } catch (retryFailure: Throwable) {
+            if (retryFailure is kotlinx.coroutines.CancellationException) throw retryFailure
+            throw IllegalStateException(
+                "The malformed tool call could not be read, and the no-tool retry failed: ${retryFailure.message ?: retryFailure.javaClass.simpleName}",
+                retryFailure)
+        }
     }
 
     /** Returns true when a tools-enabled retry ran. */
