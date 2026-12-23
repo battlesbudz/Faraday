@@ -37,7 +37,9 @@ object KnownTaskRecipeRouter {
             return pick("volume-step", mapOf("direction" to it.groupValues[1].lowercase()))
         }
         Regex("^(?:set )?brightness(?: to)?\\s+(\\d{1,3})%?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
-            return pick("brightness", mapOf("level" to it.groupValues[1]))
+            val level = it.groupValues[1].toIntOrNull() ?: return null
+            if (level !in 0..100) return null
+            return pick("brightness", mapOf("level" to level.toString()))
         }
         if (Regex("^(?:go )?home$", RegexOption.IGNORE_CASE).matches(t)) return pick("go-home", emptyMap())
         Regex("^(pause|resume|next|previous)(?: music| media)?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {

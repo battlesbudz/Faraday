@@ -914,9 +914,14 @@ internal class ConversationGeneration(
             diagnostics.summary("Tool call parse failure salvage validation app=$app strictSchema=${request != null} voiceGuard=$voiceGuardPassed")
         }
         if (salvaged != null && request != null && voiceGuardPassed) {
-            val recipePick = com.battlesbudz.jarvis.v2.recipes.KnownTaskRecipeRouter.fromToolCall(
-                salvaged.name, request.arguments)
-            recipePick?.let { diagnostics.summary("Known task recipe pick=${it.recipe} slotKeys=${it.slots.keys.sorted()}") }
+            runCatching {
+                com.battlesbudz.jarvis.v2.recipes.KnownTaskRecipeRouter.fromToolCall(
+                    salvaged.name, request.arguments)
+            }.getOrNull()?.let { recipePick ->
+                runCatching {
+                    diagnostics.summary("Known task recipe pick=${recipePick.recipe} slotKeys=${recipePick.slots.keys.sorted()}")
+                }
+            }
             if (routedPlanSteps >= 2) {
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
                     "policy=regenerate_with_no_call_correction reason=multi_step_plan_tool_results_need_call_context")
