@@ -126,13 +126,21 @@ class DiagnosticsDownloadsSaveTest {
         assertEquals("password=${CredentialBoundary.REDACTED}", json.getString("sandbox"))
         assertEquals("Bearer ${CredentialBoundary.REDACTED}", json.getString("code"))
         assertFalse(json.getString("serverVision").contains("vision-secret"))
-        assertFalse(saved.toString().contains("prompt-secret"))
-        assertFalse(saved.toString().contains("action-secret"))
-        assertFalse(saved.toString().contains("password123"))
-        assertFalse(saved.toString().contains("live-secret"))
-        assertTrue(saved.toString().contains(CredentialBoundary.REDACTED))
-        assertTrue(saved.toString().contains("typing=fast score=0.541 build=release-12"))
+        val savedText = jsonStringValues(saved).joinToString("\n")
+        assertFalse(savedText.contains("prompt-secret"))
+        assertFalse(savedText.contains("action-secret"))
+        assertFalse(savedText.contains("password123"))
+        assertFalse(savedText.contains("live-secret"))
+        assertTrue(savedText.contains(CredentialBoundary.REDACTED))
+        assertTrue(savedText.contains("typing=fast score=0.541 build=release-12"))
         assertFalse(saved.has("permissions")); assertFalse(saved.has("backupPosture"))
+    }
+
+    private fun jsonStringValues(value: Any?): List<String> = when (value) {
+        is String -> listOf(value)
+        is JSONObject -> value.keys().asSequence().flatMap { jsonStringValues(value.get(it)).asSequence() }.toList()
+        is org.json.JSONArray -> (0 until value.length()).flatMap { jsonStringValues(value.get(it)) }
+        else -> emptyList()
     }
 
     private fun preferences(): SharedPreferences {

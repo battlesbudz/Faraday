@@ -34,4 +34,18 @@ class PermissionsWizardTest {
         val ready = PermissionsWizardCatalog.steps.associate { it.id to (it.id == "microphone" || it.id == "camera") }
         assertEquals(2, PermissionsWizardCatalog.readyCount(PermissionsWizardCatalog.steps, ready))
     }
+
+    @Test fun permissionActionsRemainAvailableUntilTheStepIsReady() {
+        val runtime = PermissionsWizardCatalog.steps.first { it.action == PermissionAction.RUNTIME }
+        val settings = PermissionsWizardCatalog.steps.first { it.action == PermissionAction.OVERLAY }
+        val accessibility = PermissionsWizardCatalog.steps.first { it.action == PermissionAction.ACCESSIBILITY }
+
+        assertTrue(shouldShowPermissionAction(runtime, ready = false))
+        assertTrue(shouldShowPermissionAction(settings, ready = false))
+        assertTrue(shouldShowPermissionAction(accessibility, ready = false))
+        assertFalse(shouldShowPermissionAction(runtime, ready = true))
+        assertFalse(shouldShowPermissionAction(settings, ready = true))
+        assertFalse(shouldShowPermissionAction(accessibility, ready = true))
+        assertFalse(shouldShowPermissionAction(runtime, ready = false, runtimePermissionRequired = false))
+    }
 }

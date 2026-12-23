@@ -67,6 +67,15 @@ internal object PermissionsWizardCatalog {
     fun readyCount(steps: List<PermissionStep>, ready: Map<String, Boolean>): Int = steps.count { ready[it.id] == true }
 }
 
+/** Whether the current step still needs an Android permission action. */
+internal fun shouldShowPermissionAction(step: PermissionStep, ready: Boolean, runtimePermissionRequired: Boolean = true): Boolean =
+    !ready && when (step.action) {
+        PermissionAction.RUNTIME -> runtimePermissionRequired
+        PermissionAction.ACCESSIBILITY, PermissionAction.OVERLAY, PermissionAction.BATTERY,
+        PermissionAction.ALARMS, PermissionAction.INSTALL, PermissionAction.WRITE_SETTINGS -> true
+        PermissionAction.NONE -> false
+    }
+
 private object SettingsPermission {
     const val SYSTEM_ALERT_WINDOW = "android.permission.SYSTEM_ALERT_WINDOW"
     const val WRITE_SETTINGS = "android.permission.WRITE_SETTINGS"
@@ -147,8 +156,7 @@ private fun PermissionsWizardDialog(onClose: () -> Unit) {
     val step = steps[stepIndex]
     val state = remember(refresh, step.id) { isStepReady(context, step) }
     val wasSkipped = remember(step.id) { prefs.getStringSet("skipped_step_ids", emptySet()).orEmpty().contains(step.id) }
-    var requested by remember(step.id) { mutableStateOf(false) }
-    val runtimeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { requested = true; refresh++ }
+    val runtimeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
     fun next(skipped: Boolean) {
         val skippedIds = prefs.getStringSet("skipped_step_ids", emptySet()).orEmpty().toMutableSet()
         if (skipped) skippedIds.add(step.id) else skippedIds.remove(step.id)
@@ -181,10 +189,10 @@ private fun PermissionsWizardDialog(onClose: () -> Unit) {
         },
         confirmButton = {
             val canGrant = step.action in setOf(PermissionAction.ACCESSIBILITY, PermissionAction.OVERLAY, PermissionAction.BATTERY, PermissionAction.ALARMS, PermissionAction.INSTALL, PermissionAction.WRITE_SETTINGS)
-            if (step.action == PermissionAction.RUNTIME && !state && !requested && !(step.id == "notifications" && Build.VERSION.SDK_INT < 33)) {
+            if (step.action == PermissionAction.RUNTIME && shouldShowPermissionAction(step, state, !(step.id == "notifications" && Build.VERSION.SDK_INT < 33))) {
                 Button(onClick = { runtimeLauncher.launch(step.permissions.single()) }) { Text("Grant") }
-            } else if (canGrant && !state && !requested) {
-                Button(onClick = { requested = true; runCatching { context.startActivity(permissionIntent(context, step)) }; refresh++ }) { Text("Open settings") }
+            } else if (canGrant && shouldShowPermissionAction(step, state)) {
+                Button(onClick = { runCatching { context.startActivity(permissionIntent(context, step)) }; refresh++ }) { Text("Open settings") }
             } else Button(onClick = { next(false) }) { Text(if (stepIndex == steps.lastIndex) "Finish" else "Next") }
         },
         dismissButton = {
