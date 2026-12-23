@@ -62,8 +62,14 @@ import java.util.concurrent.atomic.AtomicReference
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class ReleaseJourneyConversationUiTest {
     companion object {
+        private fun harnessContext(): Context = try {
+            ApplicationProvider.getApplicationContext<Context>()
+        } catch (_: IllegalStateException) {
+            org.robolectric.RuntimeEnvironment.getApplication()
+        }
+
         @BeforeClass @JvmStatic fun initializeWorkManagerForHarness() {
-            val context = ApplicationProvider.getApplicationContext<Context>()
+            val context = harnessContext()
             val configuration = androidx.work.Configuration.Builder().build()
             val helper = runCatching {
                 Class.forName("androidx.work.testing.WorkManagerTestInitHelper")
@@ -80,7 +86,7 @@ class ReleaseJourneyConversationUiTest {
     }
 
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val context get() = ApplicationProvider.getApplicationContext<Context>()
+    private val context get() = harnessContext()
     private fun tag(value: String) = compose.onNodeWithTag(value, useUnmergedTree = true)
     private fun text(value: String, substring: Boolean = false) = compose.onNodeWithText(value, substring = substring, useUnmergedTree = true)
     private fun click(value: String) { tag(value).performClick() }
