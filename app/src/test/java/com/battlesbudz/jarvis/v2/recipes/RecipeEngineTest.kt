@@ -37,6 +37,7 @@ private class FakeDevice : RecipeDevice {
     var screenshots = 0
     var pasteClipboard = 0
     val finishCalls = mutableListOf<Set<String>>()
+    var finishReport: String? = null
     var onIntentView: ((String, String) -> Unit)? = null
     var tapTextResult = true
     var torch = false
@@ -97,7 +98,10 @@ private class FakeDevice : RecipeDevice {
         }
         return true
     }
-    override suspend fun finishDisplay(keepOpenPackages: Set<String>): String? { finishCalls += keepOpenPackages; return "finish_display recorded" }
+    override suspend fun finishDisplay(keepOpenPackages: Set<String>): String? {
+        finishCalls += keepOpenPackages
+        return finishReport ?: "finish_display keep_open=$keepOpenPackages moved_to_main=${keepOpenPackages.toList()} move_failed=[] close=[] ignored_keep_open=[]"
+    }
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
     override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
     override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean {
@@ -248,6 +252,33 @@ class RecipeEngineTest {
         }
         assertTrue(executor(neverLands).run(recipe.name, emptyMap()).outcome is RecipeOutcome.Failed)
         assertEquals(30, neverLands.launched.size)
+    }
+
+    @Test fun finishDisplayOutcomeFollowsItsReportEvenAfterEarlierReadbacks() = runBlocking {
+        val pkg = "com.example.app"
+        val movedReport = "finish_display keep_open=[$pkg] moved_to_main=[$pkg] move_failed=[] close=[com.example.other] ignored_keep_open=[]"
+        val failedReport = "finish_display keep_open=[$pkg] moved_to_main=[] move_failed=[$pkg] close=[com.example.other] ignored_keep_open=[]"
+        val ignoredReport = "finish_display keep_open=[$pkg] moved_to_main=[] move_failed=[] close=[] ignored_keep_open=[$pkg]"
+        val recipe = imported("finish-display-honest", """{"launch_app":{"value":"$pkg"}},{"read_screen":true},{"finish_display":{"keep_open":"$pkg"}}""")
+        fun runWith(report: String) = FakeDevice().apply { finishReport = report }
+
+        val moved = runWith(movedReport)
+        val verified = executor(moved).run(recipe.name, emptyMap())
+        assertTrue(verified.outcome is RecipeOutcome.Verified)
+        assertTrue(verified.outcome.message.contains(movedReport))
+
+        val failed = runWith(failedReport)
+        val failure = executor(failed).run(recipe.name, emptyMap())
+        assertTrue(failure.outcome is RecipeOutcome.Failed)
+        assertTrue(failure.outcome.message.contains(failedReport))
+
+        val ignored = runWith(ignoredReport)
+        assertTrue(executor(ignored).run(recipe.name, emptyMap()).outcome is RecipeOutcome.Failed)
+
+        val noKeep = imported("finish-display-no-keep", """{"finish_display":{}}""")
+        val noKeepResult = executor(FakeDevice()).run(noKeep.name, emptyMap())
+        assertTrue(noKeepResult.outcome is RecipeOutcome.DispatchedUnverified)
+        assertFalse(noKeepResult.outcome is RecipeOutcome.Verified)
     }
 
     @Test fun controlKeysRequireFocusedEditorAndVerifyOrReportHonestly() = runBlocking {

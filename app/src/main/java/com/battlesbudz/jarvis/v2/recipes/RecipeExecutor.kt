@@ -524,7 +524,25 @@ class RecipeExecutor(
                 "double_tap" -> { val text=fields["text"] ?: fields["target_text"]; val ok=if(text!=null) device.tapText(text) && device.tapText(text) else { val x=fields["x_percent"]?.toDoubleOrNull()!!; val y=fields["y_percent"]?.toDoubleOrNull()!!; device.tapPercent(x,y) && device.tapPercent(x,y) }; if(ok) RecipeOutcome.DispatchedUnverified("Double tap dispatched.") else RecipeOutcome.Failed("Double tap failed.") }
                 "clear_text" -> { val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("clear_text surface is not foreground."); if(device.clearFocusedText()) RecipeOutcome.DispatchedUnverified("Focused editor cleared.") else RecipeOutcome.Failed("No focused editable field accepted empty text.") }
                 "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("scroll surface is not foreground."); val candidate=obs?.nodes?.firstOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction("scroll_$direction",candidate.text,candidate.viewId,fields); val ok=nodeOk || swipeForDirection(direction); if(ok) RecipeOutcome.DispatchedUnverified("Scroll $direction dispatched${if(nodeOk) " through a scroll node" else " as a swipe"}.") else RecipeOutcome.Failed("Scroll $direction failed.") }
-                "finish_display" -> { val keepOpen = fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet(); if (keepOpen.any { !RecipeFences.validPackageName(it) }) return RecipeOutcome.Blocked("finish_display keep_open has invalid package syntax."); val report = device.finishDisplay(keepOpen) ?: return RecipeOutcome.Failed("finish_display needs an operated display; this route has none to finish."); log("imported_step=$index $report"); RecipeOutcome.DispatchedUnverified(report) }
+                "finish_display" -> {
+                    val keepOpen = fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                    if (keepOpen.any { !RecipeFences.validPackageName(it) }) return RecipeOutcome.Blocked("finish_display keep_open has invalid package syntax.")
+                    val report = device.finishDisplay(keepOpen)
+                        ?: return RecipeOutcome.Failed("finish_display needs an operated display; this route has none to finish.")
+                    log("imported_step=$index $report")
+                    fun reportList(name: String): Set<String> = Regex("(?:^|\\s)$name=\\[([^]]*)]")
+                        .find(report)?.groupValues?.get(1)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+                    val moved = reportList("moved_to_main")
+                    val failed = reportList("move_failed")
+                    val ignoredRequested = reportList("ignored_keep_open").intersect(keepOpen)
+                    when {
+                        failed.isNotEmpty() -> RecipeOutcome.Failed("$report A requested task failed to move to the main display.")
+                        ignoredRequested.isNotEmpty() -> RecipeOutcome.Failed("$report Requested keep_open package(s) were ignored: ${ignoredRequested.sorted()}.")
+                        keepOpen.isNotEmpty() && keepOpen.all { it in moved } -> RecipeOutcome.Verified(report)
+                        keepOpen.isEmpty() -> RecipeOutcome.DispatchedUnverified(report)
+                        else -> RecipeOutcome.Failed("$report The report did not confirm every requested keep_open package on the main display.")
+                    }
+                }
                 "press_key" -> {
                     val k=fields["key"].orEmpty()
                     if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'.")

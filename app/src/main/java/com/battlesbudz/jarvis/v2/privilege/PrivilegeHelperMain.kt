@@ -381,26 +381,43 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
             (toDisplayId != 0 && !ShellPrivilegePolicy.ownsDisplay(toDisplayId, displays.keys))) return false
         return runCatching {
             val service = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
-            val getter = service.javaClass.methods.filter { it.name == "getTasks" }.minByOrNull { it.parameterTypes.size } ?: return false
-            val args = getter.parameterTypes.map { type -> when (type) {
-                Int::class.javaPrimitiveType, Int::class.javaObjectType -> 100
-                Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
-                else -> null
-            } }.toTypedArray()
-            val tasks = getter.invoke(service, *args) as? List<*> ?: return false
-            val taskId = tasks.firstNotNullOfOrNull { item ->
-                if (item == null) null else runCatching {
-                    val cls = item.javaClass
-                    val id = cls.getField("taskId").getInt(item)
-                    val display = cls.getField("displayId").getInt(item)
-                    val components = listOf("baseActivity", "topActivity").mapNotNull { field ->
-                        runCatching { cls.getField(field).get(item) as? ComponentName }.getOrNull()
-                    }
-                    if (components.any { it.packageName == packageName } && display == fromDisplayId) id else null
-                }.getOrNull()
+            // getTasks(maxNum, filterOnlyVisibleRecents, keepIntentExtra, displayId),
+            // with older Android versions exposing the first three parameters only.
+            val getters = service.javaClass.methods.filter { it.name == "getTasks" }
+            val getter = getters.firstOrNull { it.parameterTypes.size == 4 }
+                ?: getters.firstOrNull { it.parameterTypes.size == 3 } ?: return false
+            fun tasksOn(displayId: Int): List<*>? {
+                var intIndex = 0
+                val args = getter.parameterTypes.map { type -> when (type) {
+                    Int::class.javaPrimitiveType, Int::class.javaObjectType ->
+                        if (intIndex++ == 0) 100 else displayId
+                    Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
+                    else -> null
+                } }.toTypedArray()
+                return getter.invoke(service, *args) as? List<*>
+            }
+            fun taskDetails(item: Any?): Pair<Int, Int>? = item?.let { runCatching {
+                val cls = it.javaClass
+                cls.getField("taskId").getInt(it) to cls.getField("displayId").getInt(it)
+            }.getOrNull() }
+            fun belongsTo(item: Any?): Boolean = item != null && runCatching {
+                listOf("baseActivity", "topActivity").any { field ->
+                    (item.javaClass.getField(field).get(item) as? ComponentName)?.packageName == packageName
+                }
+            }.getOrDefault(false)
+
+            val sourceTasks = tasksOn(fromDisplayId) ?: return false
+            val sourceTask = sourceTasks.firstNotNullOfOrNull { item ->
+                val details = taskDetails(item)
+                if (details != null && details.second == fromDisplayId && belongsTo(item)) details.first else null
             } ?: return false
-            service.javaClass.methods.first { it.name == "moveRootTaskToDisplay" && it.parameterTypes.size == 2 }.invoke(service, taskId, toDisplayId)
-            true
+            service.javaClass.methods.first { it.name == "moveRootTaskToDisplay" && it.parameterTypes.size == 2 }
+                .invoke(service, sourceTask, toDisplayId)
+            val destinationTasks = tasksOn(toDisplayId) ?: return false
+            destinationTasks.any { item ->
+                val details = taskDetails(item)
+                details != null && details.second == toDisplayId && (details.first == sourceTask || belongsTo(item))
+            }
         }.getOrDefault(false)
     }
     private fun inputFallback(type: String, displayId: Int, data: Bundle): Boolean = when (type) {
