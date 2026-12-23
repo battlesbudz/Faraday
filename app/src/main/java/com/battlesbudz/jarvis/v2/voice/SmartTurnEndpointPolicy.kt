@@ -5,7 +5,8 @@ internal object SmartTurnEndpointPolicy {
     // Reuse existing complete/stable and explicit-hesitation acoustic margins. These are
     // bounded product policy, not a claim of calibrated model confidence or phone latency.
     const val COMPLETE_SILENCE_MS = 350L
-    const val CONTINUE_SILENCE_MS = 3500L
+    const val CONTINUE_SILENCE_MS = 2500L
+    const val EXPLICIT_INCOMPLETE_SILENCE_MS = 3500L
 
     const val FUSED_FLOOR_MS = 300L
     const val FUSED_CEILING_MS = 600L
@@ -106,12 +107,11 @@ internal object SmartTurnEndpointPolicy {
                 positiveProbability -> "probability"
                 else -> "transcript"
             }
-            // At the ceiling, render the boundary from the snapshot at that
-            // bound. Evidence refreshed after a CONTINUE may correct it now.
-            val atCeiling = silenceMs >= FUSED_CEILING_MS
-            return FusedDecision(AdaptiveTurnEnd.Decision(if (atCeiling) FUSED_CEILING_MS else FUSED_FLOOR_MS,
+            // A complete verdict is tied to the end of speech, even if its
+            // inference finishes after the no-signal ceiling has elapsed.
+            return FusedDecision(AdaptiveTurnEnd.Decision(FUSED_FLOOR_MS,
                 if (positiveProbability) "smart_turn_complete" else CUE_FUSED_TRANSCRIPT_COMPLETE),
-                completeness, factor, if (atCeiling) "ceiling" else "floor")
+                completeness, factor, "floor")
         }
         if (silenceMs < FUSED_CEILING_MS) return FusedDecision(
             AdaptiveTurnEnd.Decision(FUSED_CEILING_MS, "fused_wait"), completeness, null, null)
@@ -120,7 +120,8 @@ internal object SmartTurnEndpointPolicy {
                 negativeProbability -> "continue_probability"
                 else -> "continue_transcript"
             }
-            return FusedDecision(AdaptiveTurnEnd.Decision(CONTINUE_SILENCE_MS, "smart_turn_continue"),
+            val continueMs = if (negativeTranscript) EXPLICIT_INCOMPLETE_SILENCE_MS else CONTINUE_SILENCE_MS
+            return FusedDecision(AdaptiveTurnEnd.Decision(continueMs, "smart_turn_continue"),
                 completeness, factor, "continue")
         }
         val factor = if (probability != null) "ceiling_probability_uncommitted" else "ceiling_no_signals"
@@ -132,12 +133,12 @@ internal object SmartTurnEndpointPolicy {
      * Require the current collector boundary to be fully classified, including the last sample. */
     fun silenceEvidenceMs(endpoint: AdaptiveTurnEnd.Decision, raw: RawVadCoverage?,
                           collectedBytes: Long, lastSpeechSample: Long, captureSilenceMs: Long): Long {
-        if (endpoint.cue != "smart_turn_continue") return captureSilenceMs
+        if (endpoint.cue != "smart_turn_continue") return minOf(captureSilenceMs, endpoint.silenceMs)
         if (raw == null || raw.receivedPcmBytes != collectedBytes || collectedBytes % 2 != 0L ||
             raw.classifiedThroughSample != collectedBytes / 2 || raw.quietFromSample < 0 ||
             raw.quietFromSample > raw.classifiedThroughSample || lastSpeechSample < 0) return 0
         val quietSamples = (raw.classifiedThroughSample - maxOf(raw.quietFromSample, lastSpeechSample)).coerceAtLeast(0)
-        return minOf(captureSilenceMs, quietSamples / 16).coerceAtLeast(0)
+        return minOf(captureSilenceMs, endpoint.silenceMs, quietSamples / 16).coerceAtLeast(0)
     }
 
     fun permitsSpeculation(state: CaptureEndpointState): Boolean =
