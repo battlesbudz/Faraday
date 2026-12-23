@@ -46,12 +46,19 @@ class PhoneLocalControls(private val context: Context) : AutoCloseable {
         manager.registerTorchCallback(callback, Handler(Looper.getMainLooper()))
     }
 
-    fun clipboardWriteSensitive(text: String): Boolean {
-        return try {
-            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+    fun clipboardWriteSensitive(text: String): ClipboardWriteResult {
+        if (text.length > 10000) return ClipboardWriteResult.FAILED
+        val clipboard = try { context.getSystemService(ClipboardManager::class.java) }
+            catch (_: Exception) { return ClipboardWriteResult.FAILED }
+            ?: return ClipboardWriteResult.FAILED
+        val setAccepted = try {
             clipboard.setPrimaryClip(SensitiveClipboard.clip(text))
-            clipboard.primaryClip?.getItemAt(0)?.text?.toString() == text
+            true
         } catch (_: Exception) { false }
+        val readback = if (setAccepted) runCatching {
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        }.getOrNull() else null
+        return ClipboardWriteClassification.classify(setAccepted, readback, text)
     }
 
     fun torchState(): Boolean? {

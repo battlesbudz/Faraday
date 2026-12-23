@@ -8,6 +8,19 @@ object CtrlKeys {
  fun keyCode(name: String): Int? = when(name) { "ctrl_a" -> KeyEvent.KEYCODE_A; "ctrl_c" -> KeyEvent.KEYCODE_C; "ctrl_v" -> KeyEvent.KEYCODE_V; "ctrl_x" -> KeyEvent.KEYCODE_X; "ctrl_z" -> KeyEvent.KEYCODE_Z; else -> null }
  fun metaState(): Int = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
 }
+
+enum class ClipboardWriteResult { VERIFIED, SET_READBACK_UNAVAILABLE, FAILED }
+
+/** Classifies clipboard writes without treating denied readback as a failed set. */
+object ClipboardWriteClassification {
+ fun classify(setAccepted: Boolean, readback: String?, expected: String): ClipboardWriteResult = when {
+  !setAccepted -> ClipboardWriteResult.FAILED
+  readback == expected -> ClipboardWriteResult.VERIFIED
+  readback == null || (readback.isEmpty() && expected.isNotEmpty()) -> ClipboardWriteResult.SET_READBACK_UNAVAILABLE
+  else -> ClipboardWriteResult.FAILED
+ }
+}
+
 object SensitiveClipboard {
  const val EXTRA_KEY = "android.content.extra.IS_SENSITIVE"
  fun shouldMark(sdkInt: Int) = sdkInt >= 33

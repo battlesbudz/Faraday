@@ -22,6 +22,19 @@ class Decision9InputTest {
         assertEquals("android.content.extra.IS_SENSITIVE", SensitiveClipboard.EXTRA_KEY)
     }
 
+    @Test fun clipboardWriteClassificationDistinguishesVerifiedUnavailableAndFailure() {
+        assertEquals(ClipboardWriteResult.VERIFIED,
+            ClipboardWriteClassification.classify(true, "secret-marker", "secret-marker"))
+        assertEquals(ClipboardWriteResult.SET_READBACK_UNAVAILABLE,
+            ClipboardWriteClassification.classify(true, null, "secret-marker"))
+        assertEquals(ClipboardWriteResult.SET_READBACK_UNAVAILABLE,
+            ClipboardWriteClassification.classify(true, "", "secret-marker"))
+        assertEquals(ClipboardWriteResult.FAILED,
+            ClipboardWriteClassification.classify(true, "other", "secret-marker"))
+        assertEquals(ClipboardWriteResult.FAILED,
+            ClipboardWriteClassification.classify(false, null, "secret-marker"))
+    }
+
     @Test fun importAndValidatorAcceptCtrlAndFinishDisplayAndRejectBadPackage() {
         val recipeJson = """{"name":"finish-apps","version":1,"title":"Finish apps","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"press_key":{"key":"ctrl_v"}},{"finish_display":{"keep_open":"com.example.app"}}],"verify":[{"manual":"done"}]}"""
         val accepted = RecipeImport.validate(recipeJson) as RecipeImport.Validation.Accepted

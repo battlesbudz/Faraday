@@ -54,9 +54,18 @@ private class FakeDevice : RecipeDevice {
     var observeCount = 0
     var onObserve: (() -> Unit)? = null
     var observationForegrounds: List<String> = emptyList()
+    var launchForegrounds: MutableList<String> = mutableListOf()
+    var launchNeverLands = false
+    var clipboardResult: ClipboardWriteResult = ClipboardWriteResult.VERIFIED
+    var pasteChangesText = true
+    var ctrlEffects: MutableMap<String, Boolean> = mutableMapOf()
+    var accessibilityActionsWork = true
+    private var lastCutText: String? = null
 
     override suspend fun launch(packageName: String): Boolean {
-        launched += packageName; foreground = packageName; return true
+        launched += packageName
+        foreground = if (launchNeverLands) "com.android.launcher" else if (launchForegrounds.isNotEmpty()) launchForegrounds.removeAt(0) else packageName
+        return true
     }
     override suspend fun observe(): RecipeObservation? {
         observeCount++
@@ -73,16 +82,54 @@ private class FakeDevice : RecipeDevice {
     override suspend fun toast(message: String): Boolean { toasts += message; return true }
     override suspend fun notification(title: String, text: String): Boolean { notifications += title to text; return true }
     override suspend fun screenshot(): Boolean { screenshots++; return true }
-    override suspend fun clipboardWrite(text: String): Boolean { clipboard += text; return true }
-    override suspend fun pasteFromClipboard(): Boolean { pasteClipboard++; return true }
+    override suspend fun clipboardWrite(text: String): ClipboardWriteResult {
+        if (clipboardResult != ClipboardWriteResult.FAILED) clipboard += text
+        return clipboardResult
+    }
+    override suspend fun pasteFromClipboard(): Boolean {
+        pasteClipboard++
+        if (pasteChangesText) {
+            val pasted = clipboard.lastOrNull() ?: "pasted"
+            nodes = nodes.map { current ->
+                if ("editable" in current.flags && "focused" in current.flags)
+                    current.copy(text = current.text.orEmpty() + pasted) else current
+            }
+        }
+        return true
+    }
     override suspend fun finishDisplay(keepOpenPackages: Set<String>): String? { finishCalls += keepOpenPackages; return "finish_display recorded" }
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
     override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
-    override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean { nodeActions += Triple(action,text,viewId); return true }
+    override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean {
+        nodeActions += Triple(action,text,viewId)
+        if (!accessibilityActionsWork) return false
+        when (action) {
+            "cut" -> if (ctrlEffects["accessibility_cut"] != false) editFocused { current -> lastCutText = current.text.orEmpty(); clipboard += current.text.orEmpty(); current.copy(text="") }
+            "copy" -> if (ctrlEffects["accessibility_copy"] != false) nodes.firstOrNull { "editable" in it.flags && "focused" in it.flags }?.text?.let { clipboard += it }
+            "paste" -> if (ctrlEffects["accessibility_paste"] != false) editFocused { current -> current.copy(text=current.text.orEmpty() + clipboard.lastOrNull().orEmpty()) }
+            "select" -> if (ctrlEffects["accessibility_select"] != false) editFocused { current -> current.copy(flags=current.flags + "selected") }
+        }
+        return true
+    }
     override suspend fun globalAction(action:String):Boolean { globalActions += action; return true }
     override suspend fun gesturePercent(paths:String,durationMs:Long):Boolean { gestures += paths to durationMs; return true }
     override suspend fun clearFocusedText():Boolean = true
-    override suspend fun pressKey(key:String):Boolean { pressedKeys += key; return key=="enter" }
+    override suspend fun pressKey(key:String):Boolean {
+        pressedKeys += key
+        if (key == "enter") return true
+        if (!key.startsWith("ctrl_")) return false
+        if (ctrlEffects[key] != false) when (key) {
+            "ctrl_x" -> editFocused { current -> lastCutText = current.text.orEmpty(); clipboard += current.text.orEmpty(); current.copy(text="") }
+            "ctrl_v" -> editFocused { current -> current.copy(text=current.text.orEmpty() + clipboard.lastOrNull().orEmpty()) }
+            "ctrl_z" -> if (lastCutText != null) editFocused { current -> current.copy(text=lastCutText) }
+            "ctrl_a" -> editFocused { current -> current.copy(flags=current.flags + "selected") }
+            "ctrl_c" -> nodes.firstOrNull { "editable" in it.flags && "focused" in it.flags }?.text?.let { clipboard += it }
+        }
+        return true
+    }
+    private fun editFocused(transform: (RecipeNode) -> RecipeNode) {
+        nodes = nodes.map { current -> if ("editable" in current.flags && "focused" in current.flags) transform(current) else current }
+    }
     override fun listApps():List<Pair<String,String>> = apps
     override suspend fun tapEditor(hintContains: String?): Boolean = true
     override suspend fun tapSend(): Boolean { sendTaps++; onSend?.invoke(); return true }
@@ -133,6 +180,113 @@ class RecipeEngineTest {
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
 
+    private fun imported(name: String, steps: String): Recipe =
+        (RecipeImport.validate("""{"name":"$name","version":1,"title":"$name","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$steps],"verify":[{"manual":"done"}]}""") as RecipeImport.Validation.Accepted).recipe
+
+    @Test fun unavailableClipboardSetContinuesAndPasteReadbackVerifiesWithoutLeakingText() = runBlocking {
+        val marker = "clipboard-secret-marker"
+        val recipe = imported("clipboard-paste-unavailable", """{"clipboard_write":{"text":"$marker"}},{"paste_clipboard":{"surface":"com.example.app"}}""")
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            clipboardResult = ClipboardWriteResult.SET_READBACK_UNAVAILABLE
+            nodes = listOf(node("before", flags=setOf("editable", "focused"), cls="android.widget.EditText"))
+        }
+        val result = executor(device).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(1, device.pasteClipboard)
+        assertTrue(result.evidence.none { marker in it })
+    }
+
+    @Test fun failedClipboardSetStopsBeforePaste() = runBlocking {
+        val recipe = imported("clipboard-paste-failed", """{"clipboard_write":{"text":"secret-marker"}},{"paste_clipboard":{}}""")
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            clipboardResult = ClipboardWriteResult.FAILED
+            nodes = listOf(node("before", flags=setOf("editable", "focused"), cls="android.widget.EditText"))
+        }
+        val result = executor(device).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(0, device.pasteClipboard)
+        assertTrue(result.evidence.none { "secret-marker" in it })
+    }
+
+    @Test fun pasteWithoutFocusedEditorFailsWithoutDispatchEvenAfterOtherReadbacks() = runBlocking {
+        val recipe = imported("paste-no-focused-editor", """{"launch_app":{"value":"com.example.app"}},{"read_screen":true},{"paste_clipboard":{}}""")
+        val device = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(node("Notes")) }
+        val result = executor(device).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(0, device.pasteClipboard)
+    }
+
+    @Test fun pasteRequiresChangedEditorTextAndVerifiesChangedText() = runBlocking {
+        val recipe = imported("paste-editor-readback", """{"paste_clipboard":{}}""")
+        val unchanged = FakeDevice().apply {
+            foreground = "com.example.app"
+            pasteChangesText = false
+            nodes = listOf(node("same", flags=setOf("editable", "focused"), cls="android.widget.EditText"))
+        }
+        assertTrue(executor(unchanged).run(recipe.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertEquals(1, unchanged.pasteClipboard)
+
+        val changed = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(node("before", flags=setOf("editable", "focused"), cls="android.widget.EditText"))
+        }
+        assertTrue(executor(changed).run(recipe.name, emptyMap()).outcome is RecipeOutcome.Verified)
+    }
+
+    @Test fun importedLaunchRetriesWhenFirstObservationIsLauncher() = runBlocking {
+        val recipe = imported("launch-retry", """{"launch_app":{"value":"com.example.app"}}""")
+        val landsOnRetry = FakeDevice().apply {
+            launchForegrounds = mutableListOf("com.android.launcher", "com.android.launcher", "com.example.app")
+        }
+        assertTrue(executor(landsOnRetry).run(recipe.name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals(listOf("com.example.app", "com.example.app", "com.example.app"), landsOnRetry.launched)
+
+        val neverLands = FakeDevice().apply {
+            launchNeverLands = true
+        }
+        assertTrue(executor(neverLands).run(recipe.name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertEquals(30, neverLands.launched.size)
+    }
+
+    @Test fun controlKeysRequireFocusedEditorAndVerifyOrReportHonestly() = runBlocking {
+        fun recipe(key: String) = imported("control-$key", """{"press_key":{"key":"$key"}}""")
+        fun device(text: String = "editor text") = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(node(text, flags=setOf("editable", "focused"), cls="android.widget.EditText"))
+        }
+        val cut = device()
+        assertTrue(executor(cut).run(recipe("ctrl_x").name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals("", cut.nodes.single().text)
+
+        val accessibleCut = device().apply { ctrlEffects["ctrl_x"] = false }
+        assertTrue(executor(accessibleCut).run(recipe("ctrl_x").name, emptyMap()).outcome is RecipeOutcome.Verified)
+        assertEquals("cut", accessibleCut.nodeActions.single().first)
+
+        val failedCut = device().apply { ctrlEffects["ctrl_x"] = false; accessibilityActionsWork = false }
+        assertTrue(executor(failedCut).run(recipe("ctrl_x").name, emptyMap()).outcome is RecipeOutcome.Failed)
+
+        val failedPaste = device().apply { ctrlEffects["ctrl_v"] = false; accessibilityActionsWork = false }
+        assertTrue(executor(failedPaste).run(recipe("ctrl_v").name, emptyMap()).outcome is RecipeOutcome.Failed)
+        val failedUndo = device().apply { ctrlEffects["ctrl_z"] = false }
+        assertTrue(executor(failedUndo).run(recipe("ctrl_z").name, emptyMap()).outcome is RecipeOutcome.Failed)
+
+        val selectUnexposed = device().apply { ctrlEffects["ctrl_a"] = false; accessibilityActionsWork = false }
+        assertTrue(executor(selectUnexposed).run(recipe("ctrl_a").name, emptyMap()).outcome is RecipeOutcome.DispatchedUnverified)
+        val copyDevice = device()
+        val copyRecipe = imported("control-copy-privacy", """{"clipboard_write":{"text":"private-proof-marker"}},{"press_key":{"key":"ctrl_c"}}""")
+        val copyResult = executor(copyDevice).run(copyRecipe.name, emptyMap())
+        assertTrue(copyResult.outcome is RecipeOutcome.DispatchedUnverified)
+        assertTrue(copyResult.evidence.none { "private-proof-marker" in it })
+
+        val noEditor = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(node("label")) }
+        assertTrue(executor(noEditor).run(recipe("ctrl_x").name, emptyMap()).outcome is RecipeOutcome.Failed)
+        assertTrue(noEditor.pressedKeys.isEmpty())
+        assertTrue(failedCut.pressedKeys.isNotEmpty())
+        assertTrue(failedCut.clipboard.none { "editor text" in it })
+    }
+
     @Test fun everyValidatorTypeIsImportableAndHandledByExecutor() = runBlocking {
         val samples = linkedMapOf(
             "toast" to """{"toast":"hello"}""",
@@ -176,7 +330,9 @@ class RecipeEngineTest {
             val recipe = (imported as RecipeImport.Validation.Accepted).recipe
             val device = FakeDevice().apply {
                 foreground = "com.example.app"
-                nodes = listOf(node("Dismiss", flags=setOf("clickable")))
+                nodes = if (type == "paste_clipboard") listOf(
+                    node("before", flags=setOf("editable", "focused"), cls="android.widget.EditText"),
+                ) else listOf(node("Dismiss", flags=setOf("clickable")))
             }
             val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
             assertFalse("$type returned blocked: ${result.outcome.message}", result.outcome is RecipeOutcome.Blocked)

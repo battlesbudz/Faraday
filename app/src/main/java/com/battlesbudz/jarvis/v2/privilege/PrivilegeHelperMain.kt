@@ -372,7 +372,7 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         return try {
             val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
             clipboard.setPrimaryClip(SensitiveClipboard.clip(text))
-            clipboard.primaryClip?.getItemAt(0)?.text?.toString() == text
+            true
         } catch (_: Exception) { false }
     }
     fun movePackageTaskToDisplay(packageName: String, fromDisplayId: Int, toDisplayId: Int): Boolean {
@@ -386,9 +386,9 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
                 Int::class.javaPrimitiveType, Int::class.javaObjectType -> 100
                 Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
                 else -> null
-            } }.toTypedArray<Any?>()
+            } }.toTypedArray()
             val tasks = getter.invoke(service, *args) as? List<*> ?: return false
-            val taskId = tasks.firstNotNullOfOrNull<Any?, Int> { item ->
+            val taskId = tasks.firstNotNullOfOrNull { item ->
                 if (item == null) null else runCatching {
                     val cls = item.javaClass
                     val id = cls.getField("taskId").getInt(item)

@@ -402,11 +402,11 @@ class MainScreenRecipeDevice(
             } catch (_: Exception) { if (continuation.isActive) continuation.resume(false) }
         }
     }
-    override suspend fun clipboardWrite(text: String): Boolean {
+    override suspend fun clipboardWrite(text: String): ClipboardWriteResult {
         return phoneLocal.clipboardWriteSensitive(text)
     }
     override suspend fun pasteFromClipboard(): Boolean {
-        val node=findLive { "editable" in it.flags && "focused" in it.flags } ?: findLive { "editable" in it.flags } ?: return false
+        val node=findLive { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags } ?: return false
         return try { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) } finally { node.recycle() }
     }
     override suspend fun longPressText(text: String): Boolean = longPressNode({it.text.equals(text,true)}, "text=$text")

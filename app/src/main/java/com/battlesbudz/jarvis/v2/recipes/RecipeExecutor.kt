@@ -59,7 +59,7 @@ interface RecipeDevice {
     suspend fun toast(message: String): Boolean = false
     suspend fun notification(title: String, text: String): Boolean = false
     suspend fun screenshot(): Boolean = false
-    suspend fun clipboardWrite(text: String): Boolean = false
+    suspend fun clipboardWrite(text: String): ClipboardWriteResult = ClipboardWriteResult.FAILED
     suspend fun finishDisplay(keepOpenPackages: Set<String>): String? = null
     suspend fun pasteFromClipboard(): Boolean = false
     suspend fun longPressText(text: String): Boolean = false
@@ -228,6 +228,7 @@ class RecipeExecutor(
         if (recipe.steps.any { it.type == "send_message" })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
+        var expectedClipboardText: String? = null
         val slots = values + derived
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
             .replace(value) { slots[it.groupValues[1]] ?: "" }
@@ -301,12 +302,42 @@ class RecipeExecutor(
                 "clipboard_write" -> {
                     val text=fields["text"] ?: return RecipeOutcome.Blocked("clipboard_write needs a text field.")
                     if(text.length>10000) return RecipeOutcome.Blocked("clipboard_write text exceeds 10000 characters.")
-                    if(device.clipboardWrite(text)) RecipeOutcome.DispatchedUnverified("Clipboard updated.") else RecipeOutcome.Failed("Clipboard write failed.")
+                    when (device.clipboardWrite(text)) {
+                        ClipboardWriteResult.VERIFIED -> {
+                            expectedClipboardText = text
+                            RecipeOutcome.Verified("Clipboard updated and read back.")
+                        }
+                        ClipboardWriteResult.SET_READBACK_UNAVAILABLE -> {
+                            expectedClipboardText = text
+                            RecipeOutcome.DispatchedUnverified("Clipboard set; readback unavailable, so contents are unverified.")
+                        }
+                        ClipboardWriteResult.FAILED -> RecipeOutcome.Failed("Clipboard write failed.")
+                    }
                 }
                 "paste_clipboard" -> {
                     val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("paste_clipboard surface is not a valid package name.")
-                    if(surface!=null&&device.observe()?.foregroundPackage!=surface) return RecipeOutcome.Failed("paste_clipboard surface is not foreground.")
-                    if(device.pasteFromClipboard()) RecipeOutcome.DispatchedUnverified("Clipboard paste dispatched.") else RecipeOutcome.Failed("Clipboard paste failed.")
+                    val beforeObservation = device.observe()
+                    if(surface!=null&&beforeObservation?.foregroundPackage!=surface) return RecipeOutcome.Failed("paste_clipboard surface is not foreground.")
+                    val beforeEditor = beforeObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }
+                        ?: return RecipeOutcome.Failed("Clipboard paste needs a focused editable field; none was focused, so nothing was pasted.")
+                    val beforeText = beforeEditor.text.orEmpty()
+                    if (!device.pasteFromClipboard()) return RecipeOutcome.Failed("Clipboard paste failed.")
+                    val afterObservation = observeUntil(5) { observation ->
+                        (surface == null || observation.foregroundPackage == surface) &&
+                            observation.nodes.any { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }
+                    }
+                    val afterText = afterObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text
+                    when {
+                        afterText != null && afterText != beforeText && expectedClipboardText?.let { it.isNotEmpty() && it in afterText } == true -> {
+                            readbackVerified = true
+                            RecipeOutcome.Verified("Clipboard paste read back in the editor.")
+                        }
+                        afterText != null && afterText != beforeText -> {
+                            readbackVerified = true
+                            RecipeOutcome.Verified("Clipboard paste read back in the editor.")
+                        }
+                        else -> RecipeOutcome.Failed("Clipboard paste was dispatched but the editor text did not change, so paste is not proven.")
+                    }
                 }
                 "dismiss_overlay" -> {
                     val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("dismiss_overlay surface is not a valid package name.")
@@ -332,7 +363,7 @@ class RecipeExecutor(
                     val raw = fields["value"] ?: fields["app"] ?: fields["package"].orEmpty()
                     val packageName = RecipeFences.APP_PACKAGES[raw.lowercase()] ?: raw
                     val label = RecipeFences.APP_LABELS[raw.lowercase()] ?: raw
-                    val failure = launchVerified(packageName, label)
+                    val failure = launchVerifiedWithRetries(packageName, label)
                     if (failure == null) { readbackVerified = true; RecipeOutcome.Verified("Opened $label and verified it in the foreground.") }
                     else failure
                 }
@@ -494,7 +525,59 @@ class RecipeExecutor(
                 "clear_text" -> { val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("clear_text surface is not foreground."); if(device.clearFocusedText()) RecipeOutcome.DispatchedUnverified("Focused editor cleared.") else RecipeOutcome.Failed("No focused editable field accepted empty text.") }
                 "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("scroll surface is not foreground."); val candidate=obs?.nodes?.firstOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction("scroll_$direction",candidate.text,candidate.viewId,fields); val ok=nodeOk || swipeForDirection(direction); if(ok) RecipeOutcome.DispatchedUnverified("Scroll $direction dispatched${if(nodeOk) " through a scroll node" else " as a swipe"}.") else RecipeOutcome.Failed("Scroll $direction failed.") }
                 "finish_display" -> { val keepOpen = fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet(); if (keepOpen.any { !RecipeFences.validPackageName(it) }) return RecipeOutcome.Blocked("finish_display keep_open has invalid package syntax."); val report = device.finishDisplay(keepOpen) ?: return RecipeOutcome.Failed("finish_display needs an operated display; this route has none to finish."); log("imported_step=$index $report"); RecipeOutcome.DispatchedUnverified(report) }
-                "press_key" -> { val k=fields["key"].orEmpty(); if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'."); if(device.pressKey(k)) RecipeOutcome.DispatchedUnverified("Key '$k' dispatched.") else RecipeOutcome.Failed("Key '$k' injection is unsupported by this device route.") }
+                "press_key" -> {
+                    val k=fields["key"].orEmpty()
+                    if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'.")
+                    if (!k.startsWith("ctrl_")) {
+                        if(device.pressKey(k)) RecipeOutcome.DispatchedUnverified("Key '$k' dispatched.") else RecipeOutcome.Failed("Key '$k' injection is unsupported by this device route.")
+                    } else {
+                        val beforeObservation = device.observe()
+                        val beforeEditor = beforeObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }
+                            ?: return RecipeOutcome.Failed("$k needs a focused non-password editable field; none was focused, so no key was dispatched.")
+                        val beforeText = beforeEditor.text.orEmpty()
+                        val keyAccepted = device.pressKey(k)
+                        if (!keyAccepted) {
+                            if (k == "ctrl_c" && device.nodeAction("copy", beforeEditor.text, beforeEditor.viewId, emptyMap()))
+                                RecipeOutcome.DispatchedUnverified("Ctrl+C dispatch was rejected; accessibility copy dispatched, but clipboard contents are not read back (route=accessibility_copy).")
+                            else RecipeOutcome.Failed("Key '$k' injection and its permitted accessibility fallback were rejected.")
+                        } else {
+                            val afterObservation = device.observe()
+                            val afterEditor = afterObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }
+                            val afterText = afterEditor?.text.orEmpty()
+                            when (k) {
+                                "ctrl_x" -> {
+                                    if (afterEditor != null && afterText != beforeText) RecipeOutcome.Verified("Ctrl+X changed the editor text.")
+                                    else if (device.nodeAction("cut", beforeEditor.text, beforeEditor.viewId, emptyMap())) {
+                                        val cutObservation = device.observe()
+                                        val cutText = cutObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text.orEmpty()
+                                        if (cutText != beforeText) RecipeOutcome.Verified("Ctrl+X changed the editor text (route=accessibility_cut).")
+                                        else RecipeOutcome.Failed("Ctrl+X was dispatched but editor text did not change, so cut is not proven.")
+                                    } else RecipeOutcome.Failed("Ctrl+X was dispatched but editor text did not change, so cut is not proven.")
+                                }
+                                "ctrl_v" -> {
+                                    val changedOrExpected = afterEditor != null &&
+                                        (afterText != beforeText || expectedClipboardText?.let { it.isNotEmpty() && it in afterText } == true)
+                                    if (changedOrExpected) RecipeOutcome.Verified("Ctrl+V paste read back in the editor.")
+                                    else if (device.nodeAction("paste", beforeEditor.text, beforeEditor.viewId, emptyMap())) {
+                                        val pasteObservation = device.observe()
+                                        val pastedText = pasteObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text.orEmpty()
+                                        if (pastedText != beforeText || expectedClipboardText?.let { it.isNotEmpty() && it in pastedText } == true) RecipeOutcome.Verified("Ctrl+V paste read back in the editor (route=accessibility_paste).")
+                                        else RecipeOutcome.Failed("Ctrl+V was dispatched but editor text did not prove a paste.")
+                                    } else RecipeOutcome.Failed("Ctrl+V was dispatched but editor text did not prove a paste.")
+                                }
+                                "ctrl_z" -> if (afterEditor != null && afterText != beforeText) RecipeOutcome.Verified("Ctrl+Z changed the editor text.") else RecipeOutcome.Failed("Ctrl+Z was dispatched but editor text did not change, so undo is not proven.")
+                                "ctrl_a" -> if (afterEditor != null && "selected" in afterEditor.flags) RecipeOutcome.Verified("Ctrl+A selection read back.") else {
+                                    val selected = device.nodeAction("select", beforeEditor.text, beforeEditor.viewId, emptyMap())
+                                    val selectedEditor = if (selected) device.observe()?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags } else null
+                                    if (selectedEditor != null && "selected" in selectedEditor.flags) RecipeOutcome.Verified("Ctrl+A selection read back (route=accessibility_select).")
+                                    else RecipeOutcome.DispatchedUnverified("Ctrl+A dispatched; selection is not exposed for readback.")
+                                }
+                                "ctrl_c" -> RecipeOutcome.DispatchedUnverified("Ctrl+C dispatched; clipboard contents are not read back.")
+                                else -> RecipeOutcome.Failed("Unsupported control key '$k'.")
+                            }
+                        }
+                    }
+                }
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
                 "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
                 "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
@@ -507,6 +590,7 @@ class RecipeExecutor(
                 "reminder" -> { val due=fields["due_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("No reminder scheduler/receiver substrate exists in this directory; due_ms is required for calendar fallback."); val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,mapOf("title" to fields["text"].orEmpty(),"beginTime" to "\u00014:$due"),0); if(ok) RecipeOutcome.DispatchedUnverified("Reminder represented as a calendar event because no reminder substrate exists.") else RecipeOutcome.Failed("Calendar fallback for reminder was rejected.") }
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
             }
+            if (step.type == "press_key" && step.fields["key"] == "ctrl_c") readbackVerified = false
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
             log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
@@ -551,13 +635,23 @@ class RecipeExecutor(
     }
 
     private suspend fun launchVerifiedWithRetries(packageName: String, label: String): RecipeOutcome? {
-        var result: RecipeOutcome? = null
-        repeat(2) { attempt ->
-            result = launchVerified(packageName, label)
-            if (result == null) return null
-            log("launch_retry package=$packageName attempt=${attempt + 1} failed")
+        if (!RecipeFences.validPackageName(packageName))
+            return RecipeOutcome.Blocked("Package '$packageName' has invalid Android package syntax; nothing ran.")
+        var lastSeen: String? = null
+        repeat(30) { index ->
+            val attempt = index + 1
+            val launched = device.launch(packageName)
+            val seen = device.observe()?.foregroundPackage
+            lastSeen = seen
+            if (launched && seen == packageName) {
+                log("launch_verified package=$packageName attempt=$attempt")
+                return null
+            }
+            log("launch_retry package=$packageName attempt=$attempt foreground=${seen ?: "none"}")
+            if (attempt < 30) sleeper(1000)
         }
-        return result
+        log("launch_verify package=$packageName foreground=${lastSeen ?: "none"}")
+        return RecipeOutcome.Failed("The operated display showed ${lastSeen ?: "no focused app"}, not $label, after 30 launch attempts.")
     }
 
     private suspend fun openApp(values: Map<String, String>, derived: Map<String, String>): RecipeOutcome {
@@ -565,7 +659,7 @@ class RecipeExecutor(
         val packageName = derived["package"] ?: RecipeFences.APP_PACKAGES[app]
             ?: return RecipeOutcome.Blocked("App '$app' is not allowlisted.")
         val label = derived["label"] ?: RecipeFences.APP_LABELS[app] ?: app
-        launchVerified(packageName, label)?.let { return it }
+        launchVerifiedWithRetries(packageName, label)?.let { return it }
         return RecipeOutcome.Verified("Opened $label on the operated display and verified it in the foreground.")
     }
 

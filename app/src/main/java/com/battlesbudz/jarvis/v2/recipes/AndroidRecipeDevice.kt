@@ -219,12 +219,16 @@ class AndroidRecipeSession(
         return accepted
     }
 
-    override suspend fun clipboardWrite(text: String): Boolean {
+    override suspend fun clipboardWrite(text: String): ClipboardWriteResult {
         val binder = PrivilegeHandoffState.helper.get()?.takeIf { it.isBinderAlive }
         val helperAccepted = binder?.let { runCatching { IPrivilegeHelper.Stub.asInterface(it).setClipboardText(text) }.getOrDefault(false) } == true
-        val accepted = helperAccepted || phoneLocal.clipboardWriteSensitive(text)
-        diagnostics("Recipe clipboard_write route=${if (helperAccepted) "helper" else "phone_local"} accepted=$accepted")
-        return accepted
+        if (helperAccepted) {
+            diagnostics("Recipe clipboard_write route=helper result=set_readback_unavailable")
+            return ClipboardWriteResult.SET_READBACK_UNAVAILABLE
+        }
+        val result = phoneLocal.clipboardWriteSensitive(text)
+        diagnostics("Recipe clipboard_write route=phone_local result=${result.name.lowercase()}")
+        return result
     }
 
     override suspend fun pasteFromClipboard(): Boolean = pressKey("ctrl_v")
