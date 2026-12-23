@@ -736,7 +736,7 @@ class RecipeEngineTest {
                 com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Resumed
         }
         val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe), producerHandler = handler).run(recipe.name, emptyMap())
-        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
         assertEquals(listOf("Answer: B"), device.toasts)
         assertFalse(result.evidence.any { "Answer: B" in it || "Choose" in it })
     }
