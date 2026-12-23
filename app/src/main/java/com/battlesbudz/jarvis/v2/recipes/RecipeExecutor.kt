@@ -656,20 +656,24 @@ class RecipeExecutor(
         if (!RecipeFences.validPackageName(packageName))
             return RecipeOutcome.Blocked("Package '$packageName' has invalid Android package syntax; nothing ran.")
         var lastSeen: String? = null
-        repeat(30) { index ->
-            val attempt = index + 1
+        val startedAt = System.currentTimeMillis()
+        var attempts = 0
+        while (attempts < 10 && System.currentTimeMillis() - startedAt < 30_000L) {
+            attempts++
             val launched = device.launch(packageName)
             val seen = device.observe()?.foregroundPackage
             lastSeen = seen
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0)
+            log("launch_retry package=$packageName attempt=$attempts elapsedMs=$elapsed foreground=${seen ?: "none"} launched=$launched")
             if (launched && seen == packageName) {
-                log("launch_verified package=$packageName attempt=$attempt")
+                log("launch_verified package=$packageName attempt=$attempts elapsedMs=$elapsed foreground=${seen} launched=$launched")
                 return null
             }
-            log("launch_retry package=$packageName attempt=$attempt foreground=${seen ?: "none"}")
-            if (attempt < 30) sleeper(1000)
+            if (attempts < 10 && System.currentTimeMillis() - startedAt < 30_000L) sleeper(1000)
         }
-        log("launch_verify package=$packageName foreground=${lastSeen ?: "none"}")
-        return RecipeOutcome.Failed("The operated display showed ${lastSeen ?: "no focused app"}, not $label, after 30 launch attempts.")
+        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0)
+        log("launch_verify package=$packageName attempts=$attempts elapsedMs=$elapsed foreground=${lastSeen ?: "none"}")
+        return RecipeOutcome.Failed("$label ($packageName) never focused after $attempts launch attempts in ${elapsed / 1000.0} seconds; last foreground was ${lastSeen ?: "none"}.")
     }
 
     private suspend fun openApp(values: Map<String, String>, derived: Map<String, String>): RecipeOutcome {
