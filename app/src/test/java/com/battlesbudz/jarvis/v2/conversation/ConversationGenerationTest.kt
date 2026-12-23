@@ -544,6 +544,25 @@ class ConversationGenerationTest {
         assertEquals("Opened Facebook.", draft.actionResultMessage)
     }
 
+    @Test fun duplicatedYoutubeOpenAppCallWithSdkSuffixSalvagesAndExecutesOnce() = runBlocking {
+        val error = RuntimeException("Failed to parse tool calls from code block: " +
+            "call:open_app{app:<|\"|>YouTube<|\"|>YouTube<|\"|>} | full response: malformed")
+        val backend = ParseFailingBackend(error)
+        var executions = 0
+        val actions = ConversationActions(
+            executor = { com.battlesbudz.jarvis.v2.actions.MobileActionExecutor { error("No Android executor") } },
+            admit = { _, _ -> "group-1" },
+            execute = { executions++; com.battlesbudz.jarvis.v2.actions.ExecutionResult(true, "Opened YouTube.") },
+            cancelUnfinished = {}, conversationId = "conversation", onActionResult = { _, _, _ -> },
+            mainDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            executionDispatcher = kotlinx.coroutines.Dispatchers.Unconfined)
+        val draft = generateWithBackend(backend, null, actions, promptText = "Open YouTube", recognizedText = "Open YouTube")
+        assertEquals(1, backend.requests.size)
+        assertEquals(1, executions)
+        assertEquals("open_app", draft.actionName)
+        assertEquals("Opened YouTube.", draft.actionResultMessage)
+    }
+
     @Test fun salvagedParseFailureOnAMultiStepPlanRegeneratesWithoutExecuting() = runBlocking {
         val events = mutableListOf<String>()
         val backend = SalvagePlanBackend(events, dumpParseError())
