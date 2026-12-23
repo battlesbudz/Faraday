@@ -47,7 +47,7 @@ class ToolTaskLedgerTest {
         val sandbox = ledger.createOperatedApproval(
             ActionRequest("sandbox_command", mapOf("command" to "printf hello", "timeout_ms" to "5000")), "conversation")
         assertEquals(ToolAuthority.EXACT_APPROVAL, sandbox.authority)
-        assertEquals(sandbox.groupId, ledger.journal().groups.single().groupId)
+        assertEquals(sandbox.groupId, ledger.journal().groups.single().id)
         for (args in listOf(
             mapOf("command" to "x", "timeout_ms" to "5000", "extra" to "y"),
             mapOf("command" to " ", "timeout_ms" to "5000"),
@@ -59,6 +59,6 @@ class ToolTaskLedgerTest {
         val send = ledger.createOperatedApproval(
             ActionRequest("send_message", mapOf("app" to "com.example.chat", "destination" to "Sam", "message" to "hello")), "conversation")
         assertEquals(ToolAuthority.EXACT_APPROVAL, send.authority)
-        assertEquals(send.groupId, ledger.journal().groups.last().groupId)
+        assertEquals(send.groupId, ledger.journal().groups.last().id)
     }
 }
