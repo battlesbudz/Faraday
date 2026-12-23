@@ -804,7 +804,12 @@ class AudioTurnCapture(
                             }
                             // Recovery is another native decode over an earlier snapshot.
                             // Its completed words cannot seal speech that arrived meanwhile.
-                            if (recoveryAttempted && needsFinalizationDrain()) {
+                            // A bound COMPLETE skips the ordinary finalization drain so
+                            // quiet audio queued after its boundary cannot add latency.
+                            // Recovery is different: it decoded an earlier PCM snapshot,
+                            // so any audio that arrived while it ran must be classified
+                            // before this request is sealed or its words could be lost.
+                            if (recoveryAttempted && frontierDrainPending()) {
                                 if (!pendingEndpoint) pendingAudio.clear()
                                 pendingEndpoint = true
                                 endpointDeferrals += "audio_arrived_during_recovery"
