@@ -1,5 +1,7 @@
 package com.battlesbudz.jarvis.v2.actions
 
+import android.graphics.Bitmap
+
 /**
  * M4 browser tasks: the Android backend seam behind the internal browser.
  *
@@ -86,6 +88,10 @@ interface BrowserBridge {
      */
     fun requestCredentialFill(host: String): CredentialFillOutcome
     fun currentUrl(): String?
+    /** Small in-memory view preview; null means the live browser view is unavailable. */
+    fun capturePreview(maxWidth: Int = 480): Bitmap? = null
+    /** Close the visible browser host when the producer's kept-page lease ends. */
+    fun closePage() = Unit
 }
 
 /** JVM-test fake: scripted snapshots, records every call. */

@@ -30,7 +30,12 @@ data class CapsuleRun(
     /** Opaque references let slice 2 carry Faraday exchange, journal and approval data without coupling this package. */
     val exchange: Any? = null, val takeoverPayload: Any? = null, val approvalPayload: Any? = null,
 )
-data class KeptPage(val conversationId: String, val payload: Any? = null)
+data class KeptPage(
+    val conversationId: String, val payload: Any? = null, val id: String = "",
+    val runKey: String? = null, val goal: String = "", val host: String = "",
+    val url: String = "", val title: String = "", val keptAtMs: Long = 0,
+    val closesAtMs: Long = 0, val remainingMs: Long = (closesAtMs - keptAtMs).coerceAtLeast(0),
+)
 data class CapsuleInputs(
     val runs: List<CapsuleRun>, val mode: CapsuleMode = CapsuleMode.DEFAULT,
     val faradayInForeground: Boolean = false, val screenInteractive: Boolean = true,

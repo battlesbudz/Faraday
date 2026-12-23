@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.webkit.ValueCallback
 import android.webkit.WebView
+import android.graphics.Bitmap
 import android.webkit.WebViewClient
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -89,6 +90,7 @@ class BrowserActivity : Activity() {
 
     /** Automation seam for the bridge; the activity stays the WebView owner. */
     fun webViewForAutomation(): WebView = webView
+    fun closeBrowserPage() { runOnUiThread { if (!isFinishing) finish() } }
 
     /**
      * Re-extract the snapshot on demand (automation refresh). Must run on
@@ -371,6 +373,28 @@ class WebViewBrowserBridge(
 
     override fun currentUrl(): String? =
         BrowserBackend.latestSnapshot?.url ?: lastRequestedUrl
+
+    override fun closePage() { currentBrowserActivity()?.closeBrowserPage() }
+
+    override fun capturePreview(maxWidth: Int): Bitmap? {
+        val activity = currentBrowserActivity() ?: return null
+        val view = activity.webViewRef() ?: return null
+        val capture = AtomicReference<Bitmap?>(null)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        activity.runOnUiThread {
+            if (view.width <= 0 || view.height <= 0) { latch.countDown(); return@runOnUiThread }
+            val scale = (maxWidth.coerceAtLeast(1).toFloat() / view.width).coerceAtMost(1f)
+            val bitmap = Bitmap.createBitmap((view.width * scale).toInt().coerceAtLeast(1),
+                (view.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.scale(scale, scale)
+            view.draw(canvas)
+            capture.set(bitmap)
+            latch.countDown()
+        }
+        return runCatching { latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            .let { capture.get() }
+    }
 
     override fun clickLink(id: String): Boolean {
         val activity = currentBrowserActivity() ?: return false

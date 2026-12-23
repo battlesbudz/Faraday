@@ -48,6 +48,8 @@ sealed interface MobileAction {
     data object BrowseHandoff : MobileAction
     /** M4: password-manager fill; credentials never touch the model. */
     data class BrowseLogin(val token: String) : MobileAction
+    /** Keep the current internal-browser page in the background for two hours. */
+    data object BrowseKeepOpen : MobileAction
     /**
      * Sandbox Phase 2: one shell command in the on-phone Linux sandbox.
      * Reachable only under an exact approval of the command text
@@ -213,6 +215,7 @@ class MobileActionValidator {
                 ActionValidation.Rejected("A browse login needs the page token from browse_read.")
             else ActionValidation.Valid(MobileAction.BrowseLogin(token))
         }
+        "browse_keep_open" -> ActionValidation.Valid(MobileAction.BrowseKeepOpen)
         "screen_observe" -> ActionValidation.Valid(MobileAction.ScreenObserve)
         "screen_tap" -> screenTarget(request, "tap") { targetId, token ->
             MobileAction.ScreenTap(targetId, token)

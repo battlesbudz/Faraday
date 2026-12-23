@@ -57,6 +57,7 @@ data class CapsuleOverlayPorts(
     val cancelGroup: (String) -> Unit,
     val stopScreen: () -> Unit,
     val stopOperated: () -> Unit,
+    val handBackOperated: () -> Unit = {},
     val captureScreenshot: () -> com.battlesbudz.jarvis.v2.chat.ChatAttachment?,
     val thread: StateFlow<com.battlesbudz.jarvis.v2.chat.ConversationThread>,
     val recentThreads: () -> List<com.battlesbudz.jarvis.v2.chat.ConversationThread>,
@@ -65,6 +66,8 @@ data class CapsuleOverlayPorts(
     val recordVoice: suspend (onStatus: (String) -> Unit) -> ByteArray,
     val transcribeVoice: suspend (ByteArray, onStatus: (String) -> Unit) -> String,
     val finishVoice: () -> Unit,
+    val keptPage: () -> KeptPageState?,
+    val closeKeptPage: () -> Boolean,
 )
 
 /** Mika-derived overlay behavior adapted to Faraday's journal ports. */
@@ -108,6 +111,7 @@ object CapsuleOverlayController {
     private val startVoice = Runnable { beginVoice() }
     private var fadeScheduled = false
     private val fadeRefresh = Runnable { fadeScheduled = false; refresh() }
+    private val keptTick = Runnable { refresh() }
     private val voiceMaximum = Runnable {
         if (voiceStarted) finishVoice(0f, 0f, CapsuleVoice.MAX_HOLD_MS, CapsuleVoiceDrop.Send)
     }
@@ -143,17 +147,15 @@ object CapsuleOverlayController {
     fun refresh() {
         val ctx = context ?: return
         val p = ports ?: return
+        val keptState = p.keptPage()
         if (failureLatched || CapsuleSettings.mode(ctx) == CapsuleMode.Off || p.activityVisible.value ||
             !isScreenInteractive || !p.serviceAvailable.value || !CapsuleSettings.overlayAllowed(ctx)) {
             removeAll(); return
         }
         val runs = CapsuleFaradayProjection.withProducers(CapsuleFaradayProjection.project(p.journal.value, System.currentTimeMillis()), p.producers.value).toMutableList()
-        p.operatedRun.value?.let { operated -> runs += CapsuleRun(
-            key = "operated:${operated.startedAtMs}", conversationId = p.currentConversationId(),
-            status = if (operated.stopRequested) CapsuleRunStatus.Held else CapsuleRunStatus.Running,
-            goal = operated.recipeName, message = operated.appLabel, narration = "Working in ${operated.appLabel}",
-            onScreen = true, result = "", exchange = operated, startedAtMs = operated.startedAtMs,
-        ) }
+        mainHandler.removeCallbacks(keptTick)
+        if (cardOpen && keptState != null) mainHandler.postDelayed(keptTick, 30_000L)
+        p.operatedRun.value?.let { operated -> runs += CapsuleFaradayProjection.operated(operated, p.currentConversationId()) }
         p.agentActivity.value?.let { activity ->
             if (activity.kind != com.battlesbudz.jarvis.v2.presentation.AgentActivityKind.ERROR &&
                 runs.none { it.conversationId == activity.conversationId && it.status == CapsuleRunStatus.Running }) {
@@ -166,7 +168,12 @@ object CapsuleOverlayController {
                 goal = "Working", narration = "Working on your message")
         }
         val inputs = CapsuleInputs(runs, CapsuleSettings.mode(ctx), serviceAvailable = true,
-            cardOpen = cardOpen, faradayInForeground = false, screenInteractive = true)
+            cardOpen = cardOpen, faradayInForeground = false, screenInteractive = true,
+            kept = keptState?.let { state -> state.page.let { record -> KeptPage(
+                conversationId = record.conversationId, payload = record.lastPreview, id = record.id,
+                runKey = record.runKey, goal = record.goal, host = record.host, url = record.url,
+                title = record.title, keptAtMs = record.keptAtMs, closesAtMs = record.closesAtMs,
+                remainingMs = state.remainingMs) } })
         val model = MODEL
         val shown = model.update(inputs, System.currentTimeMillis()) as? CapsuleView.Shown
         if (shown == null) { removeAll(); return }
@@ -450,7 +457,11 @@ object CapsuleOverlayController {
             com.battlesbudz.jarvis.v2.capsule.CurrentCapsuleChat(p.currentConversationId(), p.thread.value.title),
             recent?.let { com.battlesbudz.jarvis.v2.capsule.CurrentCapsuleChat(it.id, it.title) },
         )
-        val card = CapsuleCards.of(runs.map(MODEL::cardRunOf), idle = if (idle) target else null) ?: return
+        val keptState = p.keptPage()
+        val kept = keptState?.let { state -> state.page.let { record -> KeptPage(
+            record.conversationId, record.lastPreview, record.id, record.runKey, record.goal, record.host,
+            record.url, record.title, record.keptAtMs, record.closesAtMs, state.remainingMs) } }
+        val card = CapsuleCards.of(runs.map(MODEL::cardRunOf), idle = if (idle) target else null, kept = kept) ?: return
         val elapsed = card.run?.startedAt?.let { at ->
             val seconds = ((System.currentTimeMillis() - at).coerceAtLeast(0) / 1_000)
             " · ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
@@ -463,13 +474,18 @@ object CapsuleOverlayController {
         root.findViewWithTag<EditText>("capsule-field")?.let(root::removeView)
         val preview = root.findViewWithTag<ImageView>("capsule-preview")
         val operated = card.run?.run?.exchange as? com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State
-        val frame = operated?.bitmap
+        val frame = operated?.bitmap ?: (card.kept?.payload as? android.graphics.Bitmap)
         if (frame != null) {
             previewGate.offer(frame, android.os.SystemClock.uptimeMillis())?.let { preview?.setImageBitmap(it) }
             preview?.visibility = View.VISIBLE
         } else { previewGate.offer(null, android.os.SystemClock.uptimeMillis()); preview?.visibility = View.GONE }
         body?.text = buildString {
-            append(card.body.ifBlank { card.run?.line ?: "Ready when you are." })
+            if (card.content == CapsuleContentKind.Kept) {
+                val page = card.kept
+                append(page?.host.orEmpty())
+                append("\nTime left: ${page?.remainingMs?.let(KeptPageCopy::duration).orEmpty()}")
+                if (!page?.goal.isNullOrBlank()) append("\nFrom: ${page?.goal}")
+            } else append(card.body.ifBlank { card.run?.line ?: "Ready when you are." })
             if (card.queueAhead > 0) append("\nWaiting behind ${card.queueAhead} task${if (card.queueAhead == 1) "" else "s"}.")
             if (card.steps.isNotEmpty()) card.steps.take(CapsuleCards.MAX_STEPS).forEachIndexed { index, step -> append("\n${index + 1}. $step") }
             card.options.forEachIndexed { index, option -> append("\n${index + 1}. $option") }
@@ -506,11 +522,12 @@ object CapsuleOverlayController {
             }.also(actions::addView)
         }
         if (card.kind == CapsuleCardKind.Kept) {
-            button(ctx, "Open chat", "capsule-kept-open-chat") {
+            button(ctx, "Open conversation", "capsule-kept-open-chat") {
                 card.conversationId?.let(p.selectConversation)
                 threadLoaded = CapsuleInteraction.THREAD_PAGE_SIZE
                 refresh()
             }.also(actions::addView)
+            button(ctx, "Close page", "capsule-kept-close") { p.closeKeptPage(); collapse() }.also(actions::addView)
         }
         root.findViewWithTag<TextView>("capsule-attachment")?.let { root.removeView(it) }
         attachment?.let { attached ->
@@ -554,6 +571,10 @@ object CapsuleOverlayController {
         }
         val stoppable = selectedCardRun?.exchange is com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State ||
             selectedCardRun?.exchange is com.battlesbudz.jarvis.v2.actions.ToolTaskGroup
+        val operatedState = selectedCardRun?.exchange as? com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State
+        if (operatedState?.paused == true) button(ctx, if (operatedState.handedOver) "Hand back" else "Resume", "capsule-operated-hand-back") {
+            p.handBackOperated(); refresh()
+        }.also(actions::addView)
         if (card.stopKey != null && stoppable) button(ctx, "Stop", "capsule-stop") {
             if (selectedCardRun?.exchange is com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State) p.stopOperated()
             else selectedCardRun?.key?.let(p.cancelGroup)

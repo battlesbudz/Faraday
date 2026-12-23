@@ -25,9 +25,17 @@ class AndroidBrowserExecutor(
     private val session: BrowserSession = BrowserSession(),
     private val bridge: BrowserBridge = UnavailableBrowserBridge,
     private val onDiagnostic: (String) -> Unit = {},
+    private val keepCurrentPage: (BrowserPage, android.graphics.Bitmap?) -> Boolean = { _, _ -> false },
+    private val isHandedOver: () -> Boolean = { false },
 ) : MobileActionExecutor, SecretAwareExecutor {
 
-    override fun execute(action: MobileAction): ExecutionResult = when (action) {
+    override fun execute(action: MobileAction): ExecutionResult {
+        val browseAction = action is MobileAction.BrowseOpen || action is MobileAction.BrowseRead ||
+            action is MobileAction.BrowseClick || action is MobileAction.BrowseBack || action is MobileAction.BrowseForward ||
+            action is MobileAction.BrowseFill || action is MobileAction.BrowseSubmit || action is MobileAction.BrowseLogin ||
+            action == MobileAction.BrowseKeepOpen
+        if (browseAction && isHandedOver()) return ExecutionResult(false, "Paused while you're using the browser.")
+        return when (action) {
         is MobileAction.BrowseOpen -> browseOpen(action)
         is MobileAction.BrowseRead -> browseRead()
         is MobileAction.BrowseClick -> browseClick(action)
@@ -37,7 +45,17 @@ class AndroidBrowserExecutor(
         is MobileAction.BrowseSubmit -> browseSubmit(action)
         is MobileAction.BrowseHandoff -> browseHandoff()
         is MobileAction.BrowseLogin -> browseLogin(action)
+        MobileAction.BrowseKeepOpen -> browseKeepOpen()
         else -> delegate.execute(action)
+        }
+    }
+
+    private fun browseKeepOpen(): ExecutionResult {
+        val page = session.currentPage() ?: bridge.snapshot()?.let(::reconcileSnapshot)
+            ?: return ExecutionResult(false, "No page is open in the internal browser yet.")
+        if (!keepCurrentPage(page, bridge.capturePreview())) return ExecutionResult(false, "I couldn't keep this page open right now.")
+        onDiagnostic("browse_keep_open result=kept host=${BrowserNavigationPolicy.hostOf(page.url).orEmpty()}")
+        return ExecutionResult(true, "Kept this page open in the background for 2 hours. You can see the remaining time and close it in the capsule.")
     }
 
     /** Reconcile a manual takeover before dispatch; non-null stops dispatch. */

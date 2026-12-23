@@ -27,6 +27,7 @@ data class CapsuleCard(
     val queueAhead: Int = 0,
     val queueBehind: Int = 0,
     val resumable: Boolean = false,
+    val kept: KeptPage? = null,
 ) {
     /** Stop is offered only when this card represents a live stoppable run. */
     val showStop: Boolean get() = stopKey != null
@@ -46,7 +47,8 @@ object CapsuleCards {
         if (idleWinsOverOldResult) return idle?.let(::idleCard)
         if (picked != null) return fromRun(picked)
         if (kept != null) return CapsuleCard(CapsuleCardKind.Kept, CapsuleContentKind.Kept,
-            conversationId = kept.conversationId, title = CapsuleCopy.KEPT)
+            conversationId = kept.conversationId, title = kept.title.ifBlank { CapsuleCopy.KEPT },
+            body = listOf(kept.host, kept.goal).filter(String::isNotBlank).joinToString(" · "), kept = kept)
         if (idle != null) return idleCard(idle)
         return null
     }

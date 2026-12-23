@@ -99,6 +99,34 @@ import kotlinx.coroutines.sync.withLock
 internal class JarvisRuntime private constructor(context: android.content.Context) : android.content.ContextWrapper(context),
     com.battlesbudz.jarvis.v2.actions.ReminderScheduling {
     internal val capsuleProducers = com.battlesbudz.jarvis.v2.capsule.CapsuleProducers()
+
+    /** Explicit browser keep seam for the browser runtime/tool owner. */
+    internal fun keepCurrentBrowserPage(conversationId: String, runKey: String?, goal: String,
+                                        page: com.battlesbudz.jarvis.v2.actions.BrowserPage,
+                                        preview: android.graphics.Bitmap?): Boolean {
+        capsuleProducers.keptPage { browserRuntime.closePage() }
+        val host = com.battlesbudz.jarvis.v2.actions.BrowserNavigationPolicy.hostOf(page.url) ?: return false
+        capsuleProducers.keepPage(conversationId, runKey, goal, host, page.url, page.title, preview)
+        return true
+    }
+    internal fun keptBrowserPage(): com.battlesbudz.jarvis.v2.capsule.KeptPageState? {
+        capsuleProducers.keptPage { browserRuntime.closePage() } ?: return null
+        browserRuntime.captureKeptPreview()?.let(capsuleProducers::updateKeptPreview)
+        return capsuleProducers.keptPage { browserRuntime.closePage() }
+    }
+    internal fun closeKeptBrowserPage(): Boolean =
+        capsuleProducers.closeKept(com.battlesbudz.jarvis.v2.capsule.KeptPageClose.User) { browserRuntime.closePage() }
+    internal fun handBackCapsuleTakeover(id: String): Boolean {
+        val wait = capsuleProducers.snapshot.value.takeovers.firstOrNull { it.id == id } ?: return false
+        if (wait.runKey.startsWith("browser:") && !browserRuntime.reconcileAfterTakeover()) return false
+        return capsuleProducers.handBack(id)
+    }
+    internal fun cancelCapsuleTakeover(id: String): Boolean {
+        val wait = capsuleProducers.snapshot.value.takeovers.firstOrNull { it.id == id } ?: return false
+        val cancelled = capsuleProducers.cancelTakeover(id)
+        if (cancelled && wait.runKey.startsWith("browser:")) browserRuntime.closePage()
+        return cancelled
+    }
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private data class HeldOperatedRecipe(
@@ -363,7 +391,29 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
      * factories below (see [com.battlesbudz.jarvis.v2.actions.MobileToolCatalog.BrowserRuntimeGate]).
      */
     private val browserRuntime by lazy {
-        com.battlesbudz.jarvis.v2.actions.BrowserRuntime(this, diagnosticRecorder::recordImportant)
+        com.battlesbudz.jarvis.v2.actions.BrowserRuntime(
+            this, diagnosticRecorder::recordImportant,
+            onKeepPage = { page, preview ->
+                val thread = conversationHistory.current.value
+                val goal = thread.messages.lastOrNull { it.role == "You" }?.text.orEmpty().ifBlank { page.title.ifBlank { "Kept browser page" } }
+                keepCurrentBrowserPage(thread.id, null, goal, page, preview)
+            },
+            onUserTakeover = { page ->
+                val thread = conversationHistory.current.value
+                val goal = thread.messages.lastOrNull { it.role == "You" }?.text.orEmpty().ifBlank { "Use the internal browser" }
+                val evidence = listOf(page?.title.orEmpty(), page?.textExcerpt.orEmpty()).joinToString(" ")
+                val reason = when {
+                    Regex("captcha|robot check|verify you are human", RegexOption.IGNORE_CASE).containsMatchIn(evidence) ->
+                        com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Captcha
+                    page?.hasLoginForm() == true -> com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Login
+                    else -> com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Physical
+                }
+                runtimeScope.launch {
+                    capsuleProducers.parkTakeover("browser:${page?.let { com.battlesbudz.jarvis.v2.actions.BrowserNavigationPolicy.hostOf(it.url) } ?: "session"}",
+                        thread.id, reason, goal)
+                }
+            },
+            isHandedOver = { capsuleProducers.snapshot.value.takeovers.any { it.runKey.startsWith("browser:") } })
     }
     private val phoneTaskCoordinator by lazy {
         PhoneTaskCoordinator(
@@ -656,16 +706,18 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 producerHandler = com.battlesbudz.jarvis.v2.capsule.StoreRecipeProducerHandler(capsuleProducers),
                 conversationId = { conversationHistory.current.value.id })
             val watch = com.battlesbudz.jarvis.v2.display.OperatedRunWatch
-            watch.publish(com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State(
-                recipeName, appLabel, -1, null, startMs, false))
             val taskId = "$recipeName-$startMs"
+            watch.publish(com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State(
+                recipeName, appLabel, -1, null, startMs, false, taskId = taskId))
             val previousRunner = com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner
             val runner = object : com.battlesbudz.jarvis.v2.display.OperatedTaskControls.Runner {
                 override fun pause(taskId: String) {
-                    diagnosticRecorder.recordImportant("OperatedTask pause_noop taskId=$taskId")
+                    watch.update { it.copy(paused = true, handedOver = true) }
+                    diagnosticRecorder.recordImportant("OperatedTask paused taskId=$taskId")
                 }
                 override fun handBack(taskId: String) {
-                    if (!capsuleProducers.handBackFront()) diagnosticRecorder.recordImportant("OperatedTask hand_back_noop taskId=$taskId")
+                    if (capsuleProducers.handBackFront()) watch.update { it.copy(paused = false, handedOver = false) }
+                    else diagnosticRecorder.recordImportant("OperatedTask hand_back_noop taskId=$taskId")
                 }
                 override fun stop(taskId: String) { watch.requestStop() }
             }

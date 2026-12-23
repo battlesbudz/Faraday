@@ -31,8 +31,15 @@ class ConversationTurnQueue<T> {
 }
 data class SteerNote(val id: String, val conversationId: String, val runKey: String?, val text: String,
                     val state: SteerState, val createdAtMs: Long, val sequence: Long)
+enum class KeptPageClose { Expired, User, Replaced, Crashed, AppExit, Memory }
+data class KeptPageRecord(
+    val id: String, val conversationId: String, val runKey: String?, val goal: String,
+    val host: String, val url: String, val title: String, val keptAtMs: Long,
+    val closesAtMs: Long, val lastPreview: Any? = null,
+)
+data class KeptPageState(val page: KeptPageRecord, val remainingMs: Long)
 data class CapsuleProducerSnapshot(val takeovers: List<TakeoverWait> = emptyList(), val questions: List<QuestionWait> = emptyList(),
-                                  val steers: List<SteerNote> = emptyList()) {
+                                  val steers: List<SteerNote> = emptyList(), val keptPage: KeptPageRecord? = null) {
     fun takeoverSpot(id: String): Pair<Int, Int>? = takeovers.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { it to (takeovers.size - it - 1) }
 }
 
@@ -48,6 +55,37 @@ class CapsuleProducers(
     private val questionWaiters = mutableMapOf<String, CompletableDeferred<String?>>()
     private var generation = 0L
     private var steerSequence = 0L
+    private var kept: KeptPageRecord? = null
+
+    /** Explicit browser keep call. The caller closes its previous browser page on replacement. */
+    fun keepPage(conversationId: String, runKey: String?, goal: String, host: String, url: String,
+                 title: String, preview: Any? = null, closePage: (KeptPageClose) -> Unit = {}): KeptPageRecord = synchronized(lock) {
+        kept?.let { closePage(KeptPageClose.Replaced) }
+        val now = clock()
+        KeptPageRecord(idFactory(), conversationId, runKey, goal, host, url, title, now,
+            now + KEEP_OPEN_MS, preview).also { kept = it; publish(keptPage = it) }
+    }
+
+    /** Refresh/access performs lazy expiry; callers should close the associated browser session. */
+    fun keptPage(closePage: (KeptPageClose) -> Unit = {}): KeptPageState? = synchronized(lock) {
+        val page = kept ?: return@synchronized null
+        val remaining = page.closesAtMs - clock()
+        if (remaining <= 0) {
+            kept = null; publish(keptPage = null); closePage(KeptPageClose.Expired); null
+        } else KeptPageState(page, remaining)
+    }
+
+    fun closeKept(reason: KeptPageClose = KeptPageClose.User, closePage: (KeptPageClose) -> Unit = {}): Boolean = synchronized(lock) {
+        if (kept == null) return@synchronized false
+        kept = null; publish(keptPage = null); closePage(reason); true
+    }
+
+    /** Replace the process-local preview without publishing image bytes anywhere else. */
+    fun updateKeptPreview(preview: Any?): Boolean = synchronized(lock) {
+        val current = kept ?: return@synchronized false
+        current.copy(lastPreview = preview).also { kept = it; publish(keptPage = it) }
+        true
+    }
 
     suspend fun parkTakeover(runKey: String, conversationId: String, reason: TakeoverReason, message: String,
                              item: String? = null, amount: String? = null, address: String? = null): ProducerWaitOutcome {
@@ -151,9 +189,12 @@ class CapsuleProducers(
     }
     private fun publish(takeovers: List<TakeoverWait> = _snapshot.value.takeovers,
                         questions: List<QuestionWait> = _snapshot.value.questions,
-                        steers: List<SteerNote> = _snapshot.value.steers) {
-        _snapshot.value = CapsuleProducerSnapshot(takeovers.sortedBy { it.createdAtMs }, questions.sortedBy { it.createdAtMs }, steers.sortedBy { it.sequence })
+                        steers: List<SteerNote> = _snapshot.value.steers,
+                        keptPage: KeptPageRecord? = kept) {
+        _snapshot.value = CapsuleProducerSnapshot(takeovers.sortedBy { it.createdAtMs }, questions.sortedBy { it.createdAtMs }, steers.sortedBy { it.sequence }, keptPage)
     }
+
+    companion object { const val KEEP_OPEN_MS = 2 * 60 * 60 * 1000L }
 }
 
 /** Optional recipe-facing seam keeps old executor callers terminal and deterministic. */

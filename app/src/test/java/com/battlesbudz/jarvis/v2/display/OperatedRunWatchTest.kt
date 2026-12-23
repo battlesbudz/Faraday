@@ -39,4 +39,15 @@ class OperatedRunWatchTest {
         assertEquals(2, calls)
         assertEquals(null, OperatedRunWatch.onStop)
     }
+
+    @Test fun pauseAndHandBackAreProjectedAndClearTheHeldState() {
+        OperatedRunWatch.publish(OperatedRunWatch.State("recipe", "app", 2, null, 10L, false))
+        OperatedRunWatch.update { it.copy(paused = true, handedOver = true) }
+        assertTrue(OperatedRunWatch.state.value!!.paused)
+        assertTrue(OperatedRunWatch.state.value!!.handedOver)
+        OperatedRunWatch.update { it.copy(paused = false, handedOver = false) }
+        assertFalse(OperatedRunWatch.state.value!!.paused)
+        assertFalse(OperatedRunWatch.state.value!!.handedOver)
+        OperatedRunWatch.clear()
+    }
 }

@@ -8,6 +8,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CapsuleProducersTest {
+    @Test fun keptPreviewUpdatesProcessLocalKeptState() {
+        val store = CapsuleProducers(clock = { 10L }, idFactory = { "kept" })
+        val page = store.keepPage("thread", null, "open example", "example.com", "https://example.com", "Example")
+        assertNull(page.lastPreview)
+        val bitmap = Any()
+        assertTrue(store.updateKeptPreview(bitmap))
+        assertSame(bitmap, store.keptPage()!!.page.lastPreview)
+        store.closeKept()
+        assertFalse(store.updateKeptPreview(Any()))
+    }
+    @Test fun explicitKeepHasSourceAndTwoHourTtlReplacesAndExpires() {
+        var now = 1_000L
+        val store = CapsuleProducers(clock = { now }, idFactory = { "page-$now" })
+        val closes = mutableListOf<KeptPageClose>()
+        val first = store.keepPage("conversation-a", "run-a", "Find a train", "rail.example", "https://rail.example/times", "Times") { closes += it }
+        store.keepPage("conversation-b", "run-b", "Find a hotel", "stay.example", "https://stay.example", "Stay") { closes += it }
+        assertEquals("conversation-a", first.conversationId)
+        assertEquals(2 * 60 * 60 * 1000L, first.closesAtMs - first.keptAtMs)
+        assertEquals(KeptPageClose.Replaced, closes.single())
+        now += 60_000
+        assertEquals(119L, store.keptPage()?.remainingMs?.div(60_000))
+        now = first.closesAtMs + 1
+        assertNull(store.keptPage { closes += it })
+        assertEquals(KeptPageClose.Expired, closes.last())
+        assertNull(store.snapshot.value.keptPage)
+    }
+
+    @Test fun currentPageIsNotKeptUntilExplicitKeepAndUserCloseClears() {
+        val store = CapsuleProducers(clock = { 50L }, idFactory = { "kept" })
+        assertNull(store.snapshot.value.keptPage)
+        store.keepPage("source", null, "Read this", "example.org", "https://example.org", "Example")
+        var reason: KeptPageClose? = null
+        assertTrue(store.closeKept { reason = it })
+        assertEquals(KeptPageClose.User, reason)
+        assertNull(store.snapshot.value.keptPage)
+    }
+
     @Test fun takeoverQueueIsOrderedFrontOnlyAndRejectsStaleKeys() = runBlocking {
         var now = 1L
         val store = CapsuleProducers(clock = { now++ }, idFactory = { "wait-${now}" })

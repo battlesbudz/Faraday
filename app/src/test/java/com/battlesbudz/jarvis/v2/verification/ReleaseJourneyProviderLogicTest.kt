@@ -280,7 +280,7 @@ class ReleaseJourneyProviderLogicTest {
     @Test fun test76_browseToolsUnavailableUntilRuntimeWired() {
         // M4 acceptance: the browser runtime path (browser decorator, session
         // owner, approval UI) is not installed in the production factories,
-        // so the nine browse tools must be unavailable on every model-facing
+        // so all browse tools must be unavailable on every model-facing
         // surface, and a browse action that somehow reaches the base executor
         // fails closed with an honest receipt.
         MobileToolCatalog.BrowserRuntimeGate.wired = false

@@ -46,12 +46,13 @@ class OperatedTaskRunner(
     @Volatile private var pausedTotal = 0L
     private var frameFeed: OperatedFrameFeed? = null
 
-    override fun pause(taskId: String) { if (activeTaskId == taskId) { pausedAt = clock(); paused = true } }
+    override fun pause(taskId: String) { if (activeTaskId == taskId) { pausedAt = clock(); paused = true; OperatedRunWatch.update { it.copy(paused = true, handedOver = false) } } }
     override fun stop(taskId: String) { if (activeTaskId == taskId) stopFact = "Task stopped." }
     /** The user is returning control to automation; awaitControl resumes at the next checkpoint. */
     override fun handBack(taskId: String) { resume(taskId) }
     fun resume(taskId: String) { if (activeTaskId == taskId) {
         pausedAt?.let { pausedTotal += (clock() - it).coerceAtLeast(0) }; pausedAt = null; paused = false
+        OperatedRunWatch.update { it.copy(paused = false, handedOver = false) }
     } }
 
     suspend fun awaitControl() {
@@ -65,7 +66,12 @@ class OperatedTaskRunner(
         onBeforeStart()
         val taskId = UUID.randomUUID().toString()
         activeTaskId = taskId
-        steps = 0; activeStarted = clock(); pausedTotal = 0; pausedAt = null; stopFact = null
+        steps = 0; activeStarted = clock(); pausedTotal = 0; pausedAt = null; paused = false; stopFact = null
+        OperatedRunWatch.publish(OperatedRunWatch.State(
+            recipeName = if (request.kind == OperatedTaskRequest.Kind.APP_SEARCH) "Search in ${request.appName}" else "Send message",
+            appLabel = request.appName, displayId = -1, bitmap = null, startedAtMs = activeStarted,
+            stopRequested = false, taskId = taskId))
+        OperatedRunWatch.onStop = { stop(taskId) }
         var terminal: OperatedTaskOutcome? = null
         val feedScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         OperatedTaskControls.runner = this
@@ -90,6 +96,7 @@ class OperatedTaskRunner(
             runCatching { display.close() }
             activeTaskId = null
             if (OperatedTaskControls.runner === this) OperatedTaskControls.runner = null
+            OperatedRunWatch.clear()
             runCatching { OperatedTaskService.end(context, taskId) }
             diagnostics("TaskEnded task=$taskId outcome=${terminal?.javaClass?.simpleName ?: "Failed"} message=${terminal?.message ?: "Task stopped."}")
         }

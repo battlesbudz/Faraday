@@ -11,6 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CapsuleFaradayProjectionTest {
+    @Test fun operatedPauseAndHandOverProjectToHeldAndHandedOver() {
+        val base = com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State("send", "Messages", 3, null, 100L, false)
+        val held = CapsuleFaradayProjection.operated(base.copy(paused = true), "thread")
+        assertEquals(CapsuleRunStatus.Held, held.status)
+        val handed = CapsuleFaradayProjection.operated(base.copy(paused = true, handedOver = true), "thread")
+        assertEquals(CapsuleRunStatus.WaitingTakeover, handed.status)
+        assertEquals(TakeoverStage.HandedOver, handed.stage)
+    }
     @Test fun producerWaitsProjectQueuePromptOptionsAndReplaceMatchingJournalRun() {
         val first = TakeoverWait("t1", "same", "conv", TakeoverReason.Payment, "Review this step", stage = TakeoverStage.Waiting, createdAtMs = 1, waitKey = 7)
         val second = TakeoverWait("t2", "later", "conv", TakeoverReason.Physical, "Check this step", createdAtMs = 2, waitKey = 8)

@@ -78,6 +78,7 @@ object NativeActionDecoder {
                 name = call.name,
                 arguments = mapOf("token" to args.optString("token"))
             )
+            "browse_keep_open" -> ActionRequest(call.name)
             "screen_observe" -> ActionRequest(call.name)
             "screen_tap" -> ActionRequest(call.name, targetAndToken(args))
             "screen_scroll" -> ActionRequest(

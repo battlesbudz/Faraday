@@ -10,7 +10,7 @@ import org.junit.Test
 
 class MobileToolCatalogTest {
     @Test fun catalogDrivesEveryLiteRtSchema() {
-        // The M4 browser runtime is not wired: the nine browse tools are
+        // The M4 browser runtime is not wired: browse tools are
         // withheld from the model-visible catalog by default.
         MobileToolCatalog.BrowserRuntimeGate.wired = false
         val entries = MobileToolCatalog.all()
@@ -84,12 +84,12 @@ class MobileToolCatalogTest {
                 .none { it.getToolDescriptionJsonString().contains("\"browse_open\"") })
             // The catalog still knows them: storage and the strict decoder
             // keep resolving journaled attempts.
-            assertEquals(9, MobileToolCatalog.BROWSE_TOOL_NAMES.size)
+            assertEquals(10, MobileToolCatalog.BROWSE_TOOL_NAMES.size)
             MobileToolCatalog.BROWSE_TOOL_NAMES.forEach {
                 assertTrue("find must still resolve $it", MobileToolCatalog.find(it) != null)
             }
             gate.wired = true
-            assertEquals("All nine browse tools return when the runtime is wired", 9,
+            assertEquals("All browse tools return when the runtime is wired", 10,
                 MobileToolCatalog.all().count { it.name in MobileToolCatalog.BROWSE_TOOL_NAMES })
             assertTrue(MobileActionToolDefinitions.all()
                 .any { it.getToolDescriptionJsonString().contains("\"browse_open\"") })
@@ -97,5 +97,15 @@ class MobileToolCatalogTest {
             gate.wired = false
         }
         assertTrue(MobileToolCatalog.all().none { it.name in MobileToolCatalog.BROWSE_TOOL_NAMES })
+    }
+
+    @Test fun keepOpenIsReadOnlyTaskReadAndStrictlyDecodesWithoutArguments() {
+        val request = NativeActionDecoder.decodeStrict(ToolCall("browse_keep_open", "{}"))
+        assertEquals(ActionRequest("browse_keep_open"), request)
+        val declaration = MobileToolCatalog.find("browse_keep_open")!!.declaration!!
+        assertEquals(ActionControlPolicy.ActionClass.READ_ONLY, declaration.risk)
+        assertEquals(ActionControlPolicy.ApprovalClass.TASK_READ, declaration.approvalClass)
+        val valid = MobileActionValidator().validate(request!!)
+        assertEquals(MobileAction.BrowseKeepOpen, (valid as ActionValidation.Valid).action)
     }
 }

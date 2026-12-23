@@ -7,6 +7,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CapsuleLogicTest {
+    @Test fun keptPageCardRetainsSourceAndActiveRunWins() {
+        val kept = KeptPage("source-conversation", "preview", "p1", "run", "Find a place",
+            "stay.example", "https://stay.example", "Stay options", 1_000, 7_201_000, 6_000_000)
+        val card = CapsuleCards.of(emptyList(), kept = kept)!!
+        assertEquals(CapsuleCardKind.Kept, card.kind)
+        assertEquals("source-conversation", card.conversationId)
+        assertEquals("Stay options", card.title)
+        assertTrue(card.body.contains("stay.example"))
+        assertTrue(card.body.contains("Find a place"))
+        assertNull(card.input)
+        val active = CapsuleRun("active", "other", CapsuleRunStatus.Running, goal = "Working")
+        assertEquals(CapsuleCardKind.Chat, CapsuleCards.of(listOf(CardRun(active, CapsuleKind.Running, "Working")), kept = kept)?.kind)
+    }
+
+    @Test fun keptRemainingDurationRoundsUpAndUsesHourMinuteFormat() {
+        assertEquals("1m", KeptPageCopy.duration(1))
+        assertEquals("1m", KeptPageCopy.duration(60_000))
+        assertEquals("1h", KeptPageCopy.duration(3_600_000))
+        assertEquals("1h 1m", KeptPageCopy.duration(3_600_001))
+    }
+
+    @Test fun keptPageSuppliesPillOnlyWhenNoRunHasPriority() {
+        val kept = KeptPage("source", host = "example.com", closesAtMs = 10_000, remainingMs = 9_000)
+        val model = CapsuleModel()
+        val keptView = model.update(CapsuleInputs(emptyList(), kept = kept), 1_000) as CapsuleView.Shown
+        assertEquals(CapsuleKind.KeptPage, keptView.kind)
+        val active = run("active", CapsuleRunStatus.Running)
+        val activeView = model.update(CapsuleInputs(listOf(active), kept = kept), 1_001) as CapsuleView.Shown
+        assertEquals(CapsuleKind.Running, activeView.kind)
+    }
+
     private fun run(key: String, status: CapsuleRunStatus, conversation: String = key, stage: TakeoverStage = TakeoverStage.None,
         onScreen: Boolean = false, queueAhead: Int = -1, queueBehind: Int = 0) = CapsuleRun(key, conversation, status,
         stage = stage, onScreen = onScreen, queueAhead = queueAhead, queueBehind = queueBehind)

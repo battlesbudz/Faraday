@@ -10,6 +10,17 @@ import com.battlesbudz.jarvis.v2.actions.describeForOverlay
 
 /** Faraday-side adapter: journal and process state become the pure capsule run model. */
 object CapsuleFaradayProjection {
+    fun operated(state: com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State, conversationId: String): CapsuleRun =
+        CapsuleRun(
+            key = "operated:${state.startedAtMs}", conversationId = conversationId,
+            status = when { state.handedOver -> CapsuleRunStatus.WaitingTakeover; state.paused || state.stopRequested -> CapsuleRunStatus.Held; else -> CapsuleRunStatus.Running },
+            stage = if (state.handedOver) TakeoverStage.HandedOver else TakeoverStage.None,
+            goal = state.recipeName, message = state.appLabel,
+            held = CapsuleHeldReason("On hold in ${state.appLabel}", resumable = true),
+            narration = if (state.handedOver) "You’re in control of ${state.appLabel}" else if (state.paused) "On hold in ${state.appLabel}" else "Working in ${state.appLabel}",
+            onScreen = true, exchange = state, startedAtMs = state.startedAtMs,
+        )
+
     fun withProducers(base: List<CapsuleRun>, snapshot: CapsuleProducerSnapshot): List<CapsuleRun> {
         val producerKeys = snapshot.takeovers.map { it.runKey to it.conversationId } + snapshot.questions.map { it.runKey to it.conversationId }
         val producerConversations = producerKeys.map { it.second }.toSet()

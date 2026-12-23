@@ -14,6 +14,9 @@ object OperatedRunWatch {
         val bitmap: Bitmap?,
         val startedAtMs: Long,
         val stopRequested: Boolean,
+        val paused: Boolean = false,
+        val handedOver: Boolean = false,
+        val taskId: String? = null,
     )
 
     private val mutableState = MutableStateFlow<State?>(null)

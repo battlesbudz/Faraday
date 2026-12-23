@@ -101,8 +101,8 @@ class MainActivity : ComponentActivity() {
                 operatedRun = com.battlesbudz.jarvis.v2.display.OperatedRunWatch.state,
                 producers = runtime.capsuleProducers.snapshot,
                 takeOver = runtime.capsuleProducers::takeOver,
-                handBack = runtime.capsuleProducers::handBack,
-                cancelTakeover = runtime.capsuleProducers::cancelTakeover,
+                handBack = runtime::handBackCapsuleTakeover,
+                cancelTakeover = runtime::cancelCapsuleTakeover,
                 answer = runtime.capsuleProducers::answer,
                 cancelQuestion = runtime.capsuleProducers::cancelQuestion,
                 agentActivity = runtime.agentActivity,
@@ -118,6 +118,11 @@ class MainActivity : ComponentActivity() {
                 cancelGroup = runtime::cancelPhoneTask,
                 stopScreen = { com.battlesbudz.jarvis.v2.actions.ScreenControlService.sharedSession.requestStop() },
                 stopOperated = com.battlesbudz.jarvis.v2.display.OperatedRunWatch::requestStop,
+                handBackOperated = {
+                    com.battlesbudz.jarvis.v2.display.OperatedRunWatch.state.value?.taskId?.let { taskId ->
+                        com.battlesbudz.jarvis.v2.display.OperatedTaskControls.runner?.handBack(taskId)
+                    }
+                },
                 captureScreenshot = {
                     com.battlesbudz.jarvis.v2.actions.ScreenControlService.captureScreenshot()?.let { bytes ->
                         runCatching { com.battlesbudz.jarvis.v2.chat.ChatMediaStore.prepareScreenshot(applicationContext, bytes) }.getOrNull()
@@ -132,6 +137,8 @@ class MainActivity : ComponentActivity() {
                 },
                 transcribeVoice = capsuleDictation::transcribe,
                 finishVoice = capsuleDictation::finish,
+                keptPage = runtime::keptBrowserPage,
+                closeKeptPage = runtime::closeKeptBrowserPage,
             ))
         val interruptedSession = runtime.sessionPreferences.getBoolean("sending", false)
         if (!runtime.voiceSessionArmed) runtime.shortTermContext.restoreSummary(

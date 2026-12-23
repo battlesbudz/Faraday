@@ -312,15 +312,15 @@ class M4BrowserTest {
 
     // ---- Catalog ----
 
-    @Test fun catalogDeclaresAllNineBrowserTools() {
-        // The nine browse tools are declared (find/decode keep resolving
+    @Test fun catalogDeclaresAllBrowserTools() {
+        // Browse tools are declared (find/decode keep resolving
         // them for storage) but withheld from the model-visible catalog
         // while the browser runtime is unwired.
         val gate = MobileToolCatalog.BrowserRuntimeGate
         gate.wired = false
         try {
             val tools = listOf("browse_open", "browse_read", "browse_click", "browse_back",
-                "browse_forward", "browse_fill", "browse_submit", "browse_handoff", "browse_login")
+                "browse_forward", "browse_fill", "browse_submit", "browse_handoff", "browse_login", "browse_keep_open")
             tools.forEach { assertNotNull("not declared: $it", MobileToolCatalog.find(it)) }
             val names = MobileToolCatalog.all().map { it.name }
             tools.forEach { assertFalse("withheld while unwired: $it", names.contains(it)) }

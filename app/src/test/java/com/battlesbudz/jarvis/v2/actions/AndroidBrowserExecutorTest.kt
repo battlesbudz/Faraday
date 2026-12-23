@@ -82,6 +82,32 @@ class AndroidBrowserExecutorTest {
             h.bridge.filledFields.isEmpty())
     }
 
+    @Test fun keepOpenRejectsWithoutPageAndCallsProducerWithCurrentPage() {
+        val h = Harness()
+        val rejected = h.executor.execute(MobileAction.BrowseKeepOpen)
+        assertFalse(rejected.succeeded)
+        assertTrue(rejected.message.contains("No page is open"))
+        h.readLogin()
+        var keptUrl: String? = null
+        val executor = AndroidBrowserExecutor(RuntimeEnvironment.getApplication(),
+            MobileActionExecutor { ExecutionResult(true, "delegated") }, h.session, h.bridge,
+            keepCurrentPage = { current, _ -> keptUrl = current.url; true })
+        val success = executor.execute(MobileAction.BrowseKeepOpen)
+        assertTrue(success.message, success.succeeded)
+        assertEquals("https://example.com/login", keptUrl)
+        assertTrue(success.message.contains("2 hours"))
+    }
+
+    @Test fun browseDispatchIsBlockedWhileCapsuleHandsBrowserToUser() {
+        val h = Harness()
+        h.readLogin()
+        val executor = AndroidBrowserExecutor(RuntimeEnvironment.getApplication(),
+            MobileActionExecutor { ExecutionResult(true, "delegated") }, h.session, h.bridge,
+            isHandedOver = { true })
+        assertFalse(executor.execute(MobileAction.BrowseRead).succeeded)
+        assertTrue(h.bridge.refreshCalls == 0)
+    }
+
     @Test fun sameUrlDomReplacementInvalidatesApprovalAndPerformsZeroSubmission() {
         val h = Harness()
         val token = h.readLogin()

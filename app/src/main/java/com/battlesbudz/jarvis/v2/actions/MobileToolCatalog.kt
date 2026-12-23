@@ -9,21 +9,20 @@ import org.json.JSONObject
 object MobileToolCatalog {
     const val VERSION = 1
 
-    /** The nine M4 internal-browser tools. */
+    /** M4 internal-browser tools. */
     val BROWSE_TOOL_NAMES = setOf(
         "browse_open", "browse_read", "browse_click",
         "browse_back", "browse_forward", "browse_fill",
-        "browse_submit", "browse_handoff", "browse_login"
+        "browse_submit", "browse_handoff", "browse_login", "browse_keep_open"
     )
 
     /**
      * M4 wiring gate. The browser runtime path — the browser decorator, the
      * session owner, and the approval UI wired into the JarvisRuntime and
      * WorkflowCoordinator executor factories — is not installed in the
-     * production factories yet, so the nine browse tools stay unavailable to
-     * the model until the real path and its admission controls pass an
-     * Android journey. Flipping this without that evidence would advertise
-     * tools whose dispatch fails closed.
+     * production runtime factory. Production flips this after installing the
+     * session owner, executor decorator, and admission controls. Keeping the
+     * gate explicit makes fixture and partial-runtime states fail closed.
      */
     object BrowserRuntimeGate {
         @Volatile var wired: Boolean = false
@@ -267,6 +266,10 @@ object MobileToolCatalog {
                 minLength = 1,
                 pattern = "^[0-9a-f]{16}$"
             ))
+        ),
+        Tool(
+            name = "browse_keep_open",
+            description = "Keep the current internal-browser page open in the background for you for 2 hours. Its capsule shows the remaining time and lets you close it."
         ),
         Tool(
             name = "screen_observe",

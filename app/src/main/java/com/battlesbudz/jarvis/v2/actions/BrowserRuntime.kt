@@ -6,7 +6,7 @@ import android.content.Context
  * M4 browser tasks: production owner of the shared browser runtime path.
  *
  * Owns the single [BrowserSession] and the [WebViewBrowserBridge] behind the
- * nine browse tools; [decorate] installs the [AndroidBrowserExecutor] browse
+ * browse tools; [decorate] installs the [AndroidBrowserExecutor] browse
  * dispatch over a delegate executor. The model-visible catalog
  * ([MobileToolCatalog.BrowserRuntimeGate]) opens exactly when this runtime is
  * installed in the production executor factories, so the model never sees
@@ -23,11 +23,34 @@ import android.content.Context
  */
 class BrowserRuntime(
     private val appContext: Context,
-    private val onDiagnostic: (String) -> Unit = {}
+    private val onDiagnostic: (String) -> Unit = {},
+    private val onKeepPage: (BrowserPage, android.graphics.Bitmap?) -> Boolean = { _, _ -> false },
+    private val onUserTakeover: (BrowserPage?) -> Unit = {},
+    private val isHandedOver: () -> Boolean = { false },
 ) {
     val session = BrowserSession()
-    private val bridge = WebViewBrowserBridge(appContext, onUserTakeover = { session.pauseForTakeover() })
+    private val bridge = WebViewBrowserBridge(appContext, onUserTakeover = {
+        if (!session.isPausedForTakeover()) {
+            session.pauseForTakeover()
+            onUserTakeover(session.currentPage())
+        }
+    })
+
+    fun closePage() { session.close(); bridge.closePage() }
 
     fun decorate(delegate: MobileActionExecutor): MobileActionExecutor =
-        AndroidBrowserExecutor(appContext, delegate, session, bridge, onDiagnostic)
+        AndroidBrowserExecutor(appContext, delegate, session, bridge, onDiagnostic, onKeepPage, isHandedOver)
+
+    fun captureKeptPreview(): android.graphics.Bitmap? = bridge.capturePreview()
+
+    /** Capsule hand-back reconciles live URL and DOM before releasing its producer wait. */
+    fun reconcileAfterTakeover(): Boolean {
+        if (!session.isPausedForTakeover()) return true
+        val snapshot = runCatching { bridge.refreshSnapshot() }.getOrNull() ?: return false
+        val outcome = session.resumeTakeover(bridge.currentUrl(), snapshot.contentFingerprint)
+        if (outcome == TakeoverResume.Changed) snapshot?.let {
+            session.adoptSnapshot(it.url, it.title, it.textExcerpt, it.links, it.forms, it.contentFingerprint)
+        }
+        return true
+    }
 }
