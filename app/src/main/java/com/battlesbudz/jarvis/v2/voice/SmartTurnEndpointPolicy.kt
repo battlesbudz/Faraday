@@ -6,6 +6,8 @@ internal object SmartTurnEndpointPolicy {
     // bounded product policy, not a claim of calibrated model confidence or phone latency.
     const val COMPLETE_SILENCE_MS = 350L
     const val CONTINUE_SILENCE_MS = 2500L
+    /** Legacy fixed-endpoint route retains its original longer pause bound. */
+    const val LEGACY_CONTINUE_SILENCE_MS = 3500L
     const val EXPLICIT_INCOMPLETE_SILENCE_MS = 3500L
 
     const val FUSED_FLOOR_MS = 300L
@@ -41,7 +43,7 @@ internal object SmartTurnEndpointPolicy {
         if (!routeAllowed) return fallback
         val state = decision.state
         if (state == CaptureEndpointState.CONTINUE) {
-            return AdaptiveTurnEnd.Decision(maxOf(fallback.silenceMs, CONTINUE_SILENCE_MS), "smart_turn_continue")
+            return AdaptiveTurnEnd.Decision(maxOf(fallback.silenceMs, LEGACY_CONTINUE_SILENCE_MS), "smart_turn_continue")
         }
         if (state != CaptureEndpointState.COMPLETE || !eligible.allowed) return fallback
         val modelThrough = decision.modelThroughSample ?: return fallback
