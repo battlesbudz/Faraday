@@ -236,6 +236,7 @@ object RecipeValidator {
             errors += "run_once recipes must declare a dedupe_key input"
         if (recipe.steps.isEmpty()) errors += "steps must be a non-empty list"
         val declared = inputNames.toSet() + recipe.derivedInputs.map { it.name }
+        var answerAvailable = false
         recipe.steps.forEachIndexed { index, step ->
             if (step.type !in STEP_TYPES)
                 errors += "step $index: step type '${step.type}' is not allowed (allowlist: $STEP_TYPES)"
@@ -297,7 +298,8 @@ object RecipeValidator {
                         else -> false
                     }
                     if (!nestedAllowed) errors += "step $index: repeat_until action fields are invalid"
-                    if (nested.fields.values.flatMap { PLACEHOLDER_RE.findAll(it).map { match -> match.groupValues[1] }.toList() }.any { it !in declared })
+                    if (nested.fields.values.flatMap { PLACEHOLDER_RE.findAll(it).map { match -> match.groupValues[1] }.toList() }
+                            .any { it !in declared && !(it == "answer" && answerAvailable) })
                         errors += "step $index: repeat_until action has an undeclared placeholder"
                     nested.fields["surface"]?.let { nestedSurface ->
                         if (!nestedSurface.startsWith("{") && nestedSurface != surface)
@@ -363,15 +365,18 @@ object RecipeValidator {
                     .forEach { errors += "step $index: $it" }
             }
             placeholders(step.fields.values).forEach { placeholder ->
-                if (placeholder !in declared)
+                if (placeholder !in declared && !(placeholder == "answer" && answerAvailable))
                     errors += "step $index: placeholder {$placeholder} is not a declared input"
             }
+            if (step.type == "ask_user" ||
+                (step.type == "handle_obstacle" && step.fields["strategy"] == "ask_user"))
+                answerAvailable = true
         }
         if (recipe.verify.isEmpty()) errors += "verify must be a non-empty list"
         recipe.verify.forEachIndexed { index, check ->
             if (check.type !in VERIFY_TYPES) errors += "verify $index: type '${check.type}' is not allowed"
             placeholders(listOf(check.value)).forEach { placeholder ->
-                if (placeholder !in declared)
+                if (placeholder !in declared && !(placeholder == "answer" && answerAvailable))
                     errors += "verify $index: placeholder {$placeholder} is not a declared input"
             }
         }

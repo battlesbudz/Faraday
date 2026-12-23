@@ -206,6 +206,30 @@ private fun node(
 ) = RecipeNode(text, viewId, cls, flags, bounds, actions)
 
 class RecipeEngineTest {
+    @Test fun producerAnswerPlaceholderRequiresEarlierQuestionStep() {
+        fun recipe(name: String, steps: List<RecipeStep>, inputs: List<RecipeInput> = emptyList()) = Recipe(
+            name=name, version=1, title="Answer slot", recipeClass=RecipeClass.B,
+            status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT,
+            onFailure=RecipeOnFailure.ESCALATE, approvalRequired=false, approvalPerAction=false,
+            inputs=inputs, source="imported", steps=steps,
+            verify=listOf(RecipeVerify("manual", "done")))
+        val answerToast = RecipeStep("toast", mapOf("text" to "Answer: {answer}"))
+        val ask = RecipeStep("ask_user", mapOf("question" to "Choose?"))
+        val obstacleAsk = RecipeStep("handle_obstacle", mapOf("obstacle" to "Choose?", "strategy" to "ask_user"))
+
+        assertTrue(RecipeValidator.validate(recipe("answer-after-ask", listOf(ask, answerToast))).isEmpty())
+        assertTrue(RecipeValidator.validate(recipe("answer-before-ask", listOf(answerToast, ask)))
+            .any { "placeholder {answer}" in it })
+        assertTrue(RecipeValidator.validate(recipe("answer-no-ask", listOf(answerToast)))
+            .any { "placeholder {answer}" in it })
+        assertTrue(RecipeValidator.validate(recipe("answer-after-obstacle", listOf(obstacleAsk, answerToast))).isEmpty())
+        assertTrue(RecipeValidator.validate(recipe("answer-declared", listOf(answerToast), listOf(
+            RecipeInput("answer", RecipeInputType.STRING, true, maxLength=100)))).isEmpty())
+        val verifyAnswer = recipe("answer-verify", listOf(ask)).copy(
+            verify=listOf(RecipeVerify("foreground_package", "{answer}")))
+        assertTrue(RecipeValidator.validate(verifyAnswer).isEmpty())
+    }
+
     @Test fun dragElementRequiresIdentityFieldsAndDispatchesOnlyBoundedExactNodes() = runBlocking {
         fun import(fields: String) = RecipeImport.validate(
             """{"name":"drag-target","version":1,"title":"Drag target","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"drag_element":{$fields}}],"verify":[{"manual":"done"}]}""")
