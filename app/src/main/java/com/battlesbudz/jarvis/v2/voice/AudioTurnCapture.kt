@@ -277,10 +277,10 @@ class AudioTurnCapture(
                             fusedContinueDeferred = false
                             fusedMetrics = null
                         }
-                        // Native encoder revocation follows sensitive raw VAD evidence,
-                        // while the confirmed speech clock remains tied to the smoothed
-                        // decision/corroborated transcript below.
-                        if (!decision.isSpeech && rawPossibleSpeech) {
+                        // Raw weak VAD is visible to the observer on every frame, but it
+                        // revokes a native pause only after confirmed speech has ended.
+                        // Onset confirmation and pre-speech noise cannot revoke a proposal.
+                        if (hasSpeech && audioAt > lastSpeechAt && !decision.isSpeech && rawPossibleSpeech) {
                             nativePause?.invalidate(NativePauseInvalidation.RESUMED_OR_UNCERTAIN_AUDIO)
                         }
                         var resumedAudio: ByteArray? = null
@@ -514,8 +514,10 @@ class AudioTurnCapture(
                         endpoint.cue == SmartTurnEndpointPolicy.CUE_FUSED_TRANSCRIPT_COMPLETE
                     // Smart-Turn COMPLETE binds on the ASR route or under DEADLINE;
                     // native caption captures keep their eligibility and transcript gates.
-                    val smartVerdictBinding = smartComplete &&
-                        (turnStopPolicy == TurnStopPolicy.DEADLINE || !captionOnly)
+                    val boundedDeadlineBinding = turnStopPolicy == TurnStopPolicy.DEADLINE &&
+                        endpoint.cue == SmartTurnEndpointPolicy.CUE_FUSED_CEILING && exactCollectorCoverage
+                    val smartVerdictBinding = (smartComplete &&
+                        (turnStopPolicy == TurnStopPolicy.DEADLINE || !captionOnly)) || boundedDeadlineBinding
                     if (nativeEligibility.allowed) nativeEligibleFrames++
                     if (nativeEligibility.allowed && !exactCollectorCoverage) nativeUncoveredEndpointFrames++
                     val nativeReason = if (nativeEligibility.allowed && !exactCollectorCoverage)
