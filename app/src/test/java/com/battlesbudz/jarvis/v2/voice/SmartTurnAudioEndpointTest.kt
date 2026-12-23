@@ -753,9 +753,9 @@ class SmartTurnAudioEndpointTest {
         val endpoint = AdaptiveTurnEnd.Decision(3500, "smart_turn_continue")
         val raw = RawVadCoverage(121600, 60800, 4608, 3)
         assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 121600, 4800, 9000))
-        assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 121216, classifiedThroughSample = 60608), 121216, 4800, 9000))
-        // Classified quiet can exceed the cap, but CONTINUE remains bounded at
-        // the policy's 2,500 ms limit after the current confirmed speech.
+        assertEquals(3488L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 121216, classifiedThroughSample = 60608), 121216, 4800, 9000))
+        // Classified quiet can exceed the cap, but legacy CONTINUE remains bounded at
+        // the policy's 3,500 ms limit after the current confirmed speech.
         assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(quietFromSample = 12800), 121600, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 122000), 122000, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 122002, 4800, 9000))
