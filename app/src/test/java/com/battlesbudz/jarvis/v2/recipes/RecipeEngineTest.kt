@@ -724,7 +724,7 @@ class RecipeEngineTest {
         val recipe = Recipe(name="ask-resume", version=1, title="Ask", recipeClass=RecipeClass.B,
             status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT,
             onFailure=RecipeOnFailure.ESCALATE, approvalRequired=false, approvalPerAction=false,
-            source="imported", steps=listOf(RecipeStep("ask_user", mapOf("question" to "Choose", "options" to "A; B,A")),
+            inputs=emptyList(), source="imported", steps=listOf(RecipeStep("ask_user", mapOf("question" to "Choose", "options" to "A; B,A")),
                 RecipeStep("toast", mapOf("text" to "Answer: {answer}"))), verify=listOf(RecipeVerify("manual", "done")))
         val device = FakeDevice()
         val handler = object : com.battlesbudz.jarvis.v2.capsule.RecipeProducerHandler {
@@ -745,7 +745,7 @@ class RecipeEngineTest {
         val recipe = Recipe(name="handover-resume", version=1, title="Hand over", recipeClass=RecipeClass.B,
             status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT,
             onFailure=RecipeOnFailure.ESCALATE, approvalRequired=false, approvalPerAction=false,
-            source="imported", steps=listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "Check the screen", "strategy" to "hand_to_user")),
+            inputs=emptyList(), source="imported", steps=listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "Check the screen", "strategy" to "hand_to_user")),
                 RecipeStep("toast", mapOf("text" to "Continuing after hand-back"))), verify=listOf(RecipeVerify("manual", "done")))
         fun handler(outcome: com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome) =
             object : com.battlesbudz.jarvis.v2.capsule.RecipeProducerHandler {
