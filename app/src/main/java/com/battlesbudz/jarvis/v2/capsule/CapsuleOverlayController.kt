@@ -613,7 +613,7 @@ object CapsuleOverlayController {
                         val result = when (decision) {
                             CapsuleFaradayProjection.InputDecision.SendCurrent -> p.sendCurrent(message, attachment)
                             CapsuleFaradayProjection.InputDecision.SendTargeted -> p.sendTargeted(card.conversationId.orEmpty(), message, attachment)
-                            CapsuleFaradayProjection.InputDecision.Steer -> p.steer(card.conversationId.orEmpty(), card.key, message)
+                            CapsuleFaradayProjection.InputDecision.Steer -> p.steer(card.conversationId.orEmpty(), card.run?.run?.key, message)
                             CapsuleFaradayProjection.InputDecision.SelectThenSend -> {
                                 card.conversationId?.let(p.selectConversation)
                                 p.sendCurrent(message, attachment)
@@ -826,7 +826,7 @@ object CapsuleOverlayController {
                     target == p.currentConversationId()).let { decision -> when (decision) {
                     CapsuleFaradayProjection.InputDecision.SendCurrent -> p.sendCurrent(transcript.orEmpty(), null)
                     CapsuleFaradayProjection.InputDecision.SendTargeted -> p.sendTargeted(target.orEmpty(), transcript.orEmpty(), null)
-                    CapsuleFaradayProjection.InputDecision.Steer -> p.steer(target.orEmpty(), card?.run?.key, transcript.orEmpty())
+                    CapsuleFaradayProjection.InputDecision.Steer -> p.steer(target.orEmpty(), card?.run?.run?.key, transcript.orEmpty())
                     is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
                     is CapsuleFaradayProjection.InputDecision.Error -> decision.message
                     CapsuleFaradayProjection.InputDecision.SelectThenSend -> "This conversation is not ready for a message."
