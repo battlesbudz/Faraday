@@ -552,7 +552,10 @@ class ConversationGenerationTest {
         val actions = ConversationActions(
             executor = { com.battlesbudz.jarvis.v2.actions.MobileActionExecutor { error("No Android executor") } },
             admit = { _, _ -> "group-1" },
-            execute = { executions++; com.battlesbudz.jarvis.v2.actions.ExecutionResult(true, "Opened YouTube.") },
+            execute = { _, _, _, _ ->
+                executions++
+                com.battlesbudz.jarvis.v2.actions.ExecutionResult(true, "Opened YouTube.")
+            },
             cancelUnfinished = {}, conversationId = "conversation", onActionResult = { _, _, _ -> },
             mainDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
             executionDispatcher = kotlinx.coroutines.Dispatchers.Unconfined)
