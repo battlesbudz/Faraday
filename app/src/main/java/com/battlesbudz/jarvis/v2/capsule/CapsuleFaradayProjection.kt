@@ -10,6 +10,29 @@ import com.battlesbudz.jarvis.v2.actions.describeForOverlay
 
 /** Faraday-side adapter: journal and process state become the pure capsule run model. */
 object CapsuleFaradayProjection {
+    fun withProducers(base: List<CapsuleRun>, snapshot: CapsuleProducerSnapshot): List<CapsuleRun> {
+        val producerKeys = snapshot.takeovers.map { it.runKey to it.conversationId } + snapshot.questions.map { it.runKey to it.conversationId }
+        val producerConversations = producerKeys.map { it.second }.toSet()
+        val retained = base.filterNot { run ->
+            producerKeys.any { (key, conversation) -> run.key == key && run.conversationId == conversation } ||
+                (run.key == "chat-busy" && run.conversationId in producerConversations)
+        }
+        val takeoverRuns = snapshot.takeovers.mapIndexed { index, wait ->
+            val details = listOfNotNull(wait.item, wait.amount, wait.address).filter(String::isNotBlank)
+            val message = (listOf(wait.message) + details).filter(String::isNotBlank).joinToString("\n")
+            CapsuleRun(
+            key = wait.runKey, conversationId = wait.conversationId, status = CapsuleRunStatus.WaitingTakeover,
+            stage = wait.stage, goal = wait.message, message = message, reason = wait.reason.name.lowercase(),
+            queueAhead = index, queueBehind = snapshot.takeovers.size - index - 1, startedAtMs = wait.createdAtMs,
+            takeoverPayload = wait,
+        ) }
+        val questionRuns = snapshot.questions.map { wait -> CapsuleRun(
+            key = wait.runKey, conversationId = wait.conversationId, status = CapsuleRunStatus.WaitingInput,
+            goal = wait.prompt, message = wait.prompt, prompt = wait.prompt, options = wait.options,
+            startedAtMs = wait.createdAtMs, takeoverPayload = wait,
+        ) }
+        return retained + takeoverRuns + questionRuns
+    }
     fun project(journal: ToolTaskJournal?, now: Long): List<CapsuleRun> {
         if (journal == null) return emptyList()
         val result = mutableListOf<CapsuleRun>()

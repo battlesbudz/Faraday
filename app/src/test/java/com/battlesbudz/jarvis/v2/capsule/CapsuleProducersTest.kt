@@ -1,0 +1,56 @@
+package com.battlesbudz.jarvis.v2.capsule
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class CapsuleProducersTest {
+    @Test fun takeoverQueueIsOrderedFrontOnlyAndRejectsStaleKeys() = runBlocking {
+        var now = 1L
+        val store = CapsuleProducers(clock = { now++ }, idFactory = { "wait-${now}" })
+        val first = async { store.parkTakeover("r1", "c", TakeoverReason.Payment, "Payment needs you") }
+        val second = async { store.parkTakeover("r2", "c", TakeoverReason.Physical, "Please check") }
+        while (store.snapshot.value.takeovers.size != 2) delay(1)
+        val waits = store.snapshot.value.takeovers
+        assertEquals("r1", waits[0].runKey)
+        assertEquals(Pair(0, 1), store.snapshot.value.takeoverSpot(waits[0].id))
+        assertEquals(Pair(1, 0), store.snapshot.value.takeoverSpot(waits[1].id))
+        assertFalse(store.takeOver(waits[1].id, waits[1].waitKey))
+        assertFalse(store.takeOver(waits[0].id, waits[0].waitKey + 1))
+        assertFalse(store.handBack(waits[0].id))
+        assertTrue(store.takeOver(waits[0].id, waits[0].waitKey))
+        assertFalse(store.takeOver(waits[0].id, waits[0].waitKey))
+        assertTrue(store.handBack(waits[0].id))
+        assertEquals(ProducerWaitOutcome.Resumed, first.await())
+        assertTrue(store.cancelTakeover(waits[1].id))
+        assertEquals(ProducerWaitOutcome.Cancelled, second.await())
+    }
+
+    @Test fun questionAllowsExactOptionAndFreeTextAndCancelWakesWaiter() = runBlocking {
+        val store = CapsuleProducers()
+        val question = async { store.parkQuestion("r", "c", "Choose", listOf("Yes", "No")) }
+        while (store.snapshot.value.questions.isEmpty()) delay(1)
+        val id = store.snapshot.value.questions.single().id
+        assertTrue(store.answer(id, "Yes"))
+        assertEquals("Yes", question.await())
+        val free = async { store.parkQuestion("r2", "c", "Explain", listOf("Yes")) }
+        while (store.snapshot.value.questions.isEmpty()) delay(1)
+        assertTrue(store.answer(store.snapshot.value.questions.single().id, "Because it helps"))
+        assertEquals("Because it helps", free.await())
+        val cancelled = async { store.parkQuestion("r3", "c", "Continue?") }
+        while (store.snapshot.value.questions.isEmpty()) delay(1)
+        assertTrue(store.cancelQuestion(store.snapshot.value.questions.single().id))
+        assertNull(cancelled.await())
+    }
+
+    @Test fun cancellationRemovesParkedWait() = runBlocking {
+        val store = CapsuleProducers()
+        val waiting = async { store.parkTakeover("r", "c", TakeoverReason.Password, "Password step") }
+        while (store.snapshot.value.takeovers.isEmpty()) delay(1)
+        waiting.cancelAndJoin()
+        assertTrue(store.snapshot.value.takeovers.isEmpty())
+    }
+}

@@ -99,6 +99,12 @@ class MainActivity : ComponentActivity() {
                 activityVisible = capsuleActivityVisible,
                 serviceAvailable = capsuleServiceAvailable,
                 operatedRun = com.battlesbudz.jarvis.v2.display.OperatedRunWatch.state,
+                producers = runtime.capsuleProducers.snapshot,
+                takeOver = runtime.capsuleProducers::takeOver,
+                handBack = runtime.capsuleProducers::handBack,
+                cancelTakeover = runtime.capsuleProducers::cancelTakeover,
+                answer = runtime.capsuleProducers::answer,
+                cancelQuestion = runtime.capsuleProducers::cancelQuestion,
                 agentActivity = runtime.agentActivity,
                 currentConversationId = { runtime.conversationHistory.current.value.id },
                 sendCurrent = { text, attachment ->

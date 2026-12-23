@@ -158,9 +158,13 @@ class RecipeExecutor(
     private val evidenceSink: (String) -> Unit = {},
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
     private val registry: List<Recipe> = RecipeRegistry.all,
+    private val producerHandler: com.battlesbudz.jarvis.v2.capsule.RecipeProducerHandler? = null,
+    private val conversationId: () -> String = { "" },
 ) {
     private val evidence = mutableListOf<String>()
+    private val sensitiveEvidenceValues = mutableSetOf<String>()
     private var contentOutcome = false
+    private val producerRunKey = "recipe:${java.util.UUID.randomUUID()}"
 
     internal companion object {
         /** Imported step dispatch cases; kept equal to the validator and import boundary sets. */
@@ -191,8 +195,9 @@ class RecipeExecutor(
     }
 
     private fun log(line: String) {
-        evidence += line
-        evidenceSink("Recipe $line")
+        val safe = sensitiveEvidenceValues.filter(String::isNotEmpty).fold(line) { value, secret -> value.replace(secret, "[redacted]") }
+        evidence += safe
+        evidenceSink("Recipe $safe")
     }
 
     private fun validGesture(paths:String, duration:Long):Boolean = duration in 50..5000 && paths.split(';').let { strokes -> strokes.size in 1..5 && strokes.all { s -> s.split('>').let { pts -> pts.size in 2..50 && pts.all { p -> p.split(',').let { xy -> xy.size==2 && xy.all { it.toDoubleOrNull()?.let { n -> n in 0.0..100.0 }==true } } } } } }
@@ -200,6 +205,7 @@ class RecipeExecutor(
 
     suspend fun run(name: String, slots: Map<String, String>): RecipeRunResult {
         evidence.clear()
+        sensitiveEvidenceValues.clear()
         device.onRecipeStarting()
         contentOutcome = false
         val recipe = registry.firstOrNull { it.name == name }
@@ -299,7 +305,7 @@ class RecipeExecutor(
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
         var terminalFileOutcome: RecipeOutcome? = null
-        val slots = values + derived
+        val slots = (values + derived).toMutableMap()
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
             .replace(value) { slots[it.groupValues[1]] ?: "" }
         for ((index, step) in recipe.steps.withIndex()) {
@@ -313,7 +319,13 @@ class RecipeExecutor(
                     if (options != null && !ControlVerbs.validText(options))
                         return RecipeOutcome.Blocked("ask_user options must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
                     log("imported_step=$index ask_user question_length=${question.length}")
-                    return RecipeOutcome.Blocked(ControlVerbs.askUserMessage(question, options))
+                    val handler = producerHandler ?: return RecipeOutcome.Blocked(ControlVerbs.askUserMessage(question, options))
+                    val answer = handler.ask(producerRunKey, conversationId(), question, ControlVerbs.optionButtons(options))
+                        ?: return RecipeOutcome.Declined("You stopped this recipe while it was waiting for an answer.")
+                    slots["answer"] = answer
+                    sensitiveEvidenceValues += answer
+                    log("imported_step=$index ask_user resumed answer_length=${answer.length}")
+                    continue
                 }
                 "handle_obstacle" -> {
                     val obstacle = fields["obstacle"].orEmpty()
@@ -323,8 +335,24 @@ class RecipeExecutor(
                     if (!ControlVerbs.validStrategy(strategy))
                         return RecipeOutcome.Blocked("handle_obstacle strategy must be ask_user, hand_to_user, or end_not_done.")
                     log("imported_step=$index handle_obstacle strategy=$strategy obstacle_length=${obstacle.length}")
-                    return if (strategy == "end_not_done") RecipeOutcome.Failed(ControlVerbs.handleObstacleMessage(obstacle, strategy))
-                    else RecipeOutcome.Blocked(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                    if (strategy == "end_not_done") return RecipeOutcome.Failed(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                    if (producerHandler == null) return RecipeOutcome.Blocked(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                    if (strategy == "ask_user") {
+                        val answer = producerHandler.ask(producerRunKey, conversationId(),
+                            ControlVerbs.handleObstacleMessage(obstacle, strategy), emptyList())
+                            ?: return RecipeOutcome.Declined("You stopped this recipe while it was waiting for an answer.")
+                        slots["answer"] = answer
+                        sensitiveEvidenceValues += answer
+                        log("imported_step=$index handle_obstacle resumed answer_length=${answer.length}")
+                    } else {
+                        val outcome = producerHandler.handOver(producerRunKey, conversationId(),
+                            com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Decision,
+                            ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                        if (outcome == com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Cancelled)
+                            return RecipeOutcome.Declined("You stopped this recipe while it was handed over.")
+                        log("imported_step=$index handle_obstacle handed_back")
+                    }
+                    continue
                 }
                 "end_not_done" -> {
                     val reason = fields["reason"].orEmpty()

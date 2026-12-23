@@ -30,6 +30,14 @@ object ControlVerbs {
     fun validText(value: String): Boolean = value.isNotBlank() && value.length <= MAX_LENGTH
     fun validStrategy(value: String): Boolean = value in STRATEGIES
 
+    /** Button labels are exact answer values; cap keeps a malformed import from flooding the card. */
+    fun optionButtons(value: String?, limit: Int = 8): List<String> = value.orEmpty()
+        .split(Regex("[\\n;,]"))
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .distinct()
+        .take(limit.coerceAtLeast(0))
+
     fun askUserMessage(question: String, options: String?): String =
         "Needs your decision: $question" + if (!options.isNullOrBlank()) "\nOptions: $options" else ""
 

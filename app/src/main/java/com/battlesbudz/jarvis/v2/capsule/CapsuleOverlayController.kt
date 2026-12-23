@@ -42,6 +42,12 @@ data class CapsuleOverlayPorts(
     val activityVisible: StateFlow<Boolean>,
     val serviceAvailable: StateFlow<Boolean>,
     val operatedRun: StateFlow<com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State?>,
+    val producers: StateFlow<CapsuleProducerSnapshot>,
+    val takeOver: (String, Long) -> Boolean,
+    val handBack: (String) -> Boolean,
+    val cancelTakeover: (String) -> Boolean,
+    val answer: (String, String) -> Boolean,
+    val cancelQuestion: (String) -> Boolean,
     val agentActivity: StateFlow<com.battlesbudz.jarvis.v2.presentation.AgentActivitySnapshot?>,
     val currentConversationId: () -> String,
     val sendCurrent: (String, com.battlesbudz.jarvis.v2.chat.ChatAttachment?) -> String?,
@@ -67,6 +73,7 @@ object CapsuleOverlayController {
     private var collector: Job? = null
     private var manager: WindowManager? = null
     private var dockWindow: View? = null
+    private var handedOverWindow: View? = null
     private var cardWindow: View? = null
     private var dockParams: WindowManager.LayoutParams? = null
     private var cardParams: WindowManager.LayoutParams? = null
@@ -112,7 +119,7 @@ object CapsuleOverlayController {
         registerScreenReceiver(context.applicationContext)
         collector = scope?.launch {
             merge(ports.journal.map { Unit }, ports.busy.map { Unit }, ports.activityVisible.map { Unit },
-                ports.serviceAvailable.map { Unit }, ports.operatedRun.map { Unit }, ports.agentActivity.map { Unit }, ports.thread.map { Unit })
+                ports.serviceAvailable.map { Unit }, ports.operatedRun.map { Unit }, ports.producers.map { Unit }, ports.agentActivity.map { Unit }, ports.thread.map { Unit })
                 .collect { refresh() }
         }
         refresh()
@@ -125,6 +132,7 @@ object CapsuleOverlayController {
         runCatching { screenReceiver?.let { context?.unregisterReceiver(it) } }
         screenReceiver = null
         removeAll()
+        remove(handedOverWindow); handedOverWindow = null
         ports = null
         context = null
     }
@@ -137,7 +145,7 @@ object CapsuleOverlayController {
             !isScreenInteractive || !p.serviceAvailable.value || !CapsuleSettings.overlayAllowed(ctx)) {
             removeAll(); return
         }
-        val runs = CapsuleFaradayProjection.project(p.journal.value, System.currentTimeMillis()).toMutableList()
+        val runs = CapsuleFaradayProjection.withProducers(CapsuleFaradayProjection.project(p.journal.value, System.currentTimeMillis()), p.producers.value).toMutableList()
         p.operatedRun.value?.let { operated -> runs += CapsuleRun(
             key = "operated:${operated.startedAtMs}", conversationId = p.currentConversationId(),
             status = if (operated.stopRequested) CapsuleRunStatus.Held else CapsuleRunStatus.Running,
@@ -164,13 +172,47 @@ object CapsuleOverlayController {
             ports?.finishVoice(); voiceJob?.cancel(); endVoice()
         }
         try {
-            ensureDock(ctx)
-            updateDock(shown)
+            if (shown.kind == CapsuleKind.HandedOver) {
+                if (cardOpen) { remove(cardWindow); cardWindow = null; cardOpen = false }
+                remove(dockWindow); dockWindow = null; dockParams = null
+                showHandedOverBar(ctx)
+            } else {
+                remove(handedOverWindow); handedOverWindow = null
+                ensureDock(ctx)
+                updateDock(shown)
+            }
             if (cardOpen) updateCard(ctx)
         } catch (_: RuntimeException) {
             failureLatched = true
             removeAll()
         }
+    }
+
+    private fun showHandedOverBar(ctx: Context) {
+        if (handedOverWindow != null) return
+        val p = ports ?: return
+        val wait = p.producers.value.takeovers.firstOrNull { it.stage == TakeoverStage.HandedOver } ?: return
+        val bar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6))
+            background = shape(0xf2212126.toInt(), 18)
+        }
+        val label = TextView(ctx).apply {
+            text = "You’re in control · ${wait.message}"
+            textSize = 13f; setTextColor(-1); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        bar.addView(label, LinearLayout.LayoutParams(0, dp(ctx, 36), 1f))
+        button(ctx, "Stop", "capsule-bar-stop") { p.cancelTakeover(wait.id); refresh() }.also(bar::addView)
+        button(ctx, "Hand back", "capsule-bar-hand-back") { p.handBack(wait.id); refresh() }.also(bar::addView)
+        val params = WindowManager.LayoutParams(
+            (ctx.resources.displayMetrics.widthPixels - dp(ctx, 32)).coerceAtLeast(dp(ctx, 200)), dp(ctx, 48),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = dp(ctx, 32) }
+        manager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        runCatching { manager?.addView(bar, params); handedOverWindow = bar }
+            .onFailure { failureLatched = true }
     }
 
     private fun ensureDock(ctx: Context) {
@@ -395,7 +437,7 @@ object CapsuleOverlayController {
 
     private fun fillCard(ctx: Context, root: LinearLayout) {
         val p = ports ?: return
-        val runs = CapsuleFaradayProjection.project(p.journal.value, System.currentTimeMillis())
+        val runs = CapsuleFaradayProjection.withProducers(CapsuleFaradayProjection.project(p.journal.value, System.currentTimeMillis()), p.producers.value)
         val idle = runs.isEmpty()
         val recent = p.recentThreads().firstOrNull { it.id != p.currentConversationId() }
         val target = CapsuleIdle.select(
@@ -488,17 +530,21 @@ object CapsuleOverlayController {
         if (card.content == CapsuleContentKind.Question) {
             card.options.forEachIndexed { index, option ->
                 button(ctx, option, "capsule-answer-$index") {
-                    val decision = CapsuleFaradayProjection.routeInput(CapsuleInputKind.Answer, p.busy.value,
-                        card.conversationId == p.currentConversationId())
-                    val response = if (decision == CapsuleFaradayProjection.InputDecision.SendCurrent) p.sendCurrent(option, null)
-                    else when (decision) {
-                        is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
-                        is CapsuleFaradayProjection.InputDecision.Error -> decision.message
-                        else -> "This conversation is not ready for a reply."
-                    }
-                    if (response == null) collapse() else body?.text = response
+                    (selectedCardRun?.takeoverPayload as? QuestionWait)?.let { if (p.answer(it.id, option)) collapse() }
                 }.also(actions::addView)
             }
+        }
+        (selectedCardRun?.takeoverPayload as? TakeoverWait)?.let { wait ->
+            if (wait.stage == TakeoverStage.Waiting) {
+                if (wait.queueAhead == 0) button(ctx, "Take over", "capsule-takeover") { p.takeOver(wait.id, wait.waitKey); refresh() }.also(actions::addView)
+                button(ctx, "Stop", "capsule-stop-wait") { p.cancelTakeover(wait.id); refresh() }.also(actions::addView)
+            } else {
+                button(ctx, "Hand back", "capsule-hand-back") { p.handBack(wait.id); refresh() }.also(actions::addView)
+                button(ctx, "Stop", "capsule-stop-wait") { p.cancelTakeover(wait.id); refresh() }.also(actions::addView)
+            }
+        }
+        (selectedCardRun?.takeoverPayload as? QuestionWait)?.let { wait ->
+            button(ctx, "Stop", "capsule-stop-question") { p.cancelQuestion(wait.id); refresh() }.also(actions::addView)
         }
         val stoppable = selectedCardRun?.exchange is com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State ||
             selectedCardRun?.exchange is com.battlesbudz.jarvis.v2.actions.ToolTaskGroup
@@ -526,21 +572,27 @@ object CapsuleOverlayController {
                 field.requestFocus()
                 setCardFocusable(true)
             }
-            button(ctx, "Send", "capsule-send") {
-                val decision = CapsuleFaradayProjection.routeInput(inputKind, p.busy.value,
-                    card.conversationId == p.currentConversationId())
+            val questionWait = selectedCardRun?.takeoverPayload as? QuestionWait
+            button(ctx, if (questionWait != null) "Answer" else "Send",
+                if (questionWait != null) "capsule-answer-free-text" else "capsule-send") {
                 val message = field.text.toString().trim()
                 if (message.isNotEmpty()) {
-                    val result = when (decision) {
-                        CapsuleFaradayProjection.InputDecision.SendCurrent -> p.sendCurrent(message, attachment)
-                        CapsuleFaradayProjection.InputDecision.SelectThenSend -> {
-                            card.conversationId?.let(p.selectConversation)
-                            p.sendCurrent(message, attachment)
+                    if (questionWait != null) {
+                        if (p.answer(questionWait.id, message)) { field.text.clear(); collapse() }
+                    } else {
+                        val decision = CapsuleFaradayProjection.routeInput(inputKind, p.busy.value,
+                            card.conversationId == p.currentConversationId())
+                        val result = when (decision) {
+                            CapsuleFaradayProjection.InputDecision.SendCurrent -> p.sendCurrent(message, attachment)
+                            CapsuleFaradayProjection.InputDecision.SelectThenSend -> {
+                                card.conversationId?.let(p.selectConversation)
+                                p.sendCurrent(message, attachment)
+                            }
+                            is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
+                            is CapsuleFaradayProjection.InputDecision.Error -> decision.message
                         }
-                        is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
-                        is CapsuleFaradayProjection.InputDecision.Error -> decision.message
+                        if (result == null) { attachment = null; collapse() } else body?.text = result
                     }
-                    if (result == null) { attachment = null; collapse() } else body?.text = result
                 }
             }.also(actions::addView)
             button(ctx, "Add screen", "capsule-camera") {
@@ -837,7 +889,8 @@ object CapsuleOverlayController {
         ports?.finishVoice(); voiceJob?.cancel(); voiceJob = null; voiceStarted = false
         remove(voicePanel); voicePanel = null; remove(voiceDim); voiceDim = null
         noteJob?.cancel(); noteJob = null; noteWindow?.let(::remove); noteWindow = null
-        remove(cardWindow); cardWindow = null; remove(dockWindow); dockWindow = null; manager = null; cardOpen = false
+        remove(cardWindow); cardWindow = null; remove(dockWindow); dockWindow = null
+        remove(handedOverWindow); handedOverWindow = null; manager = null; cardOpen = false
         cardParams = null; dockParams = null; displayedView = null
         clearAttachment()
     }

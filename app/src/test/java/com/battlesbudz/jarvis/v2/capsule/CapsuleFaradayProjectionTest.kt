@@ -11,6 +11,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CapsuleFaradayProjectionTest {
+    @Test fun producerWaitsProjectQueuePromptOptionsAndReplaceMatchingJournalRun() {
+        val first = TakeoverWait("t1", "same", "conv", TakeoverReason.Payment, "Review this step", stage = TakeoverStage.Waiting, createdAtMs = 1, waitKey = 7)
+        val second = TakeoverWait("t2", "later", "conv", TakeoverReason.Physical, "Check this step", createdAtMs = 2, waitKey = 8)
+        val question = QuestionWait("q", "ask", "conv", "Which option?", listOf("A", "B"), 3)
+        val merged = CapsuleFaradayProjection.withProducers(
+            listOf(CapsuleRun("same", "conv", CapsuleRunStatus.Running), CapsuleRun("other", "conv", CapsuleRunStatus.Running)),
+            CapsuleProducerSnapshot(listOf(first, second), listOf(question)))
+        assertEquals(4, merged.size)
+        val waiting = merged.first { it.key == "same" }
+        assertEquals(CapsuleRunStatus.WaitingTakeover, waiting.status)
+        assertEquals(0, waiting.queueAhead); assertEquals(1, waiting.queueBehind)
+        val input = merged.single { it.key == "ask" }
+        assertEquals("Which option?", input.prompt); assertEquals(listOf("A", "B"), input.options)
+    }
     private fun journal(state: ToolTaskState): ToolTaskJournal {
         val group = ToolTaskGroup("group", "conversation", "Open Settings", listOf("attempt"), 100, 100_000)
         val attempt = ToolTaskAttempt("attempt", 2, state, ActionRequest("open_app", mapOf("app" to "Settings")),

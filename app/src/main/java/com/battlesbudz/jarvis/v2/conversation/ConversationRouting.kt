@@ -109,7 +109,8 @@ internal class ConversationRouting(
     private val savePhoneStatus: (PhoneActionStatus) -> Unit,
     private val diagnostics: ConversationDiagnostics,
     private val frontDoor: suspend (current: String, previousUser: String?) -> FrontDoorVerdict? = { _, _ -> null },
-    private val operatedTask: suspend (OperatedTaskRequest, conversationId: String) -> OperatedTaskOutcome? = { _, _ -> null }
+    private val operatedTask: suspend (OperatedTaskRequest, conversationId: String) -> OperatedTaskOutcome? = { _, _ -> null },
+    private val handOverBlockedAction: suspend (ActionTurnPlan.Step, String) -> Boolean = { _, _ -> false },
 ) {
     /** Null means this stage already published a terminal shortcut/rejection. */
     suspend fun route(request: ConversationTurnRequest, reply: ConversationReply,
@@ -200,7 +201,10 @@ internal class ConversationRouting(
         }
         if (policyBlockedStep != null) {
             rejectPlan("action_policy_rejected")
-            postFinish(ActionControlPolicy.admissionBlockReason(policyBlockedStep.request).orEmpty())
+            val message = ActionControlPolicy.admissionBlockReason(policyBlockedStep.request).orEmpty()
+            val resumed = handOverBlockedAction(policyBlockedStep, request.conversationId)
+            postFinish(if (resumed) "You handled that step. I did not enter payment or password details, and the blocked action was not run. Tell me what you’d like to do next."
+                else message)
             return null
         }
         if (request.frozenVoiceFinal && guardedFrozenVoicePlan != null &&

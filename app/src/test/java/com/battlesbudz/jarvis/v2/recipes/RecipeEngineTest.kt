@@ -720,6 +720,52 @@ class RecipeEngineTest {
         assertTrue(RecipeValidator.validate(invalidStrategy).any { "handle_obstacle strategy" in it })
     }
 
+    @Test fun producerQuestionResumesInOrderAndExpandsAnswer() = runBlocking {
+        val recipe = Recipe(name="ask-resume", version=1, title="Ask", recipeClass=RecipeClass.B,
+            status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT,
+            onFailure=RecipeOnFailure.ESCALATE, approvalRequired=false, approvalPerAction=false,
+            source="imported", steps=listOf(RecipeStep("ask_user", mapOf("question" to "Choose", "options" to "A; B,A")),
+                RecipeStep("toast", mapOf("text" to "Answer: {answer}"))), verify=listOf(RecipeVerify("manual", "done")))
+        val device = FakeDevice()
+        val handler = object : com.battlesbudz.jarvis.v2.capsule.RecipeProducerHandler {
+            override suspend fun ask(runKey: String, conversationId: String, prompt: String, options: List<String>): String? {
+                assertEquals("Choose", prompt); assertEquals(listOf("A", "B"), options); return "B"
+            }
+            override suspend fun handOver(runKey: String, conversationId: String,
+                reason: com.battlesbudz.jarvis.v2.capsule.TakeoverReason, message: String) =
+                com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Resumed
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe), producerHandler = handler).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Verified)
+        assertEquals(listOf("Answer: B"), device.toasts)
+        assertFalse(result.evidence.any { "Answer: B" in it || "Choose" in it })
+    }
+
+    @Test fun handToUserResumesNextStepAndCancellationEndsHonestly() = runBlocking {
+        val recipe = Recipe(name="handover-resume", version=1, title="Hand over", recipeClass=RecipeClass.B,
+            status=RecipeStatus.DRAFT, idempotency=RecipeIdempotency.SAFE_TO_REPEAT,
+            onFailure=RecipeOnFailure.ESCALATE, approvalRequired=false, approvalPerAction=false,
+            source="imported", steps=listOf(RecipeStep("handle_obstacle", mapOf("obstacle" to "Check the screen", "strategy" to "hand_to_user")),
+                RecipeStep("toast", mapOf("text" to "Continuing after hand-back"))), verify=listOf(RecipeVerify("manual", "done")))
+        fun handler(outcome: com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome) =
+            object : com.battlesbudz.jarvis.v2.capsule.RecipeProducerHandler {
+                override suspend fun ask(runKey: String, conversationId: String, prompt: String, options: List<String>) = null
+                override suspend fun handOver(runKey: String, conversationId: String,
+                    reason: com.battlesbudz.jarvis.v2.capsule.TakeoverReason, message: String) = outcome
+            }
+        val device = FakeDevice()
+        val resumed = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe),
+            producerHandler = handler(com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Resumed)).run(recipe.name, emptyMap())
+        assertTrue(resumed.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf("Continuing after hand-back"), device.toasts)
+        val cancelledDevice = FakeDevice()
+        val cancelled = RecipeExecutor(cancelledDevice, sleeper = {}, registry = listOf(recipe),
+            producerHandler = handler(com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Cancelled)).run(recipe.name, emptyMap())
+        assertTrue(cancelled.outcome is RecipeOutcome.Declined)
+        assertTrue(cancelled.outcome.message.contains("stopped"))
+        assertTrue(cancelledDevice.toasts.isEmpty())
+    }
+
     @Test fun writeClassStepsRequireClassCAndExactApproval() = runBlocking {
         fun recipe(type: String, fields: Map<String, String>, cls: RecipeClass = RecipeClass.C, approve: Boolean = true) = Recipe(
             name="file-action", version=1, title="File action", recipeClass=cls, status=RecipeStatus.DRAFT,

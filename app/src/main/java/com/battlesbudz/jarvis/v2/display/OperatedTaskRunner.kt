@@ -48,7 +48,8 @@ class OperatedTaskRunner(
 
     override fun pause(taskId: String) { if (activeTaskId == taskId) { pausedAt = clock(); paused = true } }
     override fun stop(taskId: String) { if (activeTaskId == taskId) stopFact = "Task stopped." }
-    override fun handBack(taskId: String) { if (activeTaskId == taskId) stopFact = "Task handed back." }
+    /** The user is returning control to automation; awaitControl resumes at the next checkpoint. */
+    override fun handBack(taskId: String) { resume(taskId) }
     fun resume(taskId: String) { if (activeTaskId == taskId) {
         pausedAt?.let { pausedTotal += (clock() - it).coerceAtLeast(0) }; pausedAt = null; paused = false
     } }

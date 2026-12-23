@@ -98,6 +98,7 @@ import kotlinx.coroutines.sync.withLock
 /** Application-context runtime. The foreground service owns voice execution; UI only observes. */
 internal class JarvisRuntime private constructor(context: android.content.Context) : android.content.ContextWrapper(context),
     com.battlesbudz.jarvis.v2.actions.ReminderScheduling {
+    internal val capsuleProducers = com.battlesbudz.jarvis.v2.capsule.CapsuleProducers()
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private data class HeldOperatedRecipe(
@@ -641,7 +642,9 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             )
             val executor = com.battlesbudz.jarvis.v2.recipes.RecipeExecutor(
                 device = session, approvals = recipeApprovalGate(), dedupe = recipeDedupeStore,
-                evidenceSink = diagnosticRecorder::recordImportant, registry = registry)
+                evidenceSink = diagnosticRecorder::recordImportant, registry = registry,
+                producerHandler = com.battlesbudz.jarvis.v2.capsule.StoreRecipeProducerHandler(capsuleProducers),
+                conversationId = { conversationHistory.current.value.id })
             val watch = com.battlesbudz.jarvis.v2.display.OperatedRunWatch
             watch.publish(com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State(
                 recipeName, appLabel, -1, null, startMs, false))
@@ -652,7 +655,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                     diagnosticRecorder.recordImportant("OperatedTask pause_noop taskId=$taskId")
                 }
                 override fun handBack(taskId: String) {
-                    diagnosticRecorder.recordImportant("OperatedTask hand_back_noop taskId=$taskId")
+                    if (!capsuleProducers.handBackFront()) diagnosticRecorder.recordImportant("OperatedTask hand_back_noop taskId=$taskId")
                 }
                 override fun stop(taskId: String) { watch.requestStop() }
             }
@@ -865,7 +868,9 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             approvals = recipeApprovalGate(),
             dedupe = recipeDedupeStore,
             evidenceSink = diagnosticRecorder::recordImportant,
-            registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()))
+            registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()),
+            producerHandler = com.battlesbudz.jarvis.v2.capsule.StoreRecipeProducerHandler(capsuleProducers),
+            conversationId = { conversationHistory.current.value.id })
         return try {
             kotlinx.coroutines.runBlocking { executor.run(recipeName, slots) }
         } finally {
@@ -1519,7 +1524,17 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             ConversationRouting(history, turnOrchestrator, models, { lastPhoneActionStatus },
                 { lastPhoneActionStatus = it }, diagnostics,
                 frontDoor = { current, previous -> frontDoorClassifier.classify(current, previous) },
-                operatedTask = { request, conversationId -> runOperatedTask(request, conversationId) }),
+                operatedTask = { request, conversationId -> runOperatedTask(request, conversationId) },
+                handOverBlockedAction = { step, conversationId ->
+                    val policy = com.battlesbudz.jarvis.v2.actions.ActionControlPolicy
+                    val reason = if (policy.actionClass(step.request) == com.battlesbudz.jarvis.v2.actions.ActionControlPolicy.ActionClass.PAYMENT)
+                        com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Payment
+                    else com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Password
+                    capsuleProducers.parkTakeover(
+                        runKey = "conversation:${conversationId}:${System.nanoTime()}", conversationId = conversationId,
+                        reason = reason, message = policy.admissionBlockReason(step.request).orEmpty()) ==
+                        com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Resumed
+                }),
             ConversationContextPreparation(history, memory, turnOrchestrator, models, references, diagnostics),
             ConversationGeneration(models, references, promptBuilder, { uri ->
                 openConversationAttachment(
