@@ -5,6 +5,7 @@ import java.util.concurrent.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.yield
+import org.json.JSONObject
 
 /** Shared bounded coordinator for production and deterministic JVM tests. */
 class ActionTurnRunner(
@@ -134,6 +135,23 @@ class ActionTurnRunner(
             left.arguments["at_ms"] == right.arguments["at_ms"]
         "post_notification" -> left.arguments["title"] == right.arguments["title"] &&
             left.arguments["text"] == right.arguments["text"]
+        "run_recipe" -> {
+            fun slots(request: ActionRequest): Map<String, String>? {
+                if (request.arguments.keys != setOf("recipe", "slots")) return null
+                val json = runCatching { JSONObject(request.arguments.getValue("slots")) }.getOrNull() ?: return null
+                val values = linkedMapOf<String, String>()
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = json.opt(key)
+                    if (value !is String) return null
+                    values[key] = value
+                }
+                return values
+            }
+            left.arguments["recipe"] == right.arguments["recipe"] &&
+                left.arguments["recipe"] != null && slots(left) != null && slots(left) == slots(right)
+        }
         else -> false
     }
 

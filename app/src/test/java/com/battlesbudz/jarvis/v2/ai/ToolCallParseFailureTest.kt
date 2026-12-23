@@ -101,4 +101,38 @@ class ToolCallParseFailureTest {
         assertNull(MalformedToolCallSalvage.parse("open_app{app:<|\"|>Facebook<|\"|>}"))
         assertNull(MalformedToolCallSalvage.salvage(RuntimeException("no parse marker here")))
     }
+
+    @Test fun harnessRepairsObservedYoutubeDuplicateAndSdkSuffix() {
+        val error = RuntimeException("Failed to parse tool calls from code block: call:open_app{app:<|\"|>YouTube<|\"|>YouTube<|\"|>} | full response: malformed")
+        val result = ToolCallHarness.repair(error) as ToolCallHarness.Result.Repaired
+        assertEquals("YouTube", JSONObject(result.call.arguments).getString("app"))
+        assertTrue(result.repairs.any { it.contains("duplicated") })
+        assertTrue(result.repairs.any { it.contains("trailing text") })
+    }
+
+    @Test fun harnessRepairsBracesQuotesCommaAndWhitespace() {
+        val braces = ToolCallHarness.repair("call:open_app{app:<|\"|>You{Tube}<|\"|>}") as ToolCallHarness.Result.Repaired
+        assertEquals("You{Tube}", JSONObject(braces.call.arguments).getString("app"))
+        val quoted = ToolCallHarness.repair("call:open_app { app : \"YouTube\", }") as ToolCallHarness.Result.Repaired
+        assertEquals("YouTube", JSONObject(quoted.call.arguments).getString("app"))
+        assertTrue(quoted.repairs.any { it.contains("double-quoted") })
+        assertTrue(quoted.repairs.any { it.contains("trailing comma") })
+        assertTrue(quoted.repairs.any { it.contains("whitespace") })
+    }
+
+    @Test fun harnessRejectsSecondTruncatedDuplicateAndDifferentDuplicate() {
+        listOf(
+            "call:open_app{app:<|\"|>YouTube<|\"|>} call:read_battery{}",
+            "call:open_app{app:<|\"|>YouTube",
+            "call:open_app{app:<|\"|>YouTube<|\"|>, app:<|\"|>YouTube<|\"|>}",
+            "call:open_app{app:<|\"|>YouTube<|\"|>Twitter<|\"|>}"
+        ).forEach { assertTrue((ToolCallHarness.repair(it) as ToolCallHarness.Result.Rejected).reason.contains("so nothing ran")) }
+    }
+
+    @Test fun harnessValidatorRejectsUnknownAndInvalidSchemaCalls() {
+        val call = ToolCall("send_message", "{}")
+        val rejected = ToolCallHarness.validate(call) { false } as ToolCallHarness.Result.Rejected
+        assertTrue(rejected.reason.contains("send_message"))
+        assertTrue((ToolCallHarness.validate(call) { true }) is ToolCallHarness.Result.Repaired)
+    }
 }

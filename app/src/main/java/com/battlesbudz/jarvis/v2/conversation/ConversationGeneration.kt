@@ -904,7 +904,8 @@ internal class ConversationGeneration(
         // M7: recovery resets the shared native conversation; a superseded
         // turn must never run it against its replacement's session.
         turnOwnership?.checkCurrent()
-        val salvaged = com.battlesbudz.jarvis.v2.ai.MalformedToolCallSalvage.salvage(error)
+        val harnessResult = com.battlesbudz.jarvis.v2.ai.ToolCallHarness.repair(error)
+        val salvaged = (harnessResult as? com.battlesbudz.jarvis.v2.ai.ToolCallHarness.Result.Repaired)?.call
         val request = salvaged?.let { NativeActionDecoder.decodeStrict(it) }
         val voiceGuardPassed = request != null && recognizedText.isNotBlank() &&
             (request.name == "run_in_sandbox" || FinalVoiceToolGuard.allows(recognizedText, request.name, request.arguments))
@@ -913,6 +914,9 @@ internal class ConversationGeneration(
             diagnostics.summary("Tool call parse failure salvage validation app=$app strictSchema=${request != null} voiceGuard=$voiceGuardPassed")
         }
         if (salvaged != null && request != null && voiceGuardPassed) {
+            val recipePick = com.battlesbudz.jarvis.v2.recipes.KnownTaskRecipeRouter.fromToolCall(
+                salvaged.name, request.arguments)
+            recipePick?.let { diagnostics.summary("Known task recipe pick=${it.recipe} slotKeys=${it.slots.keys.sorted()}") }
             if (routedPlanSteps >= 2) {
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
                     "policy=regenerate_with_no_call_correction reason=multi_step_plan_tool_results_need_call_context")
@@ -931,8 +935,11 @@ internal class ConversationGeneration(
                 return GenerationResult("", -1L, null, toolCalls = listOf(salvaged))
             }
         }
-        diagnostics.summary("Tool call parse failure discarded call=${salvaged?.name ?: "unparseable"} " +
-            "policy=regenerate_with_no_call_correction")
+        val rejection = (harnessResult as? com.battlesbudz.jarvis.v2.ai.ToolCallHarness.Result.Rejected)?.reason
+            ?: if (salvaged != null && request == null) "The tool call for ${salvaged.name} had unsupported arguments, so nothing ran."
+            else if (salvaged != null && !voiceGuardPassed) "The tool call for ${salvaged.name} did not match the spoken request, so nothing ran."
+            else "The tool call could not be read, so nothing ran."
+        diagnostics.summary("Tool call parse failure discarded reason=$rejection policy=regenerate_with_no_call_correction")
         modelSession.resetForRetry(engine, input.certifiedMode, "tool_parse_failure_retry", input.certifiedToolFolder)
         // The salvaged multi-step call is evidence of malformed output only;
         // it is never executed or passed back to the model. The no-call
