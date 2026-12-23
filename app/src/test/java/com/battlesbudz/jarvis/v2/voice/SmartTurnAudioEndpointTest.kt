@@ -198,15 +198,15 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun repeatedIncompleteHas2500msBoundAndOnlyOneRefresh() = runBlocking<Unit> {
+    @Test fun repeatedIncompleteHas3500msBoundAndOnlyOneRefresh() = runBlocking<Unit> {
         val r = Rig(this, fixed = 650)
         try {
             r.startPause(); r.result(.5f, 765) // Upstream strict >0.5: equal remains incomplete.
             while (r.samples / 16 < 1200) r.emit(.01f)
             eventually { r.backend.calls.get() == 2 }; r.result(.1f, 1265)
-            while (r.samples / 16 < 2900) r.emit(.01f)
+            while (r.samples / 16 < 3900) r.emit(.01f)
             assertNull(r.capture.endpointDecisionAtNs); assertEquals(2, r.backend.calls.get())
-            r.emit(.01f); r.completeWav(); assertEquals(3_000_000_000L, r.capture.endpointDecisionAtNs)
+            r.emit(.01f); r.completeWav(); assertEquals(4_000_000_000L, r.capture.endpointDecisionAtNs)
         } finally { r.close() }
     }
 
@@ -669,7 +669,7 @@ class SmartTurnAudioEndpointTest {
             r.captureTimeGapMs = 5000
             r.emit(.01f)
             assertNull(r.capture.endpointDecisionAtNs) // 5,500ms elapsed, only 500ms quiet captured.
-            while (r.samples / 16 < 2900) r.emit(.01f)
+            while (r.samples / 16 < 3900) r.emit(.01f)
             assertNull(r.capture.endpointDecisionAtNs) // A partial raw frame is not classified quiet.
             r.emit(.01f); r.completeWav()
             assertEquals(9_000_000_000L, r.capture.endpointDecisionAtNs)
@@ -715,15 +715,15 @@ class SmartTurnAudioEndpointTest {
                 while (r.capture.endpointDecisionAtNs == null && reads++ < 45) r.emit(.01f)
                 r.completeWav()
                 val speechEnd = speechReads * 100L
-                val expectedEnd = ((speechEnd + 2500 + 799) / 800) * 800
+                val expectedEnd = ((speechEnd + 3500 + 799) / 800) * 800
                 assertEquals(expectedEnd * 1_000_000, r.capture.endpointDecisionAtNs)
                 assertEquals(0L, r.samples % 512)
                 assertEquals(1, r.backend.calls.get())
                 delays += expectedEnd - speechEnd
             } finally { r.close() }
         }
-        assertEquals(listOf(2700L, 2600L, 2500L, 3200L, 3100L, 3000L, 2900L, 2800L), delays)
-        println("TRACE continue_cap_100ms_read_phases: speech_end_ms=300..1000 delays_ms=$delays; extra_over_2500=0..700")
+        assertEquals(listOf(3700L, 3600L, 3500L, 4200L, 4100L, 4000L, 3900L, 3800L), delays)
+        println("TRACE continue_cap_100ms_read_phases: speech_end_ms=300..1000 delays_ms=$delays; extra_over_3500=0..700")
     }
 
     @Test fun continueVerdictSurvivesFinalDrainUntilItsPartialTailIsResolved() = runBlocking<Unit> {
@@ -750,13 +750,13 @@ class SmartTurnAudioEndpointTest {
     }
 
     @Test fun continueCountsOnlyCurrentRawQuietAfterLastConfirmedSpeech() {
-        val endpoint = AdaptiveTurnEnd.Decision(2500, "smart_turn_continue")
+        val endpoint = AdaptiveTurnEnd.Decision(3500, "smart_turn_continue")
         val raw = RawVadCoverage(121600, 60800, 4608, 3)
-        assertEquals(2500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 121600, 4800, 9000))
-        assertEquals(2500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 121216, classifiedThroughSample = 60608), 121216, 4800, 9000))
+        assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 121600, 4800, 9000))
+        assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 121216, classifiedThroughSample = 60608), 121216, 4800, 9000))
         // Classified quiet can exceed the cap, but CONTINUE remains bounded at
         // the policy's 2,500 ms limit after the current confirmed speech.
-        assertEquals(2500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(quietFromSample = 12800), 121600, 4800, 9000))
+        assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(quietFromSample = 12800), 121600, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 122000), 122000, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 122002, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, null, 122000, 4800, 9000))
