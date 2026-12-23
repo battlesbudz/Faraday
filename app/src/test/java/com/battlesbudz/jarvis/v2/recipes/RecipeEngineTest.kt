@@ -127,6 +127,8 @@ private class FakeDevice : RecipeDevice {
     override suspend fun tapText(text: String): Boolean {
         tappedTexts += text; onTapText?.invoke(text); return tapTextResult
     }
+    override suspend fun tapNodeIdentity(node: RecipeNode): Boolean =
+        (node.text ?: node.contentDescription ?: node.descendantLabel ?: node.viewId)?.let { tapText(it) } ?: false
     override suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean { percentTaps += xPercent to yPercent; return true }
     override suspend fun tapPoint(x: Int, y: Int): Boolean { pointTaps += x to y; return true }
     override suspend fun longPressText(text: String): Boolean { longPressed += text; return true }
@@ -138,9 +140,9 @@ private class FakeDevice : RecipeDevice {
     override suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String,String>, flags: Int): Boolean { intents += Triple(action,data,packageName); intentExtras += extras; return true }
     override suspend fun swipePercent(startX: Double, startY: Double, endX: Double, endY: Double, durationMs: Long): Boolean { swipes += listOf(startX,startY,endX,endY,durationMs); return true }
     override suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean { elementDrags += bounds to direction; return elementDragSucceeds }
-    override suspend fun nodeAction(action:String,text:String?,viewId:String?,args:Map<String,String>):Boolean { nodeActions += Triple(action,text,viewId); return true }
-    override suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult {
-        wheelCalls += Triple(text, viewId, value)
+    override suspend fun nodeAction(node: RecipeNode, action:String,args:Map<String,String>):Boolean { nodeActions += Triple(action,node.text,node.viewId); return true }
+    override suspend fun setWheel(node: RecipeNode, value: Int): FileVerbResult {
+        wheelCalls += Triple(node.text, node.viewId, value)
         return wheelResult
     }
     override suspend fun globalAction(action:String):Boolean { globalActions += action; return true }
@@ -206,6 +208,229 @@ private fun node(
 ) = RecipeNode(text, viewId, cls, flags, bounds, actions)
 
 class RecipeEngineTest {
+    @Test fun hiddenNotesEditorDuplicateDoesNotMakeVisibleMoreOptionsAmbiguous() {
+        val visible = node("More options", setOf("clickable"), "notes:id/editor_more").copy(
+            bounds = RecipeBounds(900, 40, 980, 100), windowLayer = 8)
+        val behind = node("More options", setOf("clickable"), "notes:id/list_more").copy(
+            bounds = RecipeBounds(900, 40, 980, 100), windowLayer = 3, visibilityReason = "behind-layer")
+        assertEquals(visible, RecipeIdentity.unique(listOf(visible, behind)) { RecipeIdentity.name(it) == "More options" })
+    }
+
+    @Test fun visibilityModelExcludesDialogMenuUnderlyingOffscreenAndObscuredControls() {
+        val screen = RecipeBounds(0, 0, 1000, 1800)
+        val app = node("Settings", setOf("clickable"), "app:id/settings", bounds = RecipeBounds(10, 10, 100, 100)).copy(windowLayer = 1)
+        val dialog = app.copy(windowLayer = 4)
+        val menu = app.copy(windowLayer = 5)
+        assertEquals("behind-layer", RecipeIdentity.visibilityReason(app, 4, screen))
+        assertEquals(null, RecipeIdentity.visibilityReason(dialog, 4, screen))
+        assertEquals("behind-layer", RecipeIdentity.visibilityReason(dialog, 5, screen))
+        assertEquals(null, RecipeIdentity.visibilityReason(menu, 5, screen))
+        assertEquals("off-screen", RecipeIdentity.visibilityReason(app.copy(bounds = RecipeBounds(1100, 10, 1200, 100)), 1, screen))
+        assertEquals("obscured-center", RecipeIdentity.visibilityReason(app, 1, screen,
+            listOf(2 to RecipeBounds(40, 40, 60, 60))))
+    }
+
+    private fun startRecipe(expected: String = "list", screens: Map<String, List<RecipeScreenMarker>> = mapOf(
+        "list" to listOf(RecipeScreenMarker("text", "Create note")),
+        "editor" to listOf(RecipeScreenMarker("content_description", "Title")),
+        "menu" to listOf(RecipeScreenMarker("text", "More options")),
+    )) = Recipe(
+        name = "start-normalize", version = 1, title = "Start normalize", recipeClass = RecipeClass.B,
+        status = RecipeStatus.DRAFT, idempotency = RecipeIdempotency.SAFE_TO_REPEAT,
+        onFailure = RecipeOnFailure.ESCALATE, approvalRequired = false, approvalPerAction = false,
+        inputs = emptyList(), steps = listOf(RecipeStep("toast", mapOf("text" to "Ready"))),
+        verify = emptyList(), source = "imported",
+        startState = RecipeStartState("com.example.notes", expected, screens),
+    )
+
+    @Test fun startStateListAlreadyCorrectUsesNoSetupBackTap() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.notes"; nodes = listOf(node("Create note")) }
+        val result = RecipeExecutor(device, registry = listOf(startRecipe())).run("start-normalize", emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertTrue(device.keys.isEmpty())
+        assertTrue(result.evidence.any { "starting=correct_start" in it && "tries=0" in it })
+    }
+
+    @Test fun startStateMenuOpenBacksOnceAndVerifiesList() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.notes"; nodes = listOf(node("More options")) }
+        device.onKey = { device.nodes = listOf(node("Create note")) }
+        val result = RecipeExecutor(device, registry = listOf(startRecipe())).run("start-normalize", emptyMap())
+        assertEquals(listOf(RecipeKey.BACK), device.keys)
+        assertTrue(result.evidence.any { "recovery=back" in it && "verification=passed" in it })
+    }
+
+    @Test fun startStateEditorIsUsedWhenEditorRequired() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.notes"; nodes = listOf(node(null, setOf("editable")).copy(contentDescription = "Title")) }
+        val result = RecipeExecutor(device, registry = listOf(startRecipe("editor"))).run("start-normalize", emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertTrue(device.keys.isEmpty())
+    }
+
+    @Test fun startStateEmptyEditorBacksToVerifiedListButUnsavedEditorIsPreserved() = runBlocking {
+        val empty = FakeDevice().apply { foreground = "com.example.notes"; nodes = listOf(
+            node("Title", setOf("editable")).copy(contentDescription = "Title", hintText = "Title")) }
+        empty.onKey = { empty.nodes = listOf(node("Create note")) }
+        val accepted = RecipeExecutor(empty, registry = listOf(startRecipe())).run("start-normalize", emptyMap())
+        assertTrue(accepted.evidence.any { "recovery=back" in it && "verification=passed" in it })
+
+        val dirty = FakeDevice().apply { foreground = "com.example.notes"; nodes = listOf(node("Draft text", setOf("editable")).copy(contentDescription = "Title")) }
+        val refused = RecipeExecutor(dirty, registry = listOf(startRecipe())).run("start-normalize", emptyMap())
+        assertTrue(refused.outcome is RecipeOutcome.Failed)
+        assertTrue(dirty.keys.isEmpty())
+        assertTrue(refused.evidence.any { "refused_unsaved_editor" in it })
+    }
+
+    @Test fun startStateWrongAppLaunchesTargetAndVerifiesMarkers() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.other"; nodes = emptyList() }
+        device.onObserve = { if (device.foreground == "com.example.notes") device.nodes = listOf(node("Create note")) }
+        val result = RecipeExecutor(device, registry = listOf(startRecipe())).run("start-normalize", emptyMap())
+        assertEquals(listOf("com.example.notes"), device.launched)
+        assertTrue(result.evidence.any { "recovery=launch" in it && "verification=passed" in it })
+    }
+
+    @Test fun startStateUnknownFailsWithoutBlindBack() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.notes"; nodes = listOf(node("Unrecognized screen")) }
+        val result = RecipeExecutor(device, registry = listOf(startRecipe())).run("start-normalize", emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(device.keys.isEmpty())
+        assertTrue(result.evidence.any { "state=unknown" in it })
+    }
+
+    @Test fun startStateRecoveryVerificationFailureStopsAtThreeAttempts() = runBlocking {
+        val device = FakeDevice().apply { foreground = "com.example.notes"; nodes = listOf(node("More options")) }
+        val result = RecipeExecutor(device, registry = listOf(startRecipe())).run("start-normalize", emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(3, device.keys.size)
+        assertTrue(result.evidence.any { "limit=3" in it })
+    }
+
+    @Test fun malformedStartStateIsRejectedByImport() {
+        val json = """{"name":"bad-start","version":1,"title":"Bad","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"start_state":{"package":"com.example.notes","expected":"list","screens":{"list":[{"kind":"unknown","value":"Create note"}]}},"steps":[{"toast":"ok"}],"verify":[{"manual":"ok"}]}"""
+        val result = RecipeImport.validate(json)
+        assertTrue(result is RecipeImport.Validation.Rejected)
+        assertTrue((result as RecipeImport.Validation.Rejected).errors.any { "marker kind" in it })
+    }
+
+    @Test fun recipeImportPreservesValidStartStateMarkers() {
+        val json = """{"name":"good-start","version":1,"title":"Good","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"start_state":{"package":"com.example.notes","expected":"list","screens":{"list":[{"kind":"text","value":"Create note"},{"kind":"resource_id","value":"com.example.notes:id/title","present":false}]}},"steps":[{"toast":"ok"}],"verify":[{"manual":"ok"}]}"""
+        val result = RecipeImport.validate(json)
+        assertTrue(result is RecipeImport.Validation.Accepted)
+        val start = (result as RecipeImport.Validation.Accepted).recipe.startState
+        assertEquals("list", start?.expected)
+        assertEquals(false, start?.screens?.get("list")?.get(1)?.present)
+    }
+
+    @Test fun editorSelectionFailsWhenHintAndFocusScoresTie() {
+        val first = node("Message", flags=setOf("editable"), viewId="app:id/first")
+        val second = node("Message", flags=setOf("editable"), viewId="app:id/second")
+        assertNull(RecipeObservation("com.example.app", listOf(first, second), "test").editor("message"))
+        assertEquals(first, RecipeObservation("com.example.app", listOf(first), "test").editor("message"))
+    }
+
+    @Test fun playlistPlayButtonDuplicatesFailUniqueSelection() {
+        val recipeJson = """{"name":"playlist-play-unique","version":1,"title":"Play playlist","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click":{"surface":"com.spotify.music","target":"spotify-playlist-play-button"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(recipeJson) as RecipeImport.Validation.Accepted).recipe
+        val play = node("Play playlist", flags=setOf("clickable"), bounds=RecipeBounds(700, 200, 900, 260))
+        val other = play.copy(bounds=RecipeBounds(700, 400, 900, 460))
+        val device = FakeDevice().apply { foreground="com.spotify.music"; nodes=listOf(play,other,node("Player", bounds=RecipeBounds(0, 900, 900, 1000))) }
+        val result = runBlocking { executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap()) }
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(device.tappedTexts.isEmpty())
+    }
+
+    @Test fun tapSendMatchesExactLabelOrExactResourceIdSuffixOnly() {
+        assertTrue(RecipeIdentity.isSend(node("Send")))
+        assertTrue(RecipeIdentity.isSend(node(null, viewId = "com.example.app:id/send")))
+        assertFalse(RecipeIdentity.isSend(node("Sending")))
+        assertFalse(RecipeIdentity.isSend(node(null, viewId = "com.example.app:id/send_button")))
+        assertFalse(RecipeIdentity.isSend(node(null, viewId = "com.example.app:id/resend")))
+    }
+
+    @Test fun uiClickFabChoosesCreateNoteByIdentityAndRejectsDuplicateSemanticControls() = runBlocking {
+        val json = """{"name":"fab-identity","version":1,"title":"Create","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click_fab":{"surface":"com.example.app"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val bounds = RecipeBounds(800, 850, 940, 990)
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(
+                node("Create note", setOf("clickable", "enabled"), "com.example.app:id/create_note", "android.widget.Button", bounds),
+                node("Meet", setOf("clickable", "enabled"), "com.example.app:id/meet", "android.widget.ImageButton", RecipeBounds(850, 850, 930, 930)),
+            )
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertEquals(listOf("Create note"), device.tappedTexts)
+        assertTrue(result.evidence.any { "route=fab_selector" in it })
+
+        val duplicate = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(device.nodes.first(), device.nodes.first()) }
+        val failed = RecipeExecutor(duplicate, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertEquals(1, duplicate.tappedTexts.size)
+
+        val unlabeled = node(null, setOf("clickable", "enabled"), "com.example.app:id/action", "android.widget.ImageButton", bounds)
+            .copy(context = "Notes", windowType = 1)
+        val fallback = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(unlabeled) }
+        val fallbackResult = RecipeExecutor(fallback, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(fallbackResult.outcome is RecipeOutcome.DispatchedUnverified)
+
+        val duplicateIcons = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(unlabeled, unlabeled.copy(viewId = "com.example.app:id/action2"))
+        }
+        val duplicateIconsResult = RecipeExecutor(duplicateIcons, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(duplicateIconsResult.outcome is RecipeOutcome.Failed)
+        assertTrue(duplicateIcons.tappedTexts.isEmpty())
+
+        val keyboardM = node("M", setOf("clickable", "enabled"), cls = "android.widget.Button", bounds = bounds, actions = setOf("click"))
+        val keyboard = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(keyboardM) }
+        val keyboardResult = RecipeExecutor(keyboard, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(keyboardResult.outcome is RecipeOutcome.Failed)
+        assertTrue(keyboard.tappedTexts.isEmpty())
+
+        val anonymous = unlabeled.copy(viewId = null, context = null)
+        val noIdentity = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(anonymous) }
+        val noIdentityResult = RecipeExecutor(noIdentity, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(noIdentityResult.outcome is RecipeOutcome.Failed)
+        assertTrue(noIdentity.tappedTexts.isEmpty())
+
+        val compose = node(null, setOf("clickable", "enabled"), "com.example.app:id/compose", "android.widget.Button", RecipeBounds(650, 850, 960, 980))
+            .copy(descendantLabel = "Compose", windowType = 1)
+        val composeDevice = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(compose, node("Meet", setOf("clickable", "enabled"), cls = "android.widget.Button"))
+        }
+        val composeResult = RecipeExecutor(composeDevice, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(composeResult.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf("Compose"), composeDevice.tappedTexts)
+
+        val wrongSurface = FakeDevice().apply { foreground = "com.other.app"; nodes = listOf(device.nodes.first()) }
+        val wrongSurfaceResult = RecipeExecutor(wrongSurface, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(wrongSurfaceResult.outcome is RecipeOutcome.Failed)
+        assertTrue(wrongSurface.tappedTexts.isEmpty())
+
+        val meetOnly = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(node("Meet", setOf("clickable", "enabled"), "com.example.app:id/meet", "android.widget.ImageButton", bounds))
+        }
+        val meetOnlyResult = RecipeExecutor(meetOnly, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(meetOnlyResult.outcome is RecipeOutcome.Failed)
+        assertTrue(meetOnly.tappedTexts.isEmpty())
+
+        val tapFailure = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(device.nodes.first()); tapTextResult = false }
+        val tapFailureResult = RecipeExecutor(tapFailure, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(tapFailureResult.outcome is RecipeOutcome.Failed)
+        assertTrue(tapFailure.percentTaps.isEmpty())
+
+        listOf(2, 4, 5, 6).forEach { windowType ->
+            val excluded = FakeDevice().apply {
+                foreground = "com.example.app"
+                nodes = listOf(device.nodes.first().copy(windowType = windowType))
+            }
+            val excludedResult = RecipeExecutor(excluded, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+            assertTrue("window type $windowType must be excluded", excludedResult.outcome is RecipeOutcome.Failed)
+            assertTrue(excluded.tappedTexts.isEmpty())
+        }
+    }
+
     @Test fun dragElementRequiresIdentityFieldsAndDispatchesOnlyBoundedExactNodes() = runBlocking {
         fun import(fields: String) = RecipeImport.validate(
             """{"name":"drag-target","version":1,"title":"Drag target","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"drag_element":{$fields}}],"verify":[{"manual":"done"}]}""")
@@ -266,8 +491,7 @@ class RecipeEngineTest {
         assertEquals("{\"from\":\"recipe\"}", (extras as RecipeImport.Validation.Accepted).recipe.steps.single().fields["extras"])
 
         val point = RecipeImport.validate(recipe("structured-point", """{"ui_click_identity":{"xy_point":{"x":40,"y":19}}}"""))
-        assertTrue("ui_click_identity xy_point object rejected: ${(point as? RecipeImport.Validation.Rejected)?.errors}", point is RecipeImport.Validation.Accepted)
-        assertEquals("{\"x\":40,\"y\":19}", (point as RecipeImport.Validation.Accepted).recipe.steps.single().fields["xy_point"])
+        assertTrue("coordinate identity route must be rejected", point is RecipeImport.Validation.Rejected)
 
         val badPrefixes = RecipeImport.validate(recipe("bad-prefixes", """{"ui_click":{"target":"spotify-first-result-row","exclude_text_prefixes":["Sponsored",7]}}"""))
         assertTrue(badPrefixes is RecipeImport.Validation.Rejected)
@@ -442,6 +666,47 @@ class RecipeEngineTest {
         assertTrue(RecipeImport.validate(json("""{"set_wheel":{"text":"Month","value":"next"}}""")) is RecipeImport.Validation.Rejected)
     }
 
+    @Test fun setWheelTwoUnlabeledWheelsFailAmbiguous() = runBlocking {
+        val json = """{"name":"wheel-ambiguous","version":1,"title":"Set wheel","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"set_wheel":{"value":7}}],"verify":[{"manual":"read result"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val wheel1 = node(null, cls="android.widget.NumberPicker")
+        val wheel2 = node(null, cls="android.widget.NumberPicker")
+        val device = FakeDevice().apply { foreground = "com.example.app"; nodes = listOf(wheel1, wheel2) }
+        val result = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(result.outcome.message.contains("uniquely"))
+        assertTrue(device.wheelCalls.isEmpty())
+    }
+
+    @Test fun dragElementDuplicateHandlesFailAndUniqueHandleUsesItsBounds() = runBlocking {
+        fun imported(): Recipe {
+            val json = """{"name":"drag-identity","version":1,"title":"Drag handle","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"drag_element":{"surface":"com.example.app","text":"Expand Add reminder","direction":"down"}}],"verify":[{"manual":"done"}]}"""
+            return (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        }
+        val first = node("Expand Add reminder", flags=setOf("clickable"), bounds=RecipeBounds(1, 2, 30, 40))
+        val second = node("Expand Add reminder", flags=setOf("clickable"), bounds=RecipeBounds(1, 50, 30, 90))
+        val device = FakeDevice().apply { foreground="com.example.app"; nodes=listOf(first,second) }
+        val failed = executor(device, registry=listOf(imported())).run("drag-identity", emptyMap())
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertTrue(device.elementDrags.isEmpty())
+        device.nodes = listOf(first)
+        val succeeded = executor(device, registry=listOf(imported())).run("drag-identity", emptyMap())
+        assertTrue(succeeded.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf(first.bounds!! to "down"), device.elementDrags)
+        assertTrue(succeeded.evidence.any { "selector=drag_element" in it && "bounds=" in it })
+    }
+
+    @Test fun nodeActionDuplicateDeleteFailsAndSurfaceIsRequired() = runBlocking {
+        val json = """{"name":"node-delete","version":1,"title":"Delete control","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"node_action":{"action":"click","text":"Delete","surface":"com.example.app"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val delete = node("Delete", flags=setOf("clickable"), actions=setOf("click"))
+        val device = FakeDevice().apply { foreground="com.example.app"; nodes=listOf(delete,delete.copy()) }
+        val result = executor(device, registry=listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(device.nodeActions.isEmpty())
+        assertTrue(RecipeImport.validate(json.replace(",\"surface\":\"com.example.app\"", "")) is RecipeImport.Validation.Rejected)
+    }
+
     @Test fun everyValidatorTypeIsImportableAndHandledByExecutor() = runBlocking {
         val samples = linkedMapOf(
             "toast" to """{"toast":"hello"}""",
@@ -449,17 +714,14 @@ class RecipeEngineTest {
             "media_play_from_search" to """{"media_play_from_search":{"package":"com.spotify.music","query":"jazz"}}""",
             "open_url" to """{"open_url":"https://example.com"}""",
             "take_picture" to """{"take_picture":true}""",
-            "swipe" to """{"swipe":{"direction":"up"}}""",
             "screenshot" to """{"screenshot":true}""",
             "long_press_text" to """{"long_press_text":{"text":"Target"}}""",
             "clipboard_write" to """{"clipboard_write":{"text":"copied"}}""",
             "paste_clipboard" to """{"paste_clipboard":{"surface":"com.example.app"}}""",
             "dismiss_overlay" to """{"dismiss_overlay":{"surface":"com.example.app"}}""",
             "probe_state" to """{"probe_state":{"surface":"com.example.app"}}""",
-            "node_action" to """{"node_action":{"action":"click","text":"Dismiss"}}""",
+            "node_action" to """{"node_action":{"action":"click","text":"Dismiss","surface":"com.example.app"}}""",
             "global_action" to """{"global_action":{"action":"back"}}""",
-            "gesture" to """{"gesture":{"paths":"10,10>20,20;30,30>40,40","duration_ms":300}}""",
-            "double_tap" to """{"double_tap":{"text":"Dismiss"}}""",
             "clear_text" to """{"clear_text":true}""",
             "scroll" to """{"scroll":{"direction":"up"}}""",
             "press_key" to """{"press_key":{"key":"enter"}}""",
@@ -500,7 +762,6 @@ class RecipeEngineTest {
                 "media_play_from_search" -> assertEquals(listOf("android.media.action.MEDIA_PLAY_FROM_SEARCH"), device.intents.map { it.first })
                 "open_url" -> assertEquals(listOf("https://example.com"), device.intents.mapNotNull { it.second })
                 "take_picture" -> assertEquals(listOf("android.media.action.IMAGE_CAPTURE"), device.intents.map { it.first })
-                "swipe" -> assertEquals(listOf(listOf(50.0,75.0,50.0,25.0,300L)), device.swipes)
                 "screenshot" -> assertEquals(1, device.screenshots)
                 "long_press_text" -> assertEquals(listOf("Target"), device.longPressed)
                 "clipboard_write" -> assertEquals(listOf("copied"), device.clipboard)
@@ -509,7 +770,6 @@ class RecipeEngineTest {
                 "probe_state" -> assertTrue(result.outcome is RecipeOutcome.Verified)
                 "node_action" -> assertEquals(listOf("click"), device.nodeActions.map { it.first })
                 "global_action" -> assertEquals(listOf("back"), device.globalActions)
-                "gesture" -> assertEquals(listOf(2), device.gestures.map { it.first.split(';').size })
                 "press_key" -> assertEquals(listOf("enter"), device.pressedKeys)
                 "wait_for", "read_screen", "list_apps" -> assertTrue(result.outcome is RecipeOutcome.Verified)
                 "calendar_event" -> assertEquals(listOf("android.intent.action.INSERT"),device.intents.map { it.first })
@@ -539,6 +799,159 @@ class RecipeEngineTest {
             val json = """{"name":"invalid-step","version":1,"title":"Invalid","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
             assertTrue("invalid step unexpectedly imported: $step", RecipeImport.validate(json) is RecipeImport.Validation.Rejected)
         }
+    }
+
+    @Test fun coordinateSelectorStepsAreRejectedByImportAndValidator() {
+        val steps = listOf(
+            "ui_click_xy_percent" to """{"ui_click_xy_percent":{"x_percent":20,"y_percent":30}}""",
+            "gesture" to """{"gesture":{"paths":"10,10>20,20","duration_ms":300}}""",
+            "double_tap" to """{"double_tap":{"x_percent":20,"y_percent":30}}""",
+            "swipe" to """{"swipe":{"direction":"up"}}""",
+        )
+        steps.forEach { (type, step) ->
+            val slug = type.replace('_', '-')
+            val json = """{"name":"coordinate-$slug","version":1,"title":"Coordinate","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
+            assertTrue("$type should be rejected at import", RecipeImport.validate(json) is RecipeImport.Validation.Rejected)
+        }
+    }
+
+    @Test fun uiClickIdentityRequiresForegroundSurfaceAndFailsDuplicateMatches() = runBlocking {
+        val json = """{"name":"identity-surface","version":1,"title":"Identity","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click_identity":{"surface":"com.example.app","content_description":"Delete"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val wrongSurface = FakeDevice().apply { foreground = "com.other.app"; nodes = listOf(node("Delete", setOf("clickable"))) }
+        val wrong = RecipeExecutor(wrongSurface, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(wrong.outcome is RecipeOutcome.Failed)
+        assertTrue(wrongSurface.tappedTexts.isEmpty())
+
+        val duplicate = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(
+                node(null, setOf("clickable"), "com.example.app:id/delete1", "android.widget.Button").copy(contentDescription = "Delete"),
+                node(null, setOf("clickable"), "com.example.app:id/delete2", "android.widget.Button").copy(contentDescription = "Delete"),
+            )
+        }
+        val failed = RecipeExecutor(duplicate, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertTrue(duplicate.tappedTexts.isEmpty())
+    }
+
+    @Test fun clickTextAndClickIfPresentFailClosedOnDuplicateControls() = runBlocking {
+        val steps = listOf(
+            "click-text" to """{"click_text":{"surface":"com.example.app","text":"Save"}}""",
+            "click-optional" to """{"click_if_present":{"surface":"com.example.app","text":"Save"}}""",
+        )
+        steps.forEach { (name, step) ->
+            val json = """{"name":"$name","version":1,"title":"Click","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[$step],"verify":[{"manual":"done"}]}"""
+            val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+            val device = FakeDevice().apply {
+                foreground = "com.example.app"
+                nodes = listOf(
+                    node("Save", setOf("clickable"), "com.example.app:id/save_top"),
+                    node("Save", setOf("clickable"), "com.example.app:id/save_sheet"),
+                )
+            }
+            val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+            assertTrue(result.outcome is RecipeOutcome.Failed)
+            assertTrue(device.tappedTexts.isEmpty())
+        }
+    }
+
+    @Test fun fabSemanticDuplicatesUseResourceIdAndContextRanking() = runBlocking {
+        val json = """{"name":"fab-ranked","version":1,"title":"Create","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"ui_click_fab":{"surface":"com.example.app"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(
+                node("Create note", setOf("clickable", "enabled"), "com.example.app:id/create_note", "android.widget.Button", RecipeBounds(800, 850, 950, 980)),
+                node("Compose", setOf("clickable", "enabled"), "com.example.app:id/compose_action", "android.widget.Button", RecipeBounds(700, 850, 790, 980)).copy(context = "Mail"),
+            )
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified || result.outcome is RecipeOutcome.Verified)
+        assertEquals(listOf("Create note"), device.tappedTexts)
+        assertTrue(result.evidence.any { "selector_rank" in it && "resource_id" in it })
+    }
+
+    @Test fun safeDuplicateNavigationTrialsRecoverWithBackAndVerifyNextCandidate() = runBlocking {
+        val json = """{"name":"safe-duplicate-trial","version":1,"title":"Open settings","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_text":{"surface":"com.example.app","text":"Open settings","verify_text":"Settings"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/open_settings_a", "android.widget.Button"),
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/open_settings_b", "android.widget.Button"),
+            )
+            onTapText = { label ->
+                if (label == "Open settings") {
+                    if (tappedTexts.size == 1) {
+                        fingerprint = "wrong-screen"
+                        nodes = nodes + node("Back", setOf("clickable"), "com.example.app:id/navigation_back", "android.widget.Button")
+                    }
+                    else { fingerprint = "settings-screen"; nodes = nodes + node("Settings", emptySet()) }
+                }
+            }
+            onKey = { key -> if (key == RecipeKey.BACK) fingerprint = "fp1" }
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified || result.outcome is RecipeOutcome.Verified)
+        assertEquals(listOf("Open settings", "Open settings"), device.tappedTexts)
+        assertEquals(listOf(RecipeKey.BACK), device.keys)
+    }
+
+    @Test fun rankedDuplicateWithResourceIdWinnerTapsWithoutTrial() = runBlocking {
+        val json = """{"name":"ranked-safe-duplicate","version":1,"title":"Open settings","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_text":{"surface":"com.example.app","text":"Open settings"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/other", "android.widget.TextView"),
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/open_settings", "android.widget.Button"),
+            )
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified || result.outcome is RecipeOutcome.Verified)
+        assertEquals(1, device.tappedTexts.size)
+    }
+
+    @Test fun successfulDuplicateChoiceIsReusedForSameAppAndLabel() = runBlocking {
+        val json = """{"name":"learned-choice","version":1,"title":"Open settings","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_text":{"surface":"com.example.app","text":"Open settings","verify_text":"Settings"}},{"click_text":{"surface":"com.example.app","text":"Open settings"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/open_settings_a", "android.widget.Button"),
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/open_settings_b", "android.widget.Button"),
+            )
+            onTapText = {
+                if (tappedTexts.size == 1) {
+                    fingerprint = "settings-screen"
+                    nodes = nodes + node("Settings", emptySet())
+                }
+            }
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified || result.outcome is RecipeOutcome.Verified)
+        assertEquals(2, device.tappedTexts.size)
+        assertTrue(device.keys.isEmpty())
+    }
+
+    @Test fun safeDuplicateTrialStopsAfterThreeVerifiedWrongScreens() = runBlocking {
+        val json = """{"name":"bounded-duplicate-trial","version":1,"title":"Open settings","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_text":{"surface":"com.example.app","text":"Open settings","verify_text":"Expected page"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        val device = FakeDevice().apply {
+            foreground = "com.example.app"
+            nodes = listOf(
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/open_settings_a", "android.widget.Button"),
+                node("Open settings", setOf("clickable", "enabled"), "com.example.app:id/open_settings_b", "android.widget.Button"),
+                node("Back", setOf("clickable"), "com.example.app:id/navigation_back", "android.widget.Button"),
+            )
+            onTapText = { fingerprint = "wrong-${tappedTexts.size}" }
+            onKey = { key -> if (key == RecipeKey.BACK) fingerprint = "fp1" }
+        }
+        val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(3, device.tappedTexts.size)
+        assertEquals(3, device.keys.count { it == RecipeKey.BACK })
     }
 
     @Test fun macroImportPreservesTextAndMapsInputs() {
@@ -1334,7 +1747,7 @@ class RecipeEngineTest {
         assertTrue(result.evidence.any { "anchor=none" in it })
     }
 
-    @Test fun spotifyResultAnchorUsesFirstEligibleAddButtonRowBodyPoint() = runBlocking {
+    @Test fun spotifyResultUsesQueryIdentityAndDuplicateRowsFailWithoutSyntheticTap() = runBlocking {
         suspend fun runWith(nodes: List<RecipeNode>): Pair<FakeDevice, RecipeRunResult> {
             val device = FakeDevice()
             device.onIntentView = { _, _ -> device.nodes = nodes }
@@ -1344,15 +1757,14 @@ class RecipeEngineTest {
 
         val (anchored, anchoredResult) = runWith(listOf(
             node("lofi", bounds = RecipeBounds(0, 100, 500, 150)),
+            node("Chill Mix", flags = setOf("clickable"), bounds = RecipeBounds(0, 200, 700, 326)),
+            node("lofi beats radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 390, 700, 516)),
             node("Add first to My Library", flags = setOf("clickable"),
                 viewId = "com.spotify.music:id/add_button", bounds = RecipeBounds(842, 200, 900, 326)),
-            node("Add second to My Library", flags = setOf("clickable"),
-                viewId = "com.spotify.music:id/add_button", bounds = RecipeBounds(842, 390, 900, 516)),
-            node("Add item", flags = setOf("clickable"), viewId = "com.spotify.music:id/add_to_button",
-                bounds = RecipeBounds(842, 900, 900, 970)),
         ))
-        assertEquals(listOf(421 to 263), anchored.pointTaps)
-        assertTrue(anchoredResult.evidence.any { "first_result_row anchor_button top=200 left=842 tap_x=421 tap_y=263" in it })
+        assertEquals(listOf("lofi beats radio"), anchored.tappedTexts)
+        assertTrue(anchored.pointTaps.isEmpty())
+        assertTrue(anchoredResult.evidence.any { "chosen=lofi beats radio" in it })
 
         val (rejected, rejectedResult) = runWith(listOf(
             node("lofi", bounds = RecipeBounds(0, 300, 500, 350)),
@@ -1366,14 +1778,18 @@ class RecipeEngineTest {
         assertTrue(rejected.pointTaps.isEmpty())
         assertTrue(rejectedResult.outcome is RecipeOutcome.Failed)
 
-        val (rowWins, _) = runWith(listOf(
+        val (ambiguous, ambiguousResult) = runWith(listOf(
             node("lofi", bounds = RecipeBounds(0, 100, 500, 150)),
             node("lofi radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 200, 700, 326)),
+            node("lofi radio", flags = setOf("clickable"), bounds = RecipeBounds(0, 390, 700, 516)),
             node("Add first to My Library", flags = setOf("clickable"),
                 viewId = "com.spotify.music:id/add_button", bounds = RecipeBounds(842, 200, 900, 326)),
             node("Player", bounds = RecipeBounds(0, 900, 900, 1000)),
         ))
-        assertEquals(listOf("lofi radio"), rowWins.tappedTexts)
+        assertTrue(ambiguous.tappedTexts.isEmpty())
+        assertTrue(ambiguous.pointTaps.isEmpty())
+        assertTrue(ambiguousResult.outcome is RecipeOutcome.Failed)
+        assertTrue(ambiguousResult.evidence.any { "verdict=ambiguous" in it })
         assertTrue(rowWins.pointTaps.isEmpty())
     }
 
@@ -1762,5 +2178,31 @@ class RecipeEngineTest {
         val badProfileImport = RecipeImport.validate(importJson("profile_edit", "{\"field\":\"unknown\",\"value\":\"x\"}", "C", true))
         assertTrue(badProfileImport is RecipeImport.Validation.Rejected)
         assertTrue((badProfileImport as RecipeImport.Validation.Rejected).errors.any { "profile_edit field is not allowlisted" in it })
+    }
+
+    @Test fun recipeCoordinateActionsAreRejectedByValidatorImportAndExecutor() = runBlocking {
+        fun recipe(step: RecipeStep) = Recipe(
+            name = "coordinate-block", version = 1, title = "Coordinate block", recipeClass = RecipeClass.B,
+            status = RecipeStatus.DRAFT, idempotency = RecipeIdempotency.SAFE_TO_REPEAT,
+            onFailure = RecipeOnFailure.ESCALATE, approvalRequired = false, approvalPerAction = false,
+            inputs = emptyList(), steps = listOf(step), verify = listOf(RecipeVerify("manual", "done")))
+
+        val coordinateSteps = listOf(
+            RecipeStep("ui_click_xy_percent", mapOf("x_percent" to "50", "y_percent" to "50")),
+            RecipeStep("gesture", mapOf("path" to "10,10>90,90")),
+            RecipeStep("double_tap", mapOf("x_percent" to "50", "y_percent" to "50")),
+            RecipeStep("scroll", mapOf("direction" to "up", "start_y_percent" to "80")),
+            RecipeStep("ui_click_fab", mapOf("surface" to "com.example.app", "x_percent" to "90")))
+        coordinateSteps.forEach { step ->
+            assertTrue("${step.type} validator", RecipeValidator.validate(recipe(step)).isNotEmpty())
+            val executor = RecipeExecutor(FakeDevice(), registry = listOf(recipe(step)))
+            val result = executor.run("coordinate-block", emptyMap())
+            assertTrue("${step.type} executor", result.outcome is RecipeOutcome.Blocked)
+            assertTrue("${step.type} import", RecipeImport.validate(
+                """{"name":"coordinate-block","version":1,"title":"Coordinate block","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"${step.type}":${org.json.JSONObject(step.fields).toString()}}],"verify":[{"manual":"done"}]}""") is RecipeImport.Validation.Rejected)
+        }
+        assertFalse(RecipeExecutor.HANDLED_STEP_TYPES.any { it == "visual_last_resort_tap" })
+        assertFalse(RecipeImport.executableSteps.contains("visual_last_resort_tap"))
+        assertFalse(RecipeValidator.STEP_TYPES.contains("visual_last_resort_tap"))
     }
 }

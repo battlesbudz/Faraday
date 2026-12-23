@@ -29,8 +29,9 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         val byDisplay = windowsOnAllDisplays
         val windows = byDisplay[identity.displayId].orEmpty()
-        val ordered = windows.filter { belongsToOperatedDisplay(identity, it.displayId) }
-            .sortedByDescending { it.isFocused || it.isActive }
+        val ordered = windows.filter { belongsToOperatedDisplay(identity, it.displayId) &&
+            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }
         val candidates = mutableListOf<TreeWindowCandidate>()
         var packageName: String? = null
         for (window in ordered) {
@@ -40,12 +41,37 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
                 val currentPackage = root.packageName?.toString()?.takeIf(String::isNotBlank) ?: return null
                 if (packageName == null) packageName = currentPackage
                 if (currentPackage != packageName) continue
-                candidates += readTree(root, identity.displayId, currentPackage) ?: return null
+                candidates += readTree(root, identity.displayId, currentPackage, window.layer) ?: return null
             } finally { root.recycle() }
         }
         val primaryPackage = packageName ?: return null
         val seen = mutableSetOf<String>()
-        val nodes = candidates.flatMap { it.nodes }.filter { node ->
+        val topLayer = candidates.mapNotNull { it.layer }.maxOrNull()
+        val display = getSystemService(android.hardware.display.DisplayManager::class.java)?.getDisplay(identity.displayId)
+            ?: return null
+        val metrics = android.util.DisplayMetrics()
+        display.getRealMetrics(metrics)
+        val screen = Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+        val windowBounds = windows.associate { window ->
+            val rect = Rect()
+            window.getBoundsInScreen(rect)
+            window.layer to ObservedBounds(rect.left, rect.top, rect.right, rect.bottom)
+        }
+        val nodes = candidates.flatMap { candidate -> candidate.nodes.map { node ->
+            val bounds = node.bounds?.let { Rect(it.left, it.top, it.right, it.bottom) }
+            val centerX = bounds?.let { it.left + it.width() / 2 }
+            val centerY = bounds?.let { it.top + it.height() / 2 }
+            val reason = when {
+                !node.visibleToUser -> "not-visible"
+                candidate.layer != null && topLayer != null && candidate.layer < topLayer -> "behind-layer"
+                bounds == null || !Rect.intersects(screen, bounds) -> "off-screen"
+                windowBounds.any { (layer, area) -> layer > (candidate.layer ?: Int.MIN_VALUE) &&
+                    centerX?.let { x -> centerY?.let { y -> x >= area.left && x < area.right && y >= area.top && y < area.bottom } } == true
+                } -> "obscured-center"
+                else -> null
+            }
+            node.copy(visibilityReason = reason)
+        } }.filter { node ->
             val key = nodeKey(node)
             key == null || seen.add(key)
         }
@@ -56,9 +82,11 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
     /** Live bounds paired with the same focused, display-bound tree contract as observe(). */
     fun liveNodes(identity: OperatedDisplayIdentity): List<LiveOperatedNode> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return emptyList()
-        val windows = windowsOnAllDisplays[identity.displayId].orEmpty()
-            .filter { belongsToOperatedDisplay(identity, it.displayId) }
-            .sortedByDescending { it.isFocused || it.isActive }
+        val allWindows = windowsOnAllDisplays[identity.displayId].orEmpty()
+            .filter { belongsToOperatedDisplay(identity, it.displayId) &&
+                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        val topLayer = allWindows.maxOfOrNull { it.layer }
+        val windows = allWindows.filter { it.layer == topLayer }
         if (windows.isEmpty()) return emptyList()
         return try {
             val result = mutableListOf<LiveOperatedNode>()
@@ -70,7 +98,6 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
                 if (visited >= MAX_NODES || depth > MAX_DEPTH) { complete = false; return }
                 visited++
                 val className = node.className?.toString().orEmpty()
-                val text = (node.text ?: node.contentDescription)?.toString()?.trim()?.takeIf(String::isNotEmpty)
                 val flags = buildSet {
                     if (node.isClickable) add("clickable")
                     if (node.isEditable) add("editable")
@@ -83,6 +110,8 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
                     if (node.isScrollable) add("scrollable")
                     if (node.isPassword) add("password")
                 }
+                val text = if ("password" in flags) null else
+                    (node.text ?: node.contentDescription)?.toString()?.trim()?.takeIf(String::isNotEmpty)
                 val isProgress = className.contains("ProgressBar", true) || className.contains("SeekBar", true) ||
                     className.contains("Slider", true)
                 val bounds = Rect()
@@ -156,17 +185,19 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun readTree(root: AccessibilityNodeInfo, displayId: Int, packageName: String): TreeWindowCandidate? {
+    private fun readTree(root: AccessibilityNodeInfo, displayId: Int, packageName: String, layer: Int): TreeWindowCandidate? {
         val nodes = mutableListOf<ObservedNode>()
         val seen = mutableSetOf<String>()
         var visited = 0
         var complete = true
+        var previousNamed: String? = null
         fun walk(node: AccessibilityNodeInfo, depth: Int) {
             if (!complete) return
             if (visited >= MAX_NODES || depth > MAX_DEPTH) { complete = false; return }
             visited++
             val className = node.className?.toString().orEmpty()
-            val text = (node.text ?: node.contentDescription)?.toString()?.trim()?.takeIf(String::isNotEmpty)
+            val rawText = node.text?.toString()?.trim()?.takeIf(String::isNotEmpty)
+            val description = node.contentDescription?.toString()?.trim()?.takeIf(String::isNotEmpty)
             val flags = buildList {
                 if (node.isClickable) add("clickable")
                 if (node.isEditable) add("editable")
@@ -184,8 +215,15 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
             if (bounds.width() > 0 && bounds.height() > 0 &&
-                (text != null || node.viewIdResourceName != null || flags.isNotEmpty() || isProgress)) {
-                nodes += ObservedNode(className, node.viewIdResourceName, text, flags)
+                (rawText != null || description != null || node.viewIdResourceName != null || flags.isNotEmpty() || isProgress)) {
+                val descendant = if (node.isClickable) findDescendantLabel(node) else null
+                nodes += ObservedNode(className, node.viewIdResourceName,
+                    if ("password" in flags) null else rawText, flags,
+                    if ("password" in flags) null else description,
+                    if ("password" in flags) null else descendant, previousNamed, isInList(node), node.isVisibleToUser,
+                    ObservedBounds(bounds.left, bounds.top, bounds.right, bounds.bottom), layer)
+                val text = rawText ?: description ?: descendant
+                if (!text.isNullOrBlank()) previousNamed = text
                 if (text != null || node.viewIdResourceName != null) {
                     var parent = try { node.parent } catch (_: RuntimeException) { null }
                     var ancestorDepth = 0
@@ -201,7 +239,9 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
                                     if (parent.isEnabled) add("enabled")
                                 }
                                 nodes += ObservedNode(parent.className?.toString().orEmpty(), parent.viewIdResourceName,
-                                    null, parentFlags)
+                                    null, parentFlags, visibleToUser = parent.isVisibleToUser,
+                                    bounds = ObservedBounds(parentBounds.left, parentBounds.top, parentBounds.right, parentBounds.bottom),
+                                    windowLayer = layer)
                             }
                             val next = try { parent.parent } catch (_: RuntimeException) { null }
                             parent.recycle(); parent = next
@@ -224,7 +264,7 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
             if (complete) TreeWindowCandidate(displayId, packageName, nodes.filter { node ->
                 val key = nodeKey(node)
                 key == null || seen.add(key)
-            }) else null
+            }, layer) else null
         } catch (_: RuntimeException) {
             null
         }
@@ -246,6 +286,40 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
     }
 
     private fun nodeKey(node: ObservedNode): String? =
-        if (node.text == null && node.viewId == null) null else "${node.text}|${node.viewId}"
+        if (node.text == null && node.contentDescription == null && node.descendantLabel == null && node.viewId == null) null
+        else "${node.text}|${node.contentDescription}|${node.descendantLabel}|${node.viewId}|${node.context}|${node.inList}|${node.windowLayer}|${node.bounds}"
+
+    private fun findDescendantLabel(node: AccessibilityNodeInfo): String? {
+        var visited = 0
+        fun walk(current: AccessibilityNodeInfo, depth: Int): String? {
+            if (visited++ >= 80 || depth > 5) return null
+            for (index in 0 until current.childCount) {
+                val child = try { current.getChild(index) } catch (_: RuntimeException) { null } ?: continue
+                try {
+                    if (child.isPassword) continue
+                    val label = child.text?.toString()?.trim()?.takeIf(String::isNotEmpty)
+                        ?: child.contentDescription?.toString()?.trim()?.takeIf(String::isNotEmpty)
+                    if (label != null) return label
+                    walk(child, depth + 1)?.let { return it }
+                } finally { child.recycle() }
+            }
+            return null
+        }
+        return walk(node, 0)
+    }
+
+    private fun isInList(node: AccessibilityNodeInfo): Boolean {
+        var parent = try { node.parent } catch (_: RuntimeException) { null }
+        var depth = 0
+        while (parent != null && depth++ < 6) {
+            val found = parent.className?.toString().orEmpty().let { it.contains("Recycler", true) || it.contains("ListView", true) }
+            val next = try { parent.parent } catch (_: RuntimeException) { null }
+            parent.recycle()
+            if (found) { next?.recycle(); return true }
+            parent = next
+        }
+        parent?.recycle()
+        return false
+    }
     private fun liveNodeKey(node: LiveOperatedNode): String = "${node.text}|${node.viewId}|${node.bounds}"
 }

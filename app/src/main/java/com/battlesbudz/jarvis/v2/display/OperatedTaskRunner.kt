@@ -129,7 +129,7 @@ class OperatedTaskRunner(
         var searched = false
         for (attempt in 0 until 8) {
             observation = observe(identity) ?: return OperatedTaskOutcome.Failed("The operated app window could not be read.")
-            val nodes = observation.nodes
+            val nodes = observation.nodes.filter { it.visibilityReason == null }
             val title = nodes.firstOrNull { it.viewId.orEmpty().contains("title", true) }?.text
                 ?: nodes.firstOrNull { it.className.contains("Toolbar", true) }?.text
             if (titleMatches(title, recipient)) { thread = true; break }
@@ -158,14 +158,14 @@ class OperatedTaskRunner(
                 val receipt = tap(identity, observation, compose)
                 if (receipt.reason != "tapped") return OperatedTaskOutcome.Failed("Compose control tap failed: ${receipt.reason}.")
                 val afterCompose = observe(identity) ?: return OperatedTaskOutcome.Failed("The contact search screen could not be read.")
-                val search = afterCompose.nodes.firstOrNull { "editable" in it.stateFlags }
+                val search = afterCompose.nodes.firstOrNull { it.visibilityReason == null && "editable" in it.stateFlags }
                     ?: return OperatedTaskOutcome.Failed("The opened compose screen had no editable search field.")
                 val searchTap = tap(identity, afterCompose, search)
                 if (searchTap.reason != "tapped") return OperatedTaskOutcome.Failed("Contact search field tap failed: ${searchTap.reason}.")
                 if (!type(identity, recipient)) return OperatedTaskOutcome.Failed("The contact search text was not accepted by the operated display.")
                 searched = true
                 val resultsObs = observe(identity) ?: return OperatedTaskOutcome.Failed("Contact search results could not be read.")
-                val results = resultsObs.nodes.filter { "editable" !in it.stateFlags && "clickable" in it.stateFlags }
+                val results = resultsObs.nodes.filter { it.visibilityReason == null && "editable" !in it.stateFlags && "clickable" in it.stateFlags }
                 val exact = results.firstOrNull { it.text.equals(recipient, true) }
                 val starts = results.filter { it.text?.startsWith(recipient, true) == true }
                 val result = exact ?: starts.singleOrNull()
@@ -201,7 +201,7 @@ class OperatedTaskRunner(
             else -> return OperatedTaskOutcome.Failed("The send approval did not complete.")
         }
         val beforeSend = observation
-        val send = beforeSend.nodes.firstOrNull { it.text.equals("Send", true) || it.viewId.orEmpty().contains("send", true) }
+        val send = beforeSend.nodes.firstOrNull { it.visibilityReason == null && (it.text.equals("Send", true) || it.viewId.orEmpty().contains("send", true)) }
             ?: return OperatedTaskOutcome.Failed("No send control was observed in the message thread.")
         if (tap(identity, beforeSend, send).reason != "tapped") return OperatedTaskOutcome.Failed("Send control tap failed.")
         val after = observe(identity) ?: return OperatedTaskOutcome.Failed("The message send result could not be observed.")
@@ -347,7 +347,7 @@ class OperatedTaskRunner(
     }
 
     private fun chooseSearchEditor(nodes: List<com.battlesbudz.jarvis.v2.perception.ObservedNode>) =
-        nodes.filter { "editable" in it.stateFlags && "password" !in it.stateFlags }
+        nodes.filter { it.visibilityReason == null && "editable" in it.stateFlags && "password" !in it.stateFlags }
             .sortedByDescending { node ->
                 (if (node.viewId.orEmpty().contains("search", true)) 4 else 0) +
                     (if (node.text.orEmpty().contains("search", true)) 2 else 0) +
@@ -355,7 +355,7 @@ class OperatedTaskRunner(
             }.firstOrNull()
 
     private fun chooseSearchControl(nodes: List<com.battlesbudz.jarvis.v2.perception.ObservedNode>) =
-        nodes.filter { "clickable" in it.stateFlags && "password" !in it.stateFlags }
+        nodes.filter { it.visibilityReason == null && "clickable" in it.stateFlags && "password" !in it.stateFlags }
             .sortedByDescending { node ->
                 val text = node.text.orEmpty()
                 val viewId = node.viewId.orEmpty()
@@ -396,7 +396,7 @@ class OperatedTaskRunner(
         return receipt
     }
     private fun chooseEditor(nodes: List<com.battlesbudz.jarvis.v2.perception.ObservedNode>, preferMessage: Boolean) =
-        nodes.filter { "editable" in it.stateFlags }.sortedByDescending { node ->
+        nodes.filter { it.visibilityReason == null && "editable" in it.stateFlags }.sortedByDescending { node ->
             (if (node.viewId.orEmpty().contains("compose", true)) 4 else 0) +
                 (if (preferMessage && node.text.orEmpty().contains("message", true)) 2 else 0)
         }.firstOrNull()

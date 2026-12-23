@@ -13,7 +13,7 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity", "click_if_present", "drag_element",
+        "type_text", "send_message", "ui_click_identity", "ui_click_fab", "click_if_present", "drag_element",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
@@ -50,7 +50,18 @@ object RecipeImport {
         val errors = mutableListOf<String>()
         parsed.steps.forEachIndexed { index, step ->
             if (step.type !in executableSteps) errors += "step $index: '${step.type}' is not supported by the import interpreter"
+            if (RecipeCoordinateSteps.isCoordinateStep(step)) errors += "step $index: recipe coordinate actions are not supported; recipes use identities only"
             when (step.type) {
+                "ui_click_xy_percent", "swipe", "gesture" -> errors += "step $index: coordinate-based UI actions are not supported"
+                "double_tap" -> if ((step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank() || step.fields.keys.any { it.endsWith("percent") })
+                    errors += "step $index: double_tap needs an exact text target; coordinate taps are not supported"
+                "scroll" -> if (step.fields.keys.any { it.endsWith("percent") }) errors += "step $index: coordinate-based scroll fallback is not supported"
+                "ui_click_fab" -> if (step.fields.keys != setOf("surface") ||
+                    !allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                    errors += "step $index: ui_click_fab needs only a valid surface package; percent fallback is not supported"
+                "ui_click_identity" -> if (step.fields.keys != setOf("surface", "content_description") ||
+                    step.fields["content_description"].isNullOrBlank() || !allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                    errors += "step $index: ui_click_identity needs a valid surface and content_description"
                 "repeat_until" -> {
                     val action = RecipeValidator.parseRepeatAction(step.fields["action"])
                     if (action == null) errors += "step $index: repeat_until action must be a single step object"
@@ -158,7 +169,7 @@ object RecipeImport {
                     val text = step.fields["text"]
                     if ((description.isNullOrBlank() && text.isNullOrBlank()) ||
                         (description != null && text != null) ||
-                        step.fields.keys.any { it !in setOf("surface", "content_description", "text") })
+                        step.fields.keys.any { it !in setOf("surface", "content_description", "text", "verify_text") })
                         errors += "step $index: click_if_present needs exactly one non-blank content_description or text"
                 }
                 "drag_element" -> {
@@ -183,6 +194,7 @@ object RecipeImport {
                     val action = step.fields["action"]
                     if (action !in actions) errors += "step $index: node_action unknown action '$action'"
                     if ((step.fields["text"] ?: step.fields["target_text"] ?: step.fields["view_id"]).isNullOrBlank()) errors += "step $index: node_action needs text, target_text, or view_id"
+                    if (step.fields["surface"].isNullOrBlank()) errors += "step $index: node_action needs a surface package"
                     if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed, it, emptySet()) } == true) errors += "step $index: node_action surface has invalid package syntax"
                     val numeric = when(action) { "set_progress" -> listOf("progress_value"); "move_window" -> listOf("x","y"); "set_selection" -> listOf("selection_start","selection_end"); else -> emptyList() }
                     numeric.forEach { k ->
@@ -193,8 +205,6 @@ object RecipeImport {
                     if (action == "set_text" && step.fields["text_value"] == null) errors += "step $index: node_action set_text needs text_value"
                 }
                 "set_wheel" -> {
-                    if (listOf("text", "target_text", "view_id").none { !step.fields[it].isNullOrBlank() })
-                        errors += "step $index: set_wheel needs text, target_text, or view_id"
                     step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: set_wheel surface has invalid package syntax" }
                     val raw = step.fields["value"]
                     val valid = if (raw != null && Regex("\\{[a-z][a-z0-9_]*}").matches(raw))

@@ -40,6 +40,14 @@ data class RecipeDerivedInput(val name: String, val from: String, val transform:
 /** One allowlisted step: exactly one key, mirroring the JSON registry shape. */
 data class RecipeStep(val type: String, val fields: Map<String, String> = emptyMap())
 
+/** Marker-only screen contract used to normalize a recipe's starting UI state. */
+data class RecipeScreenMarker(val kind: String, val value: String, val present: Boolean = true)
+data class RecipeStartState(
+    val packageName: String,
+    val expected: String,
+    val screens: Map<String, List<RecipeScreenMarker>>,
+)
+
 data class RecipeVerify(val type: String, val value: String)
 
 data class RecipeStateMachine(
@@ -72,6 +80,7 @@ data class Recipe(
     val stateMachine: RecipeStateMachine? = null,
     val source: String = "bundled",
     val macroText: String? = null,
+    val startState: RecipeStartState? = null,
 ) {
     fun input(name: String): RecipeInput? = inputs.firstOrNull { it.name == name }
 }
@@ -156,6 +165,19 @@ object ImeSpillDecision {
     }
 }
 
+/** Coordinate interaction belongs to the agent visual fallback, never to recipe JSON. */
+internal object RecipeCoordinateSteps {
+    private val coordinateKeys = setOf("x", "y", "x_percent", "y_percent", "start_x", "start_y", "end_x", "end_y",
+        "start_x_percent", "start_y_percent", "end_x_percent", "end_y_percent", "x1", "y1", "x2", "y2")
+    fun isCoordinateStep(step: RecipeStep): Boolean {
+        val keys = step.fields.keys.map { it.lowercase() }.toSet()
+        return step.type in setOf("ui_click_xy_percent", "swipe", "gesture") ||
+            (step.type == "double_tap" && (keys.any { it in coordinateKeys || "percent" in it || it.startsWith("x_") || it.startsWith("y_") } ||
+                (step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank())) ||
+            (step.type == "scroll" && keys.any { it in coordinateKeys || "percent" in it || it.startsWith("x_") || it.startsWith("y_") })
+    }
+}
+
 /** Strict recipe validation, mirroring pre_common.validate_recipe. */
 object RecipeValidator {
     private val NAME_RE = Regex("^[a-z][a-z0-9-]{1,63}$")
@@ -169,8 +191,8 @@ object RecipeValidator {
         "media_control", "go_home", "screenshot", "brightness",
         "long_press_text", "clipboard_write", "paste_clipboard",
         "dismiss_overlay", "click_text", "probe_state", "wait_seconds",
-        "write_audit", "ui_click_xy_percent", "ui_click_identity", "click_if_present",
-        "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll", "repeat_until",
+        "write_audit", "ui_click_identity", "ui_click_fab", "click_if_present",
+        "node_action", "set_wheel", "global_action", "double_tap", "clear_text", "scroll", "repeat_until",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event",
         "show_alarms", "dial", "compose_email", "create_note", "reminder", "drag_element",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
@@ -235,6 +257,21 @@ object RecipeValidator {
         if (recipe.idempotency == RecipeIdempotency.RUN_ONCE && recipe.input("dedupe_key") == null)
             errors += "run_once recipes must declare a dedupe_key input"
         if (recipe.steps.isEmpty()) errors += "steps must be a non-empty list"
+        recipe.startState?.let { start ->
+            if (!RecipeFences.validPackageName(start.packageName)) errors += "start_state package must be a valid package name"
+            if (start.expected !in setOf("list", "editor", "menu", "dialog")) errors += "start_state expected must be list, editor, menu, or dialog"
+            if (start.expected !in start.screens || start.screens[start.expected].orEmpty().isEmpty())
+                errors += "start_state must define at least one marker for its expected screen"
+            start.screens.forEach { (screen, markers) ->
+                if (screen !in setOf("list", "editor", "menu", "dialog")) errors += "start_state screen '$screen' is not supported"
+                if (markers.isEmpty()) errors += "start_state screen '$screen' needs markers"
+                if (markers.none { it.present }) errors += "start_state screen '$screen' needs at least one present marker"
+                markers.forEach { marker ->
+                    if (marker.kind !in setOf("text", "content_description", "resource_id")) errors += "start_state marker kind must be text, content_description, or resource_id"
+                    if (marker.value.isBlank() || marker.value.length > 200) errors += "start_state marker value must be non-blank and at most 200 characters"
+                }
+            }
+        }
         val declared = inputNames.toSet() + recipe.derivedInputs.map { it.name }
         recipe.steps.forEachIndexed { index, step ->
             if (step.type !in STEP_TYPES)
@@ -244,6 +281,16 @@ object RecipeValidator {
             if (step.type == "media_play_from_search" &&
                 (step.fields["package"].isNullOrBlank() || step.fields["query"].isNullOrBlank()))
                 errors += "step $index: media_play_from_search needs package and query strings"
+            if (RecipeCoordinateSteps.isCoordinateStep(step))
+                errors += "step $index: coordinate-based UI actions are not supported"
+            if (step.type == "ui_click_fab" && (step.fields.keys != setOf("surface") ||
+                    step.fields["surface"].isNullOrBlank() ||
+                    (!RecipeFences.validPackageName(step.fields["surface"].orEmpty()) && !Regex("\\{[a-z][a-z0-9_]*}").matches(step.fields["surface"].orEmpty()))))
+                errors += "step $index: ui_click_fab needs only a valid surface package; percent fallback is not supported"
+            if (step.type == "ui_click_identity" && (step.fields.keys != setOf("surface", "content_description") ||
+                    step.fields["content_description"].isNullOrBlank() ||
+                    (!RecipeFences.validPackageName(step.fields["surface"].orEmpty()) && !Regex("\\{[a-z][a-z0-9_]*}").matches(step.fields["surface"].orEmpty()))))
+                errors += "step $index: ui_click_identity needs a valid surface and content_description"
             if (step.type == "send_message" && recipe.recipeClass != RecipeClass.C)
                 errors += "step $index: send_message is class C only"
             if (step.type == "drag_element") {
@@ -257,6 +304,10 @@ object RecipeValidator {
             }
             if (step.type == "node_action" && step.fields["action"] !in setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold"))
                 errors += "step $index: node_action has an unknown action"
+            if (step.type == "node_action" && step.fields["surface"].isNullOrBlank())
+                errors += "step $index: node_action needs a surface package"
+            if (step.type == "node_action" && (step.fields["text"] ?: step.fields["target_text"] ?: step.fields["view_id"]).isNullOrBlank())
+                errors += "step $index: node_action needs an exact text or resource ID target"
             if (step.type == "global_action" && step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center"))
                 errors += "step $index: global_action has an unknown action"
             if (step.type == "press_key" && step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous"))
@@ -289,7 +340,8 @@ object RecipeValidator {
                     val nestedAllowed = when (nested.type) {
                         "press_back" -> nested.fields.keys.all { it == "surface" }
                         "click_text" -> nested.fields.keys.all { it in setOf("surface", "text") } && !nested.fields["text"].isNullOrBlank()
-                        "ui_click_identity" -> nested.fields.keys == setOf("content_description") && !nested.fields["content_description"].isNullOrBlank()
+                        "ui_click_identity" -> nested.fields.keys == setOf("surface", "content_description") &&
+                            !nested.fields["content_description"].isNullOrBlank()
                         "click_if_present" -> nested.fields.keys.all { it in setOf("surface", "text", "content_description") } &&
                             (nested.fields["text"].isNullOrBlank() xor nested.fields["content_description"].isNullOrBlank())
                         "wait_seconds" -> nested.fields.keys.size == 1 && (nested.fields["value"] ?: nested.fields["seconds"])
@@ -533,7 +585,7 @@ object RecipeJson {
         "name", "version", "title", "class", "status", "idempotency",
         "inputs", "steps", "verify", "on_failure", "approval",
     )
-    private val OPTIONAL = setOf("app", "proven_against", "derived_inputs", "notes", "exec", "state_machine")
+    private val OPTIONAL = setOf("app", "proven_against", "derived_inputs", "notes", "exec", "state_machine", "start_state")
 
     sealed interface Result {
         data class Parsed(val recipe: Recipe) : Result
@@ -553,7 +605,7 @@ object RecipeJson {
         (REQUIRED - keys).sorted().forEach { errors += "missing required field: $it" }
         for (field in listOf("app", "proven_against", "notes"))
             if (root.has(field) && root.opt(field) !is String) errors += "$field must be a string"
-        for (field in listOf("derived_inputs", "state_machine"))
+        for (field in listOf("derived_inputs", "state_machine", "start_state"))
             if (root.has(field) && root.opt(field) !is JSONObject) errors += "$field must be an object"
         // Registry files evolve independently. Unknown fields are ignored;
         // required fields and every field we interpret remain type checked.
@@ -725,6 +777,38 @@ object RecipeJson {
                 onUnknown = machine.optString("on_unknown"),
             )
         }
+        val startState = root.optJSONObject("start_state")?.let { start ->
+            val packageName = start.opt("package") as? String
+            val expected = start.opt("expected") as? String
+            if (packageName == null) errors += "start_state package must be a string"
+            if (expected == null) errors += "start_state expected must be a string"
+            val screens = linkedMapOf<String, List<RecipeScreenMarker>>()
+            val screensJson = start.optJSONObject("screens")
+            if (screensJson == null) errors += "start_state screens must be an object" else {
+                screensJson.keys().asSequence().sorted().forEach { screen ->
+                    val array = screensJson.optJSONArray(screen)
+                    if (array == null) { errors += "start_state screen $screen must be a marker list"; return@forEach }
+                    val markers = mutableListOf<RecipeScreenMarker>()
+                    for (markerIndex in 0 until array.length()) {
+                        val marker = array.optJSONObject(markerIndex)
+                        if (marker == null) { errors += "start_state screen $screen marker $markerIndex must be an object"; continue }
+                        if (marker.keys().asSequence().any { it !in setOf("kind", "value", "present") })
+                            errors += "start_state screen $screen marker $markerIndex accepts only kind, value, and present"
+                        val kind = marker.opt("kind") as? String
+                        val value = marker.opt("value") as? String
+                        val present = marker.opt("present") as? Boolean
+                        if (kind == null) errors += "start_state screen $screen marker $markerIndex kind must be a string"
+                        if (value == null) errors += "start_state screen $screen marker $markerIndex value must be a string"
+                        if (marker.has("present") && present == null) errors += "start_state screen $screen marker $markerIndex present must be true or false"
+                        if (kind != null && value != null) markers += RecipeScreenMarker(kind, value, present ?: true)
+                    }
+                    screens[screen] = markers
+                }
+            }
+            if (start.keys().asSequence().any { it !in setOf("package", "expected", "screens") })
+                errors += "start_state accepts only package, expected, and screens"
+            if (packageName != null && expected != null) RecipeStartState(packageName, expected, screens) else null
+        }
         val recipe = Recipe(
             name = name,
             version = version,
@@ -744,6 +828,7 @@ object RecipeJson {
             notes = root.opt("notes") as? String,
             stateMachine = stateMachine,
             source = "imported",
+            startState = startState,
         )
         errors += RecipeValidator.validate(recipe)
         return if (errors.isEmpty()) Result.Parsed(recipe) else Result.Rejected(errors)

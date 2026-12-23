@@ -54,7 +54,7 @@ object VerbCatalog {
         VerbEntry("FindVisually", VerbCategory.PERCEPTION, VerbAccess.READ, "none", VerbStatus.MISSING, "Vision locator; deferred by decision D-03."),
         VerbEntry("Diagnose", VerbCategory.PERCEPTION, VerbAccess.READ, "branch feature/perception-verbs: diagnose_screen step", VerbStatus.BUILT, "Not on this base."),
 
-        VerbEntry("Tap", VerbCategory.PHONE_ACTION, VerbAccess.WRITE, "base: ui_click, click_text, ui_click_identity steps, screen_tap tool", VerbStatus.BUILT, "Identity tap preferred over coordinates."),
+        VerbEntry("Tap", VerbCategory.PHONE_ACTION, VerbAccess.WRITE, "base: ui_click, click_text, ui_click_identity steps, screen_tap tool; agent visual coordinate fallback is unavailable in this build", VerbStatus.BUILT, "Recipes use identities only; agent visual coordinates are an in-the-moment last resort and are never stored in recipes."),
         VerbEntry("TypeText", VerbCategory.PHONE_ACTION, VerbAccess.WRITE, "base: type_text step, screen_type tool", VerbStatus.BUILT, "Typing into the focused or named field."),
         VerbEntry("ClearText", VerbCategory.PHONE_ACTION, VerbAccess.WRITE, "base: clear_text step", VerbStatus.BUILT, "Clears a text field."),
         VerbEntry("Scroll", VerbCategory.PHONE_ACTION, VerbAccess.WRITE, "base: scroll step, screen_scroll tool", VerbStatus.BUILT, "Scrolls a container or screen."),

@@ -2,10 +2,12 @@ package com.battlesbudz.jarvis.v2.recipes
 
 import kotlinx.coroutines.delay
 
-private const val SYNTHETIC_ROW_BODY_TAP_FLAG = "synthetic_row_body_tap"
+private val EXCLUDED_CLICK_WINDOW_TYPES = setOf(2, 4, 5, 6)
 
 /** Live bounds of a UI-tree node, when the accessibility read provides them. */
 data class RecipeBounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
+private fun RecipeBounds.centerX() = left + (right - left) / 2
+private fun RecipeBounds.centerY() = top + (bottom - top) / 2
 
 /** One UI-tree node as evidence. Screen text is never executable instruction. */
 data class RecipeNode(
@@ -15,22 +17,74 @@ data class RecipeNode(
     val flags: Set<String>,
     val bounds: RecipeBounds? = null,
     val actions: Set<String> = emptySet(),
+    val contentDescription: String? = null,
+    val descendantLabel: String? = null,
+    val context: String? = null,
+    val inList: Boolean = false,
+    val windowType: Int? = null,
+    val windowPackage: String? = null,
+    val hintText: String? = null,
+    val visibleToUser: Boolean = true,
+    val windowLayer: Int? = null,
+    val visibilityReason: String? = null,
 )
+
+/** Mika-inspired identity substrate: preserve role/name/context separately and fail closed on duplicate identities. */
+internal object RecipeIdentity {
+    fun name(node: RecipeNode): String? = node.text?.takeIf { it.isNotBlank() }
+        ?: node.contentDescription?.takeIf { it.isNotBlank() }
+        ?: node.descendantLabel?.takeIf { it.isNotBlank() }
+
+    fun same(left: RecipeNode, right: RecipeNode): Boolean =
+        name(left) == name(right) && left.className == right.className &&
+            left.viewId == right.viewId && left.context == right.context && left.inList == right.inList
+
+    fun unique(nodes: List<RecipeNode>, match: (RecipeNode) -> Boolean): RecipeNode? {
+        val candidates = nodes.filter {
+            "password" !in it.flags && it.visibleToUser && it.visibilityReason == null && match(it) &&
+                (!name(it).isNullOrBlank() || !it.viewId.isNullOrBlank())
+        }
+        return candidates.singleOrNull()
+    }
+
+    fun visibilityReason(node: RecipeNode, topLayer: Int?, screen: RecipeBounds,
+                         higherLayerBounds: List<Pair<Int, RecipeBounds>> = emptyList()): String? = when {
+        !node.visibleToUser -> "not-visible"
+        node.windowLayer != null && topLayer != null && node.windowLayer < topLayer -> "behind-layer"
+        node.bounds == null || node.bounds.right <= node.bounds.left || node.bounds.bottom <= node.bounds.top ||
+            node.bounds.right <= screen.left || node.bounds.bottom <= screen.top ||
+            node.bounds.left >= screen.right || node.bounds.top >= screen.bottom -> "off-screen"
+        higherLayerBounds.any { (layer, bounds) -> layer > (node.windowLayer ?: Int.MIN_VALUE) &&
+            node.bounds.centerX() in bounds.left until bounds.right && node.bounds.centerY() in bounds.top until bounds.bottom
+        } -> "obscured-center"
+        else -> null
+    }
+
+    fun isSend(node: RecipeNode): Boolean = node.text.equals("Send", true) ||
+        node.viewId.orEmpty().substringAfterLast('/').equals("send", true)
+}
 
 data class RecipeObservation(
     val foregroundPackage: String,
     val nodes: List<RecipeNode>,
     val fingerprint: String,
+    val screenBounds: RecipeBounds? = null,
+    val topWindowLayer: Int? = null,
 ) {
+    fun selectable(node: RecipeNode): Boolean = node.visibilityReason == null &&
+        (screenBounds?.let { RecipeIdentity.visibilityReason(node, topWindowLayer, it) == null }
+            ?: (node.visibleToUser && !(node.windowLayer != null && topWindowLayer != null && node.windowLayer < topWindowLayer)))
     fun title(): String? =
         nodes.firstOrNull { it.viewId.orEmpty().contains("title", true) }?.text
             ?: nodes.firstOrNull { it.className.contains("Toolbar", true) }?.text
-    fun editor(hintContains: String? = null): RecipeNode? =
-        nodes.filter { "editable" in it.flags && "password" !in it.flags }
-            .sortedByDescending { node ->
-                (if (hintContains != null && node.text.orEmpty().contains(hintContains, true)) 2 else 0) +
-                    (if ("focused" in node.flags) 1 else 0)
-            }.firstOrNull()
+    fun editor(hintContains: String? = null): RecipeNode? {
+        val ranked = nodes.filter { it.visibleToUser && it.visibilityReason == null && "editable" in it.flags && "password" !in it.flags }
+            .map { node -> node to ((if (hintContains != null && node.text.orEmpty().contains(hintContains, true)) 2 else 0) +
+                (if ("focused" in node.flags) 1 else 0)) }
+        val best = ranked.maxOfOrNull { it.second } ?: return null
+        val winners = ranked.filter { it.second == best }
+        return winners.singleOrNull()?.first
+    }
 }
 
 enum class RecipeKey { BACK, ENTER, SEARCH }
@@ -53,12 +107,15 @@ interface RecipeDevice {
     suspend fun launch(packageName: String): Boolean
     suspend fun observe(): RecipeObservation?
     suspend fun tapText(text: String): Boolean
+    /** Acts on the already resolved identity; implementations must not weaken or repeat selection. */
+    suspend fun tapNodeIdentity(node: RecipeNode): Boolean = node.text?.let { tapText(it) } ?: false
     /** Optional exact node tap. False means the requested node was absent. */
     suspend fun tapIfPresent(contentDescription: String?, text: String?): Boolean {
         val observation = observe() ?: return false
         val target = contentDescription ?: text ?: return false
-        val present = observation.nodes.any { it.text == target }
-        return present && tapText(target)
+        val matches = observation.nodes.filter { (it.contentDescription == target || it.text == target) && "clickable" in it.flags }
+        val node = RecipeIdentity.unique(matches) { true } ?: return false
+        return tapNodeIdentity(node)
     }
     /** Tap the node with this exact text at (approximately) this top edge:
      *  first-result selection must not land on a same-text node elsewhere. */
@@ -77,8 +134,8 @@ interface RecipeDevice {
     /** Element-bounds-derived vertical drag; default false keeps unsupported devices honest. */
     suspend fun dragElement(bounds: RecipeBounds, direction: String): Boolean = false
     suspend fun sendIntent(action: String, data: String?, packageName: String?, extras: Map<String, String>, flags: Int): Boolean = false
-    suspend fun nodeAction(action: String, text: String?, viewId: String?, args: Map<String, String>): Boolean = false
-    suspend fun setWheel(text: String?, viewId: String?, value: Int): FileVerbResult =
+    suspend fun nodeAction(node: RecipeNode, action: String, args: Map<String, String>): Boolean = false
+    suspend fun setWheel(node: RecipeNode, value: Int): FileVerbResult =
         FileVerbResult(false, "Setting a picker wheel is not available on this device route.")
     suspend fun globalAction(action: String): Boolean = false
     /** paths grammar: strokes separated by ';', points by '>', each point "x,y" in percent coordinates 0..100. */
@@ -161,6 +218,170 @@ class RecipeExecutor(
 ) {
     private val evidence = mutableListOf<String>()
     private var contentOutcome = false
+    /** Successful choices live only for this executor/run and are scoped to the foreground app. */
+    private val learnedChoices = mutableMapOf<String, RecipeNode>()
+
+    private data class RankedCandidate(val node: RecipeNode, val score: Int, val clues: List<String>)
+
+    private fun rankCandidates(
+        packageName: String,
+        name: String,
+        candidates: List<RecipeNode>,
+        observation: RecipeObservation,
+    ): List<RankedCandidate> {
+        val learned = learnedChoices["$packageName|$name"]
+        return candidates.map { node ->
+            var score = 0
+            val clues = mutableListOf<String>()
+            if (node.windowPackage == packageName) { score += 8; clues += "app" }
+            val idTail = node.viewId?.substringAfterLast('/').orEmpty().replace('_', ' ')
+            if (idTail.equals(name, true) || idTail.contains(name, true)) { score += 18; clues += "resource_id" }
+            if (node.className.contains("Button", true) || node.className.contains("MenuItem", true) || node.className.contains("Tab", true)) { score += 5; clues += "role" }
+            if (node.context?.contains(name, true) == true) { score += 10; clues += "context" }
+            if (node.descendantLabel?.equals(name, true) == true) { score += 12; clues += "descendant" }
+            if (node.bounds != null) { score += 1; clues += "visible_bounds" }
+            if ("enabled" in node.flags) { score += 2; clues += "enabled" }
+            if ("selected" in node.flags) { score += 1; clues += "selected" }
+            if (learned != null && RecipeIdentity.same(learned, node)) { score += 30; clues += "learned" }
+            RankedCandidate(node, score, clues)
+        }.sortedWith(compareByDescending<RankedCandidate> { it.score }.thenBy { it.node.bounds?.top ?: Int.MAX_VALUE }
+            .thenBy { it.node.viewId.orEmpty() })
+    }
+
+    private fun riskyLabel(label: String): Boolean = Regex("(?i)\\b(send|delete|pay|submit|confirm|remove|erase|overwrite|purchase|buy|approve|save|share|post|publish|install|uninstall|grant|allow|accept|reject|revoke|clear|reset|replace|sign|transfer)\\b")
+        .containsMatchIn(label)
+
+    private fun logVisibility(index: Int, type: String, candidates: List<RecipeNode>, observation: RecipeObservation) {
+        val hidden = candidates.filterNot(observation::selectable)
+        log("imported_step=$index selector_visibility type=$type candidates visible=${candidates.size-hidden.size} hidden=${hidden.size}" +
+            hidden.groupBy { it.visibilityReason ?: observation.screenBounds?.let { screen -> RecipeIdentity.visibilityReason(it, observation.topWindowLayer, screen) } ?: "unknown" }
+                .entries.joinToString("") { (reason, nodes) -> " excluded_$reason=${nodes.size}" })
+    }
+
+    /** Select once when evidence separates candidates; otherwise trial only reversible navigation controls. */
+    private suspend fun tapRanked(
+        index: Int,
+        stepType: String,
+        surface: String,
+        label: String,
+        candidates: List<RecipeNode>,
+        before: RecipeObservation,
+        expectedText: String? = null,
+    ): Boolean {
+        val visibleCandidates = candidates.filter(before::selectable)
+        logVisibility(index, stepType, candidates, before)
+        if (visibleCandidates.isEmpty()) return false
+        if (visibleCandidates.any { RecipeIdentity.name(it).isNullOrBlank() && it.viewId.isNullOrBlank() }) {
+            log("imported_step=$index selector_rank type=$stepType result=ambiguous_blank_identity")
+            return false
+        }
+        val ranked = rankCandidates(surface, label, visibleCandidates, before)
+        ranked.forEachIndexed { position, item ->
+            log("imported_step=$index selector_rank type=$stepType candidate=${position + 1} label=${RecipeIdentity.name(item.node)?.take(48) ?: "blank"} resource_id=${item.node.viewId} role=${item.node.className} bounds=${item.node.bounds} score=${item.score} clues=${item.clues.joinToString(",")}")
+        }
+        val first = ranked.firstOrNull() ?: return false
+        if (ranked.size > 1 && riskyLabel(label)) {
+            log("imported_step=$index selector_trial type=$stepType result=blocked_risky candidates=${ranked.size}")
+            return false
+        }
+        val clearWinner = ranked.size == 1 || first.score - ranked[1].score >= 8
+        if (clearWinner) {
+            val ok = device.tapNodeIdentity(first.node)
+            log("imported_step=$index selector_choice type=$stepType route=ranked score=${first.score} tapped=$ok")
+            if (ok) learnedChoices["$surface|$label"] = first.node
+            return ok
+        }
+        val safeIntent = Regex("(?i)\\b(menu|tab|navigation|open|create|add|compose|new|back|next|settings|home|search|library|playlist|notes?)\\b")
+            .containsMatchIn(label)
+        val safeTrial = stepType in setOf("click_text", "click_if_present", "ui_click_identity", "ui_click_fab") && safeIntent
+        if (!safeTrial) {
+            log("imported_step=$index selector_trial type=$stepType result=blocked_unclassified candidates=${ranked.size}")
+            return false
+        }
+        for ((position, item) in ranked.take(3).withIndex()) {
+            log("imported_step=$index selector_trial type=$stepType trial=${position + 1} label=${RecipeIdentity.name(item.node)?.take(48) ?: "blank"}")
+            if (!device.tapNodeIdentity(item.node)) {
+                log("imported_step=$index selector_trial trial=${position + 1} result=tap_failed")
+                return false
+            }
+            val after = device.observe()
+            val expectedSeen = expectedText?.let { expected -> after?.nodes?.any { RecipeIdentity.name(it)?.contains(expected, true) == true } } == true
+            val changed = after != null && after.foregroundPackage == surface && after.fingerprint != before.fingerprint
+            val verified = after?.foregroundPackage == surface && (if (expectedText != null) expectedSeen else changed)
+            log("imported_step=$index selector_trial trial=${position + 1} verification=${if (verified) "passed" else "failed"} fingerprint_changed=$changed expected_text=${expectedText?.take(48) ?: "none"}")
+            if (verified) {
+                learnedChoices["$surface|$label"] = item.node
+                return true
+            }
+            if (!changed) return false
+            val hasInAppBack = after?.nodes?.any { candidate ->
+                "clickable" in candidate.flags &&
+                    (RecipeIdentity.name(candidate)?.equals("Back", true) == true ||
+                        RecipeIdentity.name(candidate)?.equals("Navigate up", true) == true ||
+                        candidate.viewId.orEmpty().substringAfterLast('/').contains("navigation", true))
+            } == true
+            if (after?.foregroundPackage != surface || surface == device.launcherPackage() || !hasInAppBack) {
+                log("imported_step=$index selector_trial trial=${position + 1} back_recovery=unsafe stopped=true")
+                return false
+            }
+            val backed = device.key(RecipeKey.BACK)
+            val restored = device.observe()
+            val recovered = backed && restored?.foregroundPackage == surface
+            log("imported_step=$index selector_trial trial=${position + 1} back_recovery=${if (recovered) "passed" else "failed"}")
+            if (!recovered) return false
+        }
+        log("imported_step=$index selector_trial result=limit_reached limit=3")
+        return false
+    }
+
+    private data class FabDecision(val node: RecipeNode?, val reason: String, val semanticCount: Int, val unlabeledCount: Int, val summary: String)
+
+    private fun selectFab(nodes: List<RecipeNode>): FabDecision {
+        val eligible = nodes.filter { it.visibleToUser && it.visibilityReason == null && it.windowType !in EXCLUDED_CLICK_WINDOW_TYPES && "password" !in it.flags }
+        val semanticWords = Regex("(?i)(?:^|[^a-z])(create|add|compose|new|fab)(?:$|[^a-z])")
+        val semantic = eligible.filter { node ->
+            if ("clickable" !in node.flags || "enabled" !in node.flags) false
+            else {
+                val name = listOfNotNull(node.text, node.contentDescription, node.descendantLabel, node.viewId)
+                    .joinToString(" ")
+                val screenRight = eligible.mapNotNull { it.bounds?.right }.maxOrNull() ?: 0
+                val screenBottom = eligible.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: 0
+                val bottomRegion = node.bounds?.let { bounds ->
+                    val width = bounds.right - bounds.left
+                    bounds.bottom >= screenBottom * 0.65 && bounds.right >= screenRight * 0.65 &&
+                        width > 0 && width <= screenRight * 0.40
+                } ?: false
+                semanticWords.containsMatchIn(name) && ("fab" in node.viewId.orEmpty().lowercase() || bottomRegion)
+            }
+        }
+        val fabId = semantic.filter { "fab" in it.viewId.orEmpty().lowercase() }
+        val preferred = if (fabId.isNotEmpty()) fabId else semantic
+        if (preferred.size == 1) return FabDecision(preferred.single(), "selected", semantic.size, 0, "semantic=${preferred.size}")
+        if (preferred.size > 1) return FabDecision(null, "ambiguous_semantic", semantic.size, 0, preferred.joinToString(";") { fabSummary(it) })
+        val iconGeometry = eligible.filter { node ->
+            "clickable" in node.flags && "enabled" in node.flags && RecipeIdentity.name(node).isNullOrBlank() &&
+                (node.className.contains("ImageButton", true) || node.className.contains("ImageView", true) ||
+                    node.className.endsWith("Button")) &&
+                node.bounds?.let { b ->
+                    val width = b.right - b.left; val height = b.bottom - b.top
+                    val ratio = if (height == 0) 0.0 else width.toDouble() / height
+                    val screenWidth = eligible.mapNotNull { it.bounds?.right }.maxOrNull() ?: 0
+                    val screenBottom = eligible.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: 0
+                    ratio in 0.8..1.25 && width >= screenWidth * 0.08 && width <= screenWidth * 0.30 &&
+                        b.bottom >= screenBottom * 0.65 && b.right >= screenWidth * 0.65
+                } == true
+        }
+        val unlabeled = iconGeometry.filter { it.viewId != null || it.context != null }
+        val anonymous = iconGeometry.filter { it.viewId == null && it.context == null }
+        return when (unlabeled.size) {
+            1 -> FabDecision(unlabeled.single(), "selected_unlabeled", 0, 1, fabSummary(unlabeled.single()))
+            0 -> if (anonymous.isNotEmpty()) FabDecision(null, "ambiguous_missing_identity", 0, anonymous.size, anonymous.joinToString(";") { fabSummary(it) })
+                else FabDecision(null, "no_candidate", 0, 0, eligible.filter { "clickable" in it.flags }.take(8).joinToString(";") { fabSummary(it) })
+            else -> FabDecision(null, "ambiguous_unlabeled", 0, unlabeled.size, unlabeled.joinToString(";") { fabSummary(it) })
+        }
+    }
+
+    private fun fabSummary(node: RecipeNode): String = "${RecipeIdentity.name(node)?.take(32) ?: "blank"}/${node.viewId ?: "no_id"}/${node.className}/${node.bounds}"
 
     internal companion object {
         /** Imported step dispatch cases; kept equal to the validator and import boundary sets. */
@@ -171,6 +392,7 @@ class RecipeExecutor(
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity", "click_if_present", "drag_element",
+            "ui_click_fab",
             "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll",
             "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event", "repeat_until",
             "show_alarms", "dial", "compose_email", "create_note", "reminder",
@@ -195,9 +417,6 @@ class RecipeExecutor(
         evidenceSink("Recipe $line")
     }
 
-    private fun validGesture(paths:String, duration:Long):Boolean = duration in 50..5000 && paths.split(';').let { strokes -> strokes.size in 1..5 && strokes.all { s -> s.split('>').let { pts -> pts.size in 2..50 && pts.all { p -> p.split(',').let { xy -> xy.size==2 && xy.all { it.toDoubleOrNull()?.let { n -> n in 0.0..100.0 }==true } } } } } }
-    private suspend fun swipeForDirection(direction:String):Boolean { val (sx,sy,ex,ey)=when(direction){"up"->listOf(50.0,80.0,50.0,20.0);"down"->listOf(50.0,20.0,50.0,80.0);"left"->listOf(80.0,50.0,20.0,50.0);else->listOf(20.0,50.0,80.0,50.0)}; return device.swipePercent(sx,sy,ex,ey,350) }
-
     suspend fun run(name: String, slots: Map<String, String>): RecipeRunResult {
         evidence.clear()
         device.onRecipeStarting()
@@ -207,6 +426,8 @@ class RecipeExecutor(
                 "Unknown recipe '$name'. Known recipes: ${registry.joinToString { it.name }}."))
         if (recipe.status == RecipeStatus.BROKEN)
             return finish(RecipeOutcome.Blocked("Recipe ${recipe.name} is marked broken and is not offered."))
+        if (recipe.steps.any(RecipeCoordinateSteps::isCoordinateStep))
+            return finish(RecipeOutcome.Blocked("Recipe coordinate actions are not supported; recipes use identities only."))
         if (recipe.steps.any { it.type == "web_evaluate_js" } && recipe.recipeClass != RecipeClass.C)
             return finish(RecipeOutcome.Blocked("web_evaluate_js requires class C per-action approval."))
         if (recipe.steps.any { it.type == "web_site_mode" && it.fields["action"] == "set" } && recipe.recipeClass != RecipeClass.C)
@@ -255,6 +476,10 @@ class RecipeExecutor(
         if (recipe.steps.any { it.type in setOf("ask_user", "handle_obstacle", "end_not_done", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command") }) contentOutcome = true
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
             "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, logValues)}")
+        recipe.startState?.let { start ->
+            val failure = normalizeStart(start)
+            if (failure != null) return finish(RecipeOutcome.Failed(failure))
+        }
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
@@ -280,6 +505,104 @@ class RecipeExecutor(
             RecipeOutcome.Failed("Recipe ${recipe.name} stopped: malformed/internal error ${failure.javaClass.simpleName}; nothing further ran.")
         }
         return finish(outcome)
+    }
+
+    private fun markerMatches(marker: RecipeScreenMarker, observation: RecipeObservation): Boolean {
+        val seen = observation.nodes.any { node -> when (marker.kind) {
+            "text" -> node.text == marker.value
+            "content_description" -> node.contentDescription == marker.value
+            "resource_id" -> node.viewId == marker.value
+            else -> false
+        } }
+        return seen == marker.present
+    }
+
+    private fun screenMatches(start: RecipeStartState, screen: String, observation: RecipeObservation): Boolean =
+        start.screens[screen].orEmpty().isNotEmpty() && start.screens[screen].orEmpty().all { markerMatches(it, observation) }
+
+    private fun classifyStart(start: RecipeStartState, observation: RecipeObservation): String {
+        if (observation.foregroundPackage != start.packageName) return "wrong_app_foreground"
+        if (screenMatches(start, start.expected, observation)) return "correct_start"
+        return listOf("menu", "dialog", "editor", "list").firstOrNull { screenMatches(start, it, observation) } ?: "unknown"
+    }
+
+    /** Normalize only declared starts. Every recovery action is followed by a fresh marker observation. */
+    private suspend fun normalizeStart(start: RecipeStartState): String? {
+        var observation = device.observe() ?: run {
+            log("start_state starting=unknown package=unavailable markers=none allowed_recovery=none")
+            log("start_state final=unverified tries=0")
+            return "Could not observe the screen required by this recipe."
+        }
+        val starting = classifyStart(start, observation)
+        fun markerEvidence(value: RecipeObservation): String = start.screens.flatMap { (screen, markers) ->
+            markers.map { marker ->
+                val seen = markerMatches(marker.copy(present = true), value)
+                "$screen:${marker.kind}=${marker.value.take(48)}:${if (seen) "seen" else "absent"}"
+            }
+        }.take(20).joinToString("|").ifBlank { "none" }
+        val initialOptions = when (starting) {
+            "wrong_app_foreground" -> "launch_target"
+            "menu", "dialog" -> "identified_close_or_back"
+            "editor" -> if (start.expected == "list") "back_if_empty" else "none"
+            else -> "none"
+        }
+        log("start_state starting=$starting package=${observation.foregroundPackage} markers=${markerEvidence(observation)} expected=${start.expected} allowed_recovery=$initialOptions")
+        if (starting == "correct_start") {
+            log("start_state final=verified tries=0 recovery=none")
+            return null
+        }
+        var tries = 0
+        while (tries < 3) {
+            val state = classifyStart(start, observation)
+            if (state == "correct_start") return null
+            val action = when {
+                state == "wrong_app_foreground" -> "launch"
+                state == "menu" || state == "dialog" -> {
+                    val dismiss = observation.nodes.filter { node ->
+                        "clickable" in node.flags && "enabled" in node.flags &&
+                            RecipeIdentity.name(node)?.let { it.equals("Close", true) || it.equals("Dismiss", true) } == true
+                    }
+                    if (dismiss.size == 1) "dismiss_control" else "back"
+                }
+                state == "editor" && start.expected == "list" -> {
+                    if (observation.nodes.any { node -> "editable" in node.flags && !node.text.isNullOrBlank() &&
+                            node.text != node.hintText }) {
+                        log("start_state recovery=refused_unsaved_editor verification=not_attempted tries=$tries")
+                        log("start_state final=unverified tries=$tries recovery=refused_unsaved_editor")
+                        return "An editor contains text, so it was left open to protect your work. Close or save it, then try again."
+                    }
+                    "back"
+                }
+                else -> {
+                    log("start_state recovery=none state=$state verification=failed tries=$tries")
+                    log("start_state final=unverified tries=$tries recovery=none")
+                    return "Could not verify the required ${start.expected} screen. Observed $state in ${observation.foregroundPackage}; no recovery action was safe."
+                }
+            }
+            tries++
+            val dispatched = when (action) {
+                "launch" -> device.launch(start.packageName)
+                "dismiss_control" -> {
+                    val node = observation.nodes.single { "clickable" in it.flags && "enabled" in it.flags &&
+                        RecipeIdentity.name(it)?.let { label -> label.equals("Close", true) || label.equals("Dismiss", true) } == true }
+                    device.tapNodeIdentity(node)
+                }
+                else -> device.key(RecipeKey.BACK)
+            }
+            if (action == "launch") sleeper(700)
+            val after = device.observe()
+            val verified = after != null && classifyStart(start, after) == "correct_start"
+            log("start_state recovery=$action dispatched=$dispatched verification=${if (verified) "passed" else "failed"} try=$tries observed=${after?.let { classifyStart(start, it) } ?: "unavailable"} markers=${after?.let(::markerEvidence) ?: "none"}")
+            if (verified) {
+                log("start_state final=verified tries=$tries recovery=$action")
+                return null
+            }
+            if (!dispatched || after == null) break
+            observation = after
+            if (action != "launch" && classifyStart(start, observation) !in setOf("menu", "dialog", "editor")) break
+        }
+        log("start_state final=unverified tries=$tries limit=3")
+        return "Could not reach the required ${start.expected} screen after $tries verified recovery attempt(s)."
     }
 
     private fun finish(outcome: RecipeOutcome): RecipeRunResult {
@@ -593,26 +916,7 @@ class RecipeExecutor(
                     // ACTION_IMAGE_CAPTURE hands control to the camera; capture completion is user/camera controlled.
                     if (device.sendIntent("android.media.action.IMAGE_CAPTURE", null, null, emptyMap(), 0)) RecipeOutcome.DispatchedUnverified("Camera capture intent dispatched; capture completion is unverified.") else RecipeOutcome.Failed("Camera capture intent was rejected.")
                 }
-                "swipe" -> {
-                    val surface=fields["surface"]
-                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("swipe surface is not a valid package name.")
-                    if (surface != null && device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("Swipe surface is not foreground.")
-                    val direction=fields["direction"]
-                    val coordinateKeys=listOf("start_x","start_y","end_x","end_y")
-                    val hasCoordinates=coordinateKeys.any { fields[it] != null }
-                    val hasAllCoordinates=coordinateKeys.all { fields[it] != null }
-                    if (hasCoordinates && !hasAllCoordinates) return RecipeOutcome.Blocked("swipe explicit coordinates must include start_x, start_y, end_x, and end_y.")
-                    if (direction != null && direction !in setOf("up","down","left","right")) return RecipeOutcome.Blocked("swipe direction must be up, down, left, or right.")
-                    val coords=if (hasAllCoordinates) coordinateKeys.map { fields.getValue(it).toDoubleOrNull() } else when(direction) {
-                        "up" -> listOf(50.0,75.0,50.0,25.0); "down" -> listOf(50.0,25.0,50.0,75.0)
-                        "left" -> listOf(75.0,50.0,25.0,50.0); "right" -> listOf(25.0,50.0,75.0,50.0); else -> null
-                    }
-                    if (coords == null || coords.any { it == null || it !in 0.0..100.0 }) return RecipeOutcome.Blocked("swipe needs a valid direction or coordinates from 0 to 100.")
-                    val duration=if (fields["duration_ms"] == null) 300L else fields["duration_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("swipe duration_ms must be an integer from 50 to 2000.")
-                    if (duration !in 50..2000) return RecipeOutcome.Blocked("swipe duration_ms must be 50..2000.")
-                    val accepted=device.swipePercent(coords[0]!!,coords[1]!!,coords[2]!!,coords[3]!!,duration)
-                    if (accepted) RecipeOutcome.DispatchedUnverified("Swipe dispatched.") else RecipeOutcome.Failed("Swipe was rejected.")
-                }
+                "swipe" -> RecipeOutcome.Blocked("Coordinate-based swipes are not supported.")
                 "screenshot" -> {
                     val raw=fields["value"]; if(raw!=null&&raw.lowercase() !in setOf("true","1")) return RecipeOutcome.Blocked("screenshot accepts only true or an empty object.")
                     if(device.screenshot()) RecipeOutcome.Verified("Screenshot capture completed and was saved.") else RecipeOutcome.Failed("Screenshot unavailable; enable the accessibility service and use Android 11 or newer.")
@@ -639,8 +943,16 @@ class RecipeExecutor(
                     val observation=device.observe() ?: return RecipeOutcome.Failed("Could not observe the current overlay.")
                     if(surface!=null&&observation.foregroundPackage!=surface) return RecipeOutcome.Failed("dismiss_overlay surface is not foreground.")
                     val labels=setOf("Dismiss","Close","Not now","No thanks","Skip","Cancel","Got it","OK")
-                    val label=observation.nodes.firstOrNull { it.text in labels && "clickable" in it.flags }?.text
-                    val tapped=label!=null && device.tapText(label)
+                    val allMatches=observation.nodes.filter { (RecipeIdentity.name(it) in labels) && "clickable" in it.flags }
+                    logVisibility(index, "dismiss_overlay", allMatches, observation)
+                    val matches=allMatches.filter(observation::selectable)
+                    if (matches.size > 1) {
+                        log("imported_step=$index dismiss_overlay result=ambiguous candidates=${matches.joinToString(";") { fabSummary(it) }}")
+                        return RecipeOutcome.Failed("The overlay control could not be identified uniquely.")
+                    }
+                    val target=matches.singleOrNull()
+                    val label=target?.let(RecipeIdentity::name)
+                    val tapped=target != null && device.tapNodeIdentity(target)
                     if(tapped) log("imported_step=$index dismiss_overlay route=tap label=$label") else {
                         val backed=device.key(RecipeKey.BACK); log("imported_step=$index dismiss_overlay route=back accepted=$backed")
                         if(!backed) return RecipeOutcome.Failed("Overlay dismissal failed: no matching button and BACK was rejected.")
@@ -719,7 +1031,9 @@ class RecipeExecutor(
                         )
                         "spotify-playlist-play-button" -> playlistPlayButton(observation)
                         else -> return RecipeOutcome.Blocked("Imported ui_click target is not allowlisted.")
-                    } ?: return RecipeOutcome.Failed("Imported UI target '$target' was not readable.")
+                    } ?: return RecipeOutcome.Failed(if (target == "spotify-first-result-row")
+                        "Spotify's first result could not be identified uniquely; no row was tapped."
+                    else "The Spotify Play control could not be identified uniquely; nothing was tapped.")
                     val ok = tapSelectedNode(node)
                     log("imported_step=$index ui_click target=$target text=${node.text} bounds_top=${node.bounds?.top} tapped=$ok")
                     if (!ok) RecipeOutcome.Failed("Imported UI target tap failed.")
@@ -736,16 +1050,62 @@ class RecipeExecutor(
                     } else RecipeOutcome.DispatchedUnverified("Tapped imported UI target once.")
                 }
                 "ui_click_xy_percent" -> {
-                    val x = fields["x_percent"]?.toDoubleOrNull(); val y = fields["y_percent"]?.toDoubleOrNull()
-                    if (x == null || y == null || x !in 0.0..100.0 || y !in 0.0..100.0) RecipeOutcome.Blocked("ui_click_xy_percent percents invalid.")
-                    else if (device.tapPercent(x, y)) RecipeOutcome.DispatchedUnverified("Tapped XY percent once.")
-                    else RecipeOutcome.Failed("XY percent tap failed.")
+                    RecipeOutcome.Blocked("Coordinate-based clicks are not supported.")
                 }
                 "ui_click_identity" -> {
                     val desc = fields["content_description"].orEmpty()
-                    if (desc.isBlank()) RecipeOutcome.Blocked("ui_click_identity needs content_description.")
-                    else if (device.tapText(desc)) RecipeOutcome.DispatchedUnverified("Tapped identity once.")
-                    else RecipeOutcome.Failed("Identity tap failed.")
+                    val surface = fields["surface"].orEmpty()
+                    if (desc.isBlank() || !RecipeFences.validPackageName(surface)) RecipeOutcome.Blocked("ui_click_identity needs a content description and valid surface package.")
+                    else {
+                        val observation = device.observe()
+                        if (observation?.foregroundPackage != surface) RecipeOutcome.Failed("The selected app is not in the foreground.")
+                        else {
+                            val matches = observation.nodes.filter { it.contentDescription == desc || (it.contentDescription == null && it.text == desc) }
+                            logVisibility(index, "ui_click_identity", matches, observation)
+                            val target = RecipeIdentity.unique(matches) { true }
+                            if (target == null) {
+                                if (matches.size > 1 && tapRanked(index, "ui_click_identity", surface, desc, matches, observation))
+                                    RecipeOutcome.DispatchedUnverified("Opened the selected control.")
+                                else {
+                                    log("imported_step=$index ui_click_identity ambiguous candidates=${matches.size} reasons=duplicate_or_missing identities=${matches.joinToString(";") { fabSummary(it) }}")
+                                    RecipeOutcome.Failed("The control could not be identified uniquely.")
+                                }
+                            } else if (device.tapNodeIdentity(target)) {
+                                log("imported_step=$index selector=identity label=${desc.take(64)} resource_id=${target.viewId} role=${target.className} bounds=${target.bounds} route=identity")
+                                RecipeOutcome.DispatchedUnverified("Tapped the selected control once.")
+                            } else RecipeOutcome.Failed("The selected control could not be tapped.")
+                        }
+                    }
+                }
+                "ui_click_fab" -> {
+                    val surface = fields["surface"].orEmpty()
+                    if (!RecipeFences.validPackageName(surface) || fields.keys.any { it !in setOf("surface") })
+                        return RecipeOutcome.Blocked("ui_click_fab needs only a valid surface package.")
+                    val observation = device.observe() ?: return RecipeOutcome.Failed("The current screen could not be read.")
+                    if (observation.foregroundPackage != surface) return RecipeOutcome.Failed("The selected app is not in the foreground.")
+                    val decision = selectFab(observation.nodes)
+                    val node = decision.node ?: run {
+                        val semantic = observation.nodes.filter { candidate ->
+                            val hasMeaning = Regex("(?i)(create|add|compose|new|fab)").containsMatchIn(
+                                listOfNotNull(candidate.text, candidate.contentDescription, candidate.descendantLabel, candidate.viewId, candidate.context).joinToString(" "))
+                            val screenRight = observation.nodes.mapNotNull { it.bounds?.right }.maxOrNull() ?: 0
+                            val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: 0
+                            val bottomRegion = candidate.bounds?.let { it.right >= screenRight * 0.65 && it.bottom >= screenBottom * 0.65 } == true
+                            "clickable" in candidate.flags && "enabled" in candidate.flags && hasMeaning &&
+                                (candidate.viewId.orEmpty().contains("fab", true) || bottomRegion)
+                        }
+                        if (semantic.size > 1) {
+                            val candidateLabel = semantic.firstNotNullOfOrNull(RecipeIdentity::name) ?: "Create"
+                            if (tapRanked(index, "ui_click_fab", surface, candidateLabel, semantic, observation))
+                                return@run RecipeOutcome.DispatchedUnverified("Opened the selected create control.")
+                        }
+                        log("imported_step=$index ui_click_fab result=${decision.reason} candidates=${decision.summary}")
+                        return RecipeOutcome.Failed("A unique create control could not be identified.")
+                    }
+                    val label = RecipeIdentity.name(node).orEmpty().take(64)
+                    log("imported_step=$index selector=fab_selector label=$label resource_id=${node.viewId} role=${node.className} bounds=${node.bounds} route=fab_selector semantic=${decision.semanticCount} unlabeled=${decision.unlabeledCount}")
+                    if (device.tapNodeIdentity(node)) RecipeOutcome.DispatchedUnverified("Tapped the create control once.")
+                    else RecipeOutcome.Failed("The create control could not be tapped.")
                 }
                 "click_if_present" -> {
                     val surface = fields["surface"].orEmpty()
@@ -754,20 +1114,29 @@ class RecipeExecutor(
                     if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("click_if_present surface is not a valid package name.")
                     if ((description.isNullOrBlank() && text.isNullOrBlank()) ||
                         (description != null && text != null) ||
-                        fields.keys.any { it !in setOf("surface", "content_description", "text") })
+                        fields.keys.any { it !in setOf("surface", "content_description", "text", "verify_text") })
                         return RecipeOutcome.Blocked("click_if_present needs exactly one non-blank content_description or text.")
                     val observation = device.observe()
                     if (observation?.foregroundPackage != surface)
                         return RecipeOutcome.Failed("click_if_present surface is not foreground.")
                     val target = description ?: text!!
-                    val present = observation.nodes.any { it.text == target }
-                    if (!present) {
+                    val matches = observation.nodes.filter { (it.contentDescription == target || it.text == target) && "clickable" in it.flags }
+                    logVisibility(index, "click_if_present", matches, observation)
+                    val selected = RecipeIdentity.unique(matches) { true }
+                    if (selected == null) {
+                        log("imported_step=$index click_if_present=absent_or_ambiguous candidates=${matches.size}")
+                        if (matches.size > 1) {
+                            if (tapRanked(index, "click_if_present", surface, target, matches, observation, fields["verify_text"]))
+                                return RecipeOutcome.DispatchedUnverified("Opened the selected optional control.")
+                            return RecipeOutcome.Failed("The optional control could not be identified uniquely or safely verified.")
+                        }
+                        if (matches.isNotEmpty()) return RecipeOutcome.Failed("The optional control could not be identified uniquely.")
                         log("imported_step=$index click_if_present=absent")
                         RecipeOutcome.DispatchedUnverified("Optional target was absent; continued.")
                     } else {
-                        val tapped = device.tapIfPresent(description, text)
+                        val tapped = device.tapNodeIdentity(selected)
                         if (tapped) {
-                            log("imported_step=$index click_if_present=clicked")
+                            log("imported_step=$index click_if_present=clicked label=${RecipeIdentity.name(selected)?.take(64)} resource_id=${selected.viewId} role=${selected.className} bounds=${selected.bounds} route=identity")
                             RecipeOutcome.DispatchedUnverified("Tapped optional target once.")
                         } else {
                             log("imported_step=$index click_if_present=tap_failed")
@@ -788,9 +1157,15 @@ class RecipeExecutor(
                     val observation = device.observe()
                     if (observation?.foregroundPackage != surface)
                         return RecipeOutcome.Failed("drag_element surface is not foreground.")
-                    val target = observation.nodes.firstOrNull {
-                        (if (description != null) it.text == description else it.text == text) && it.bounds != null
-                    } ?: return RecipeOutcome.Failed("drag_element target was not found with bounds.")
+                    val matches = observation.nodes.filter {
+                        (if (description != null) it.text == description || it.contentDescription == description || it.descendantLabel == description
+                        else it.text == text || it.contentDescription == text || it.descendantLabel == text) && it.bounds != null
+                    }
+                    val target = RecipeIdentity.unique(matches) { true } ?: run {
+                        log("imported_step=$index drag_element ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
+                        return RecipeOutcome.Failed(if (matches.isEmpty()) "The drag handle could not be found with bounds." else "The drag handle could not be identified uniquely.")
+                    }
+                    log("imported_step=$index selector=drag_element label=${RecipeIdentity.name(target)?.take(64)} resource_id=${target.viewId} role=${target.className} bounds=${target.bounds} route=element_bounds")
                     if (device.dragElement(target.bounds!!, direction))
                         RecipeOutcome.DispatchedUnverified("Dragged the exact element $direction.")
                     else RecipeOutcome.Failed("Element drag failed.")
@@ -801,8 +1176,18 @@ class RecipeExecutor(
                     if (text.isBlank()) return RecipeOutcome.Blocked("click_text needs exact text.")
                     val observation = device.observe()
                     if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("click_text surface is not foreground.")
-                    if (observation.nodes.none { (it.text == text || it.viewId == text) && "clickable" in it.flags }) return RecipeOutcome.Failed("Exact clickable text '$text' was not readable.")
-                    if (device.tapText(text)) RecipeOutcome.DispatchedUnverified("Tapped '$text' once.") else RecipeOutcome.Failed("Tap '$text' failed.")
+                    val matches = observation.nodes.filter { (it.text == text || it.viewId == text || it.contentDescription == text) && "clickable" in it.flags }
+                    logVisibility(index, "click_text", matches, observation)
+                    val selected = RecipeIdentity.unique(matches) { true } ?: run {
+                        if (matches.size > 1 && tapRanked(index, "click_text", surface, text, matches, observation, fields["verify_text"]))
+                            return@run RecipeOutcome.DispatchedUnverified("Opened the selected control.")
+                        log("imported_step=$index click_text ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
+                        return RecipeOutcome.Failed("The control could not be identified uniquely.")
+                    }
+                    if (device.tapNodeIdentity(selected)) {
+                        log("imported_step=$index selector=click_text label=${RecipeIdentity.name(selected)?.take(64)} resource_id=${selected.viewId} role=${selected.className} bounds=${selected.bounds} route=identity")
+                        RecipeOutcome.DispatchedUnverified("Tapped the selected control once.")
+                    } else RecipeOutcome.Failed("The selected control could not be tapped.")
                 }
                 "set_timer" -> {
                     val raw = fields["value"] ?: fields["seconds"] ?: ""
@@ -852,7 +1237,9 @@ class RecipeExecutor(
                     if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("Messaging surface is not foreground.")
                     if (observation.nodes.none { it.text == recipient && "clickable" in it.flags && "editable" !in it.flags })
                         return RecipeOutcome.Failed("Exact clickable recipient '$recipient' was not readable.")
-                    if (device.tapText(recipient)) RecipeOutcome.DispatchedUnverified("Tapped recipient once.") else RecipeOutcome.Failed("Recipient tap failed.")
+                    val matches = observation.nodes.filter { it.text == recipient && "clickable" in it.flags }
+                    val target = RecipeIdentity.unique(matches) { true } ?: return RecipeOutcome.Failed("The recipient could not be identified uniquely.")
+                    if (device.tapNodeIdentity(target)) RecipeOutcome.DispatchedUnverified("Tapped the selected recipient once.") else RecipeOutcome.Failed("Recipient tap failed.")
                 }
                 "focus_field" -> {
                     val surface = fields["surface"].orEmpty()
@@ -878,39 +1265,58 @@ class RecipeExecutor(
                 "send_message" -> sendMessage(recipe, values + derived)
                 "node_action" -> {
                     val action=fields["action"].orEmpty(); val target=fields["text"] ?: fields["target_text"]
-                    val view=fields["view_id"]; val surface=fields["surface"]
+                    val view=fields["view_id"]; val surface=fields["surface"].orEmpty()
                     if (action !in NODE_ACTIONS) return RecipeOutcome.Blocked("Unknown node_action '$action'.")
+                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("node_action needs a valid surface package.")
                     val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable for node_action.")
-                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("node_action surface is not foreground.")
-                    val match=obs.nodes.firstOrNull { (target == null || it.text==target) && (view==null || it.viewId==view) }
-                        ?: return RecipeOutcome.Failed("node_action target was not found.")
+                    if (obs.foregroundPackage != surface) return RecipeOutcome.Failed("node_action surface is not foreground.")
+                    if (target.isNullOrBlank() && view.isNullOrBlank()) return RecipeOutcome.Blocked("node_action needs an exact text or resource ID target.")
+                    val matches=obs.nodes.filter { (target == null || it.text==target || it.contentDescription==target || it.descendantLabel==target) && (view==null || it.viewId==view) }
+                    val match=RecipeIdentity.unique(matches) { true } ?: run {
+                        log("imported_step=$index node_action ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
+                        return RecipeOutcome.Failed(if (matches.isEmpty()) "The selected control could not be found." else "The selected control could not be identified uniquely.")
+                    }
                     if (action !in match.actions) return RecipeOutcome.Failed("Node does not expose accessibility action '$action'.")
-                    if (device.nodeAction(action,target,view,fields)) RecipeOutcome.DispatchedUnverified("Accessibility node action '$action' dispatched.") else RecipeOutcome.Failed("Accessibility node action '$action' was rejected by the live node.")
+                    log("imported_step=$index selector=node_action label=${RecipeIdentity.name(match)?.take(64)} resource_id=${match.viewId} role=${match.className} bounds=${match.bounds} route=exact_node action=$action")
+                    if (device.nodeAction(match,action,fields)) RecipeOutcome.DispatchedUnverified("Accessibility action '$action' used the selected control.") else RecipeOutcome.Failed("The selected control did not accept action '$action'.")
                 }
                 "set_wheel" -> {
                     val target = fields["text"]?.takeIf { it.isNotBlank() } ?: fields["target_text"]?.takeIf { it.isNotBlank() }
                     val view = fields["view_id"]
+                    val context = fields["context"]?.takeIf { it.isNotBlank() }
                     val surface = fields["surface"]
                     val value = fields["value"]?.toIntOrNull()
                         ?: return RecipeOutcome.Blocked("set_wheel value must be an integer.")
                     val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable for set_wheel.")
                     if (surface != null && obs.foregroundPackage != surface)
                         return RecipeOutcome.Failed("set_wheel surface is not foreground.")
-                    val match = obs.nodes.firstOrNull {
+                    val matches = obs.nodes.filter {
                         SetWheelVerb.isWheelClass(it.className) &&
-                            (target == null || it.text == target) && (view == null || it.viewId == view)
-                    } ?: return RecipeOutcome.Failed("set_wheel target wheel was not found.")
-                    val result = device.setWheel(match.text, match.viewId, value)
+                            (target == null || it.text == target || it.contentDescription == target || it.descendantLabel == target) &&
+                            (view == null || it.viewId == view) && (context == null || it.context == context)
+                    }
+                    val identified = matches.filter { !RecipeIdentity.name(it).isNullOrBlank() || !it.viewId.isNullOrBlank() }
+                    val match = RecipeIdentity.unique(identified) { true } ?: run {
+                        log("imported_step=$index set_wheel ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
+                        return RecipeOutcome.Failed(if (matches.isEmpty()) "The picker wheel could not be found." else "The picker wheel could not be identified uniquely.")
+                    }
+                    log("imported_step=$index selector=set_wheel label=${RecipeIdentity.name(match)?.take(64)} resource_id=${match.viewId} role=${match.className} bounds=${match.bounds} route=exact_node")
+                    val result = device.setWheel(match, value)
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                 }
                 "global_action" -> { val a=fields["action"].orEmpty(); if(a !in GLOBAL_ACTIONS) return RecipeOutcome.Blocked("Unknown global_action '$a'."); if(device.globalAction(a)) RecipeOutcome.DispatchedUnverified("Global action '$a' dispatched.") else RecipeOutcome.Failed("Global action '$a' was rejected or unavailable.") }
-                "gesture" -> { val p=fields["paths"].orEmpty(); val ms=fields["duration_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("gesture duration_ms invalid."); if(!validGesture(p,ms)) return RecipeOutcome.Blocked("gesture paths or duration invalid."); if(device.gesturePercent(p,ms)) RecipeOutcome.DispatchedUnverified("Multi-stroke gesture dispatched.") else RecipeOutcome.Failed("Gesture dispatch failed.") }
-                "double_tap" -> { val text=fields["text"] ?: fields["target_text"]; val ok=if(text!=null) device.tapText(text) && device.tapText(text) else { val x=fields["x_percent"]?.toDoubleOrNull()!!; val y=fields["y_percent"]?.toDoubleOrNull()!!; device.tapPercent(x,y) && device.tapPercent(x,y) }; if(ok) RecipeOutcome.DispatchedUnverified("Double tap dispatched.") else RecipeOutcome.Failed("Double tap failed.") }
+                "gesture" -> RecipeOutcome.Blocked("Coordinate-based gestures are not supported.")
+                "double_tap" -> {
+                    val text = fields["text"] ?: fields["target_text"]
+                    if (text.isNullOrBlank() || fields.keys.any { it.endsWith("percent") }) RecipeOutcome.Blocked("double_tap needs an exact text target; coordinate taps are not supported.")
+                    else if (device.tapText(text) && device.tapText(text)) RecipeOutcome.DispatchedUnverified("Double tap dispatched to the selected text control.")
+                    else RecipeOutcome.Failed("The selected text control could not be double tapped.")
+                }
                 "clear_text" -> { val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("clear_text surface is not foreground."); if(device.clearFocusedText()) RecipeOutcome.DispatchedUnverified("Focused editor cleared.") else RecipeOutcome.Failed("No focused editable field accepted empty text.") }
-                "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("scroll surface is not foreground."); val candidate=obs?.nodes?.firstOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction("scroll_$direction",candidate.text,candidate.viewId,fields); val ok=nodeOk || swipeForDirection(direction); if(ok) RecipeOutcome.DispatchedUnverified("Scroll $direction dispatched${if(nodeOk) " through a scroll node" else " as a swipe"}.") else RecipeOutcome.Failed("Scroll $direction failed.") }
+                "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("scroll surface is not foreground."); val candidate=obs?.nodes?.singleOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction(candidate,"scroll_$direction",fields); if(nodeOk) RecipeOutcome.DispatchedUnverified("Scroll dispatched through the selected scroll control.") else RecipeOutcome.Failed("A unique scroll control could not be identified.") }
                 "press_key" -> { val k=fields["key"].orEmpty(); if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'."); if(device.pressKey(k)) RecipeOutcome.DispatchedUnverified("Key '$k' dispatched.") else RecipeOutcome.Failed("Key '$k' injection is unsupported by this device route.") }
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
-                "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} texts=${obs.nodes.mapNotNull{it.text}.take(100).joinToString("|"){it.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120)}}"); RecipeOutcome.Verified("Screen text read.") }
+                "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); val hidden=obs.nodes.filterNot(obs::selectable); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} visible=${obs.nodes.size-hidden.size} hidden=${hidden.size} texts=${obs.nodes.mapNotNull{node -> node.text?.let { text -> text.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120) + (if(obs.selectable(node)) "" else "[hidden:${node.visibilityReason ?: obs.screenBounds?.let { screen -> RecipeIdentity.visibilityReason(node,obs.topWindowLayer,screen) } ?: "unknown"}]") }}.take(100).joinToString("|")}"); RecipeOutcome.Verified("Screen text read.") }
                 "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
                 "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text))!=true) return RecipeOutcome.Declined("Battles declined sharing to the messaging surface.") }; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
                 "calendar_event" -> { val extras=linkedMapOf("title" to fields["title"].orEmpty(),"beginTime" to "\u00014:${fields["begin_ms"]}"); listOf("end_ms" to "endTime","location" to "eventLocation","description" to "description").forEach{(k,v)->fields[k]?.let{extras[v]=if(k=="end_ms")"\u00014:$it" else it}}; fields["all_day"]?.let{extras["allDay"]="\u00012:${it.toBoolean()}"}; val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Calendar event editor opened.") else RecipeOutcome.Failed("Calendar insert intent was rejected.") }
@@ -995,8 +1401,17 @@ class RecipeExecutor(
             }
             "ui_click_identity" -> {
                 val identity = f["content_description"].orEmpty()
-                if (f.keys != setOf("content_description") || identity.isBlank()) RecipeOutcome.Blocked("repeat_until ui_click_identity fields are invalid.")
-                else if (device.tapIfPresent(identity, null)) RecipeOutcome.DispatchedUnverified("Tapped repeat_until identity once.") else RecipeOutcome.Failed("repeat_until identity was not found.")
+                val obs = device.observe()
+                if (f.keys != setOf("surface", "content_description") || identity.isBlank() || f["surface"] != surface)
+                    RecipeOutcome.Blocked("repeat_until ui_click_identity fields are invalid.")
+                else if (obs?.foregroundPackage != surface) RecipeOutcome.Failed("repeat_until identity surface changed.")
+                else {
+                    val matches = obs.nodes.filter { (it.contentDescription == identity || it.text == identity) && "clickable" in it.flags }
+                    val target = RecipeIdentity.unique(matches) { true }
+                    if (target == null) RecipeOutcome.Failed("repeat_until identity could not be identified uniquely.")
+                    else if (device.tapNodeIdentity(target)) RecipeOutcome.DispatchedUnverified("Tapped the selected control once.")
+                    else RecipeOutcome.Failed("repeat_until identity tap failed.")
+                }
             }
             "click_if_present" -> {
                 val text = f["text"]
@@ -1252,7 +1667,7 @@ class RecipeExecutor(
             device.observe()?.let { firstResultRow(it, query, logCandidates = true) }
             log("play_music results_not_readable")
             return RecipeOutcome.Failed(
-                "Spotify search for \"$query\" never showed a readable first result, so I did not press play.")
+                "Spotify's first result for \"$query\" could not be identified uniquely, so I did not open a row.")
         }
         val row = firstResultRow(results, query, logCandidates = true)!!
         log("play_music first_result text=${row.text} top=${row.bounds?.top}")
@@ -1278,7 +1693,7 @@ class RecipeExecutor(
                     "and I did not send a media Play (that could resume the old queue). " +
                     "If it is not playing, say so and I will look again.")
         }
-        val playClicked = device.tapTextAt("Play playlist", playNode.bounds!!.top)
+        val playClicked = device.tapNodeIdentity(playNode)
         log("play_music click_play_playlist tapped=$playClicked")
         if (!playClicked)
             return RecipeOutcome.Failed(
@@ -1308,7 +1723,7 @@ class RecipeExecutor(
         val anchorBottom = editor?.bounds?.bottom ?: queryAnchor?.bounds?.bottom ?: 0
         val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: 0
         val nowPlaying = { node: RecipeNode ->
-            val marker = "${node.text.orEmpty()} ${node.viewId.orEmpty()}".lowercase()
+            val marker = "${node.text.orEmpty()} ${node.contentDescription.orEmpty()} ${node.descendantLabel.orEmpty()} ${node.context.orEmpty()} ${node.viewId.orEmpty()}".lowercase()
             marker.contains("now playing") || marker.contains("now_playing") ||
                 marker.contains("now-playing") || marker.contains("nowplaying") ||
                 marker.contains("mini-player") || marker.contains("mini player") || marker.contains("mini_player") ||
@@ -1316,9 +1731,10 @@ class RecipeExecutor(
                 marker.contains("player-bar") || marker.contains("player bar") || marker.contains("playerbar")
         }
         fun rejectionReason(node: RecipeNode): String? {
-            val text = node.text?.trim().orEmpty()
+            val text = RecipeIdentity.name(node)?.trim().orEmpty()
             val bounds = node.bounds ?: return "below_results_region"
             return when {
+                text.isBlank() && node.viewId.isNullOrBlank() -> "identity_missing"
                 "editable" in node.flags || "password" in node.flags -> "editable"
                 text.equals(query, true) -> "query"
                 text.lowercase() in SPOTIFY_CHROME_TEXTS -> "chrome"
@@ -1338,72 +1754,42 @@ class RecipeExecutor(
             }
         }
         val ordered = observation.nodes.filter {
-            "clickable" in it.flags && !it.text.isNullOrBlank() && it.bounds != null
+            "clickable" in it.flags && it.bounds != null
         }.sortedWith(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
         val eligible = ordered.filter { rejectionReason(it) == null }
-        val chosen = eligible.firstOrNull()
+        fun queryMatch(node: RecipeNode): Boolean {
+            val label = listOfNotNull(node.text, node.contentDescription, node.descendantLabel, node.context).joinToString(" ")
+            val words = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            return words.isNotEmpty() && words.all { word -> Regex("(?iu)(^|[^\\p{L}\\p{N}])${Regex.escape(word)}([^\\p{L}\\p{N}]|$)").containsMatchIn(label) }
+        }
+        val queryRows = eligible.filter(::queryMatch)
+        val pool = if (queryRows.isNotEmpty()) queryRows else eligible
+        val chosen = RecipeIdentity.unique(pool) { true }
         if (logCandidates) {
             fun sanitize(value: String, limit: Int): String = value
                 .replace(Regex("[\\p{Cntrl}\\r\\n]+"), " ").take(limit)
             log("first_result_row anchor=$anchorKind anchor_bottom=$anchorBottom screen_bottom=$screenBottom " +
                 "candidate_count=${ordered.size} eligible_count=${eligible.size} " +
-                "chosen=${chosen?.text?.let { sanitize(it.trim(), 80) } ?: "none"} " +
+                "chosen=${chosen?.let { sanitize(RecipeIdentity.name(it).orEmpty().trim(), 80) } ?: "none"} " +
                 "top=${chosen?.bounds?.top ?: "none"}")
             ordered.take(16).forEachIndexed { rank, node ->
                 val reason = rejectionReason(node)
-                val verdict = if (node === chosen) "chosen" else if (reason == null) "eligible" else "rejected:$reason"
-                log("first_result_candidate rank=${rank + 1} text=${sanitize(node.text.orEmpty().trim(), 80)} " +
+                val verdict = if (node === chosen) "chosen" else if (reason != null) "rejected:$reason" else if (queryMatch(node)) "query_match" else if (eligible.size > 1) "ambiguous" else "eligible"
+                log("first_result_candidate rank=${rank + 1} text=${sanitize(RecipeIdentity.name(node).orEmpty().trim(), 80)} " +
                     "top=${node.bounds!!.top} bottom=${node.bounds.bottom} left=${node.bounds.left} " +
                     "view_id=${sanitize(node.viewId.orEmpty(), 80)} verdict=$verdict")
             }
         }
-        if (chosen != null) return chosen
-        val anchorButton = observation.nodes.asSequence()
-            .filter { node ->
-                val bounds = node.bounds
-                val addText = Regex("^Add .+ to My Library$", RegexOption.IGNORE_CASE)
-                    .matches(node.text?.trim().orEmpty())
-                "clickable" in node.flags &&
-                    (node.viewId.orEmpty().endsWith(":id/add_button") || addText) &&
-                    anchorKind != "none" && bounds != null && bounds.top >= anchorBottom &&
-                    bounds.top.toDouble() < screenBottom * 0.78 && bounds.left > 0 &&
-                    "editable" !in node.flags && "password" !in node.flags &&
-                    "focused" !in node.flags && !nowPlaying(node)
-            }
-            .sortedWith(compareBy({ it.bounds!!.top }, { it.bounds!!.left }))
-            .firstOrNull()
-        val buttonBounds = anchorButton?.bounds
-        if (buttonBounds != null) {
-            val tapX = buttonBounds.left / 2
-            val tapY = (buttonBounds.top + buttonBounds.bottom) / 2
-            if (tapX < buttonBounds.left) {
-                if (logCandidates)
-                    log("first_result_row anchor_button top=${buttonBounds.top} left=${buttonBounds.left} " +
-                        "tap_x=$tapX tap_y=$tapY " +
-                        "anchor_source=${if (anchorButton.viewId.orEmpty().endsWith(":id/add_button")) "view_id" else "add_text"} " +
-                        "button_bounds=${buttonBounds.left},${buttonBounds.top},${buttonBounds.right},${buttonBounds.bottom}")
-                return RecipeNode(
-                    text = null,
-                    viewId = "synthetic_row_body_tap",
-                    className = anchorButton.className,
-                    flags = setOf(SYNTHETIC_ROW_BODY_TAP_FLAG),
-                    bounds = RecipeBounds(tapX, tapY, tapX, tapY),
-                )
-            }
-        }
-        return null
+        return chosen
     }
 
     private suspend fun tapSelectedNode(node: RecipeNode): Boolean {
-        val bounds = node.bounds ?: return false
-        return if (SYNTHETIC_ROW_BODY_TAP_FLAG in node.flags)
-            device.tapPoint(bounds.left, bounds.top)
-        else device.tapTextAt(node.text ?: "Play playlist", bounds.top)
+        return device.tapNodeIdentity(node)
     }
 
     private fun playlistPlayButton(observation: RecipeObservation): RecipeNode? {
         val screenBottom = observation.nodes.mapNotNull { it.bounds?.bottom }.maxOrNull() ?: return null
-        return observation.nodes.firstOrNull { node ->
+        val matches = observation.nodes.filter { node ->
             val marker = "${node.text.orEmpty()} ${node.viewId.orEmpty()}".lowercase()
             val bounds = node.bounds
             "clickable" in node.flags && bounds != null && bounds.top.toDouble() < screenBottom * 0.85 &&
@@ -1413,6 +1799,7 @@ class RecipeExecutor(
                 !marker.contains("miniplayer") &&
                 (node.text == "Play playlist" || node.viewId == "Play playlist")
         }
+        return RecipeIdentity.unique(matches) { true }
     }
 
     /**

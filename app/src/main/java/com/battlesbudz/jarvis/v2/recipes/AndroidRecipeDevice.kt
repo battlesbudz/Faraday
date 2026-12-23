@@ -257,7 +257,14 @@ class AndroidRecipeSession(
             }
             val bounds = if (index >= 0) live.removeAt(index).bounds else null
             RecipeNode(node.text, node.viewId, node.className, node.stateFlags.toSet(),
-                bounds?.let { RecipeBounds(it.left, it.top, it.right, it.bottom) })
+                bounds?.let { RecipeBounds(it.left, it.top, it.right, it.bottom) },
+                contentDescription = node.contentDescription,
+                descendantLabel = node.descendantLabel, context = node.context, inList = node.inList,
+                windowType = android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION,
+                windowPackage = observation.foregroundPackage,
+                visibleToUser = node.visibleToUser,
+                windowLayer = node.windowLayer,
+                visibilityReason = node.visibilityReason)
         }
         return RecipeObservation(observation.foregroundPackage, nodes, observation.screenFingerprint)
     }
@@ -266,7 +273,7 @@ class AndroidRecipeSession(
         val target = identity ?: return false
         val before = observations.read(target) ?: return false
         val live = liveNodes(target).toMutableList()
-        val node = before.nodes
+        val matches = before.nodes
             .map { observed ->
                 val index = live.indexOfFirst {
                     it.className == observed.className && it.viewId == observed.viewId && it.text == observed.text
@@ -274,14 +281,21 @@ class AndroidRecipeSession(
                 val bounds = if (index >= 0) live.removeAt(index).bounds else null
                 RecipeNode(observed.text, observed.viewId, observed.className,
                     observed.stateFlags.toSet(),
-                    bounds?.let { RecipeBounds(it.left, it.top, it.right, it.bottom) })
+                    bounds?.let { RecipeBounds(it.left, it.top, it.right, it.bottom) },
+                    contentDescription = observed.contentDescription,
+                    descendantLabel = observed.descendantLabel, context = observed.context,
+                    inList = observed.inList,
+                    windowType = android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION,
+                    windowPackage = before.foregroundPackage)
             }
             .filter { "password" !in it.flags }
             .sortedByDescending { if ("clickable" in it.flags) 1 else 0 }
-            .firstOrNull(match) ?: run {
-                diagnostics("Recipe tap_target_missing $description")
+            .filter(match)
+        val node = matches.singleOrNull() ?: run {
+                diagnostics("Recipe tap_ambiguous $description candidates=${matches.size}")
                 return false
             }
+        diagnostics("Recipe selector label=${RecipeIdentity.name(node)?.take(64) ?: "blank"} resource_id=${node.viewId} role=${node.className} bounds=${node.bounds} route=identity")
         val key = node.viewId?.let(OperatedNodeKey::ViewId)
             ?: OperatedNodeKey.ClassAndText(node.className, node.text.orEmpty())
         val liveReader = OperatedLiveNodeReader { displayIdentity ->
@@ -306,6 +320,9 @@ class AndroidRecipeSession(
 
     override suspend fun tapText(text: String): Boolean =
         tapNode({ it.text.equals(text, true) }, "text=$text")
+
+    override suspend fun tapNodeIdentity(node: RecipeNode): Boolean =
+        tapNode({ RecipeIdentity.same(it, node) }, "identity=${RecipeIdentity.name(node)?.take(64) ?: "blank"}")
 
     override suspend fun tapTextAt(text: String, top: Int): Boolean =
         tapNode({ it.text.equals(text, true) && it.bounds != null &&
@@ -334,10 +351,7 @@ class AndroidRecipeSession(
     }
 
     override suspend fun tapSend(): Boolean =
-        tapNode(
-            { it.text.equals("Send", true) || it.viewId.orEmpty().contains("send", true) },
-            "send",
-        )
+        tapNode(RecipeIdentity::isSend, "send")
 
     override suspend fun type(text: String): Boolean {
         val target = identity ?: return false

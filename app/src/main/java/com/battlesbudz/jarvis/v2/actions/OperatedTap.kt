@@ -50,7 +50,7 @@ data class OperatedTapReceipt(
 
 /** The envelope and A3 facts cross A7 unchanged; A4 performs no classification. */
 data class OperatedActionAdmission(val request: ActionRequest, val observation: OperatedObservation) {
-    val facts: List<com.battlesbudz.jarvis.v2.perception.ObservedNode> get() = observation.nodes
+    val facts: List<com.battlesbudz.jarvis.v2.perception.ObservedNode> get() = observation.nodes.filter { it.visibilityReason == null }
 }
 
 fun interface OperatedActionPolicyGate {
