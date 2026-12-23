@@ -33,6 +33,17 @@ class CapsuleFaradayProjectionTest {
         val input = merged.single { it.key == "ask" }
         assertEquals("Which option?", input.prompt); assertEquals(listOf("A", "B"), input.options)
     }
+    @Test fun onlyFrontWaitingTakeoverCanBeTakenOver() {
+        val front = TakeoverWait("front", "run-front", "conv", TakeoverReason.Payment, "Approve payment",
+            createdAtMs = 1, waitKey = 1)
+        val next = TakeoverWait("next", "run-next", "conv", TakeoverReason.Physical, "Check screen",
+            createdAtMs = 2, waitKey = 2)
+        val snapshot = CapsuleProducerSnapshot(takeovers = listOf(front, next))
+        assertTrue(CapsuleFaradayProjection.canTakeOver(front, snapshot))
+        assertFalse(CapsuleFaradayProjection.canTakeOver(next, snapshot))
+        assertFalse(CapsuleFaradayProjection.canTakeOver(front.copy(stage = TakeoverStage.HandedOver), snapshot))
+        assertFalse(CapsuleFaradayProjection.canTakeOver(front, CapsuleProducerSnapshot()))
+    }
     private fun journal(state: ToolTaskState): ToolTaskJournal {
         val group = ToolTaskGroup("group", "conversation", "Open Settings", listOf("attempt"), 100, 100_000)
         val attempt = ToolTaskAttempt("attempt", 2, state, ActionRequest("open_app", mapOf("app" to "Settings")),

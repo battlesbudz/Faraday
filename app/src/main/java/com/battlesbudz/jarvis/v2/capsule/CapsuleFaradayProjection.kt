@@ -10,6 +10,10 @@ import com.battlesbudz.jarvis.v2.actions.describeForOverlay
 
 /** Faraday-side adapter: journal and process state become the pure capsule run model. */
 object CapsuleFaradayProjection {
+    /** Only the first waiting takeover may be handed to the user. */
+    fun canTakeOver(wait: TakeoverWait, snapshot: CapsuleProducerSnapshot): Boolean =
+        wait.stage == TakeoverStage.Waiting && snapshot.takeoverSpot(wait.id)?.first == 0
+
     fun operated(state: com.battlesbudz.jarvis.v2.display.OperatedRunWatch.State, conversationId: String): CapsuleRun =
         CapsuleRun(
             key = "operated:${state.startedAtMs}", conversationId = conversationId,

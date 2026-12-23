@@ -559,7 +559,8 @@ object CapsuleOverlayController {
         }
         (selectedCardRun?.takeoverPayload as? TakeoverWait)?.let { wait ->
             if (wait.stage == TakeoverStage.Waiting) {
-                if (wait.queueAhead == 0) button(ctx, "Take over", "capsule-takeover") { p.takeOver(wait.id, wait.waitKey); refresh() }.also(actions::addView)
+                if (CapsuleFaradayProjection.canTakeOver(wait, p.producers.value))
+                    button(ctx, "Take over", "capsule-takeover") { p.takeOver(wait.id, wait.waitKey); refresh() }.also(actions::addView)
                 button(ctx, "Stop", "capsule-stop-wait") { p.cancelTakeover(wait.id); refresh() }.also(actions::addView)
             } else {
                 button(ctx, "Hand back", "capsule-hand-back") { p.handBack(wait.id); refresh() }.also(actions::addView)
