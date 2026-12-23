@@ -112,6 +112,7 @@ sealed interface RecipeOutcome {
 }
 
 data class RecipeRunResult(val outcome: RecipeOutcome, val evidence: List<String>)
+data class SandboxStepResult(val exitCode: Int?, val output: String, val timedOut: Boolean, val error: String?)
 
 /**
  * Deterministic recipe executor. Gemma picks the recipe and slots; every
@@ -127,6 +128,8 @@ class RecipeExecutor(
     private val evidenceSink: (String) -> Unit = {},
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
     private val registry: List<Recipe> = RecipeRegistry.all,
+    private val sandboxRunner: ((command: String, timeoutMs: Long) -> SandboxStepResult)? = null,
+    private val deviceLocked: () -> Boolean = { false },
 ) {
     private val evidence = mutableListOf<String>()
 
@@ -135,7 +138,7 @@ class RecipeExecutor(
         val HANDLED_STEP_TYPES = setOf(
             "toast", "notification", "intent_view", "media_play_from_search", "open_url", "launch_app",
             "set_timer", "set_alarm", "torch", "ui_click", "take_picture", "swipe", "type_text",
-            "send_message", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
+            "send_message", "sandbox_command", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
             "ui_click_xy_percent", "ui_click_identity",
@@ -184,8 +187,10 @@ class RecipeExecutor(
             is RecipeInputValidation.Valid -> result
         }
         val values = validated.values
+        val loggedSlots = if (recipe.steps.any { it.type == "sandbox_command" }) "omitted"
+            else RecipeInputs.redacted(recipe, values)
         log("run name=${recipe.name} v${recipe.version} class=${recipe.recipeClass} " +
-            "status=${recipe.status} slots=${RecipeInputs.redacted(recipe, values)}")
+            "status=${recipe.status} slots=$loggedSlots")
         if (recipe.recipeClass == RecipeClass.C && approvals == null)
             return finish(RecipeOutcome.Blocked(
                 "Recipe ${recipe.name} is class C and needs Battles's exact approval; no approval gate is installed, so nothing ran."))
@@ -224,9 +229,12 @@ class RecipeExecutor(
     private suspend fun executeImported(
         recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
     ): RecipeOutcome {
+        if (recipe.steps.any { it.type == "sandbox_command" } && recipe.steps.any { it.type == "send_message" })
+            return RecipeOutcome.Blocked("sandbox_command and send_message cannot be mixed in one recipe; nothing ran.")
         if (recipe.steps.any { it.type == "send_message" })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
+        val sandboxSummaries = mutableListOf<String>()
         val slots = values + derived
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
             .replace(value) { slots[it.groupValues[1]] ?: "" }
@@ -476,6 +484,40 @@ class RecipeExecutor(
                     }
                 }
                 "send_message" -> sendMessage(recipe, values + derived)
+                "sandbox_command" -> {
+                    val command = fields["command"].orEmpty()
+                    if (command.isBlank() || command.length > 8000 || command.any { it == '\u0000' || (it.isISOControl() && it !in "\n\t") })
+                        return RecipeOutcome.Blocked("sandbox_command needs a command of 1-8000 characters without control characters.")
+                    if (deviceLocked()) return RecipeOutcome.Blocked("The device is locked; sandbox command did not run.")
+                    val runner = sandboxRunner ?: return RecipeOutcome.Blocked("No sandbox runner installed; sandbox command did not run.")
+                    val timeoutText = fields["timeout_ms"] ?: "120000"
+                    val timeout = timeoutText.toLongOrNull()?.takeIf { it in 1000L..600000L }
+                        ?: return RecipeOutcome.Blocked("sandbox_command timeout_ms must be an integer from 1000 to 600000.")
+                    val approvalValues = values + derived + mapOf(
+                        "sandbox_command" to command, "sandbox_timeout_ms" to timeout.toString())
+                    if (approvals?.awaitApproval(recipe, approvalValues) != true)
+                        return RecipeOutcome.Declined("Sandbox command approval was declined.")
+                    val started = System.nanoTime()
+                    val result = try {
+                        runner(command, timeout)
+                    } catch (failure: Exception) {
+                        if (failure is kotlinx.coroutines.CancellationException) throw failure
+                        SandboxStepResult(null, "", false, failure.message ?: failure.javaClass.simpleName)
+                    }
+                    val durationMs = (System.nanoTime() - started) / 1_000_000
+                    val hiddenValues = slots.values + command
+                    val output = redactSandboxOutput(result.output, hiddenValues).take(2000)
+                    val summary = "exit=${result.exitCode ?: "unknown"} timedOut=${result.timedOut}" +
+                        (result.error?.let { " error=${redactSandboxOutput(it, hiddenValues).take(300)}" } ?: "") +
+                        (if (output.isNotBlank()) " output=$output" else "")
+                    log("sandbox_command chars=${command.length} exit=${result.exitCode ?: "unknown"} timedOut=${result.timedOut} duration_ms=$durationMs")
+                    if (result.error != null || result.timedOut || result.exitCode != 0)
+                        RecipeOutcome.Failed("Sandbox command failed: $summary")
+                    else {
+                        sandboxSummaries += summary
+                        RecipeOutcome.DispatchedUnverified("Sandbox command dispatched; device effect was not read back: $summary")
+                    }
+                }
                 "node_action" -> {
                     val action=fields["action"].orEmpty(); val target=fields["text"] ?: fields["target_text"]
                     val view=fields["view_id"]; val surface=fields["surface"]
@@ -515,7 +557,18 @@ class RecipeExecutor(
             return RecipeOutcome.Verified("Imported recipe ${recipe.name} completed and foreground verification passed.")
         }
         return if (readbackVerified) RecipeOutcome.Verified("Imported recipe ${recipe.name} completed with device readback.")
-        else RecipeOutcome.DispatchedUnverified("Imported recipe ${recipe.name} steps were dispatched; no final device readback proves the requested result.")
+        else RecipeOutcome.DispatchedUnverified(
+            "Imported recipe ${recipe.name} steps were dispatched; no final device readback proves the requested result." +
+                sandboxSummaries.takeIf { it.isNotEmpty() }?.joinToString(prefix = " Sandbox result: ", separator = "; ").orEmpty())
+    }
+
+    private fun redactSandboxOutput(value: String, hiddenValues: Collection<String>): String {
+        var safe = value.replace(Regex("[\\r\\n\\u0000-\\u001f]"), " ")
+        hiddenValues.filter { it.isNotEmpty() }.sortedByDescending { it.length }
+            .forEach { safe = safe.replace(it, "[redacted]") }
+        safe = Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+").replace(safe) { it.groupValues[1] + "[redacted]" }
+        safe = Regex("(?i)\\b(api[_-]?key|token|password|secret)=([^\\s]+)").replace(safe) { it.groupValues[1] + "=[redacted]" }
+        return safe
     }
 
     private suspend fun observeUntil(

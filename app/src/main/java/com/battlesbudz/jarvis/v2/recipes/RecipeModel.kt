@@ -144,7 +144,7 @@ object RecipeValidator {
     val STEP_TYPES = setOf(
         "toast", "notification", "intent_view", "media_play_from_search",
         "open_url", "launch_app", "set_timer", "set_alarm", "torch",
-        "ui_click", "take_picture", "swipe", "type_text", "send_message",
+        "ui_click", "take_picture", "swipe", "type_text", "send_message", "sandbox_command",
         "open_thread", "focus_field", "press_back", "volume_step",
         "media_control", "go_home", "screenshot", "brightness",
         "long_press_text", "clipboard_write", "paste_clipboard",
@@ -223,6 +223,24 @@ object RecipeValidator {
                 errors += "step $index: media_play_from_search needs package and query strings"
             if (step.type == "send_message" && recipe.recipeClass != RecipeClass.C)
                 errors += "step $index: send_message is class C only"
+            if (step.type == "sandbox_command") {
+                if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
+                    errors += "step $index: sandbox_command requires class C and required per-action approval"
+                val command = step.fields["command"]
+                if (command.isNullOrBlank() || command.length > 8000 || command.any { it == '\u0000' || (it.isISOControl() && it !in "\n\t") })
+                    errors += "step $index: sandbox_command needs a command of 1-8000 characters without control characters"
+                step.fields["timeout_ms"]?.let { timeout ->
+                    val slotName = timeout.takeIf { it.matches(Regex("\\{[a-z][a-z0-9_]*}")) }
+                        ?.let { it.substring(1, it.length - 1) }
+                    val slot = slotName?.let { name -> recipe.input(name)?.type?.let {
+                        it == RecipeInputType.INTEGER || it == RecipeInputType.STRING
+                    } == true } ?: true
+                    if (!slot || (slotName == null && timeout.toIntOrNull()?.let { it in 1000..600000 } != true))
+                        errors += "step $index: sandbox_command timeout_ms must be an integer from 1000 to 600000"
+                }
+                if (step.fields.keys.any { it !in setOf("command", "timeout_ms") })
+                    errors += "step $index: sandbox_command has unknown fields"
+            }
             if (step.type == "node_action" && step.fields["action"] !in setOf("click","long_click","scroll_forward","scroll_backward","scroll_up","scroll_down","scroll_left","scroll_right","set_text","copy","cut","paste","select","clear_selection","expand","collapse","dismiss","focus","clear_focus","accessibility_focus","clear_accessibility_focus","next_at_movement_granularity","previous_at_movement_granularity","next_html_element","previous_html_element","set_selection","show_on_screen","ime_enter","set_progress","move_window","page_up","page_down","page_left","page_right","context_click","press_and_hold"))
                 errors += "step $index: node_action has an unknown action"
             if (step.type == "global_action" && step.fields["action"] !in setOf("back","home","recents","notifications","quick_settings","power_dialog","toggle_split_screen","lock_screen","take_screenshot","keycode_headset_hook","accessibility_button","accessibility_button_chooser","accessibility_shortcut","dismiss_notification_shade","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center"))
@@ -237,6 +255,8 @@ object RecipeValidator {
                     errors += "step $index: placeholder {$placeholder} is not a declared input"
             }
         }
+        if (recipe.steps.any { it.type == "sandbox_command" } && recipe.steps.any { it.type == "send_message" })
+            errors += "sandbox_command and send_message cannot be mixed in one recipe"
         if (recipe.verify.isEmpty()) errors += "verify must be a non-empty list"
         recipe.verify.forEachIndexed { index, check ->
             if (check.type !in VERIFY_TYPES) errors += "verify $index: type '${check.type}' is not allowed"

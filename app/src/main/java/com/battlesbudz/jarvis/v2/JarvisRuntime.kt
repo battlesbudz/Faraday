@@ -532,7 +532,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             approvals = recipeApprovalGate(),
             dedupe = recipeDedupeStore,
             evidenceSink = diagnosticRecorder::recordImportant,
-            registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()))
+            registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()),
+            sandboxRunner = { command, timeout ->
+                val result = sandboxToolRunner.runShellCommand(command, timeout)
+                val receipt = com.battlesbudz.jarvis.v2.sandbox.SandboxRunReceipt.format(result)
+                sandboxToolManager.store.recordAgentRun(
+                    exitCode = result.exitCode, timedOut = result.timedOut, failed = !receipt.succeeded)
+                com.battlesbudz.jarvis.v2.recipes.SandboxStepResult(
+                    result.exitCode, result.output, result.timedOut, result.error)
+            },
+            deviceLocked = { applicationContext.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true })
         return try {
             kotlinx.coroutines.runBlocking { executor.run(recipeName, slots) }
         } finally {
@@ -544,12 +553,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         com.battlesbudz.jarvis.v2.recipes.RecipeApprovalGate { recipe, values ->
             val approvalStore = com.battlesbudz.jarvis.v2.actions.ActionApprovalStore(phoneActionStore)
             val conversationId = conversationHistory.current.value.id
-            val action = com.battlesbudz.jarvis.v2.actions.ActionRequest(
-                "send_message",
-                mapOf(
-                    "app" to values["surface"].orEmpty(),
-                    "destination" to values["recipient"].orEmpty(),
-                    "message" to values["text"].orEmpty()))
+            val sandboxCommand = values["sandbox_command"]
+            val action = if (sandboxCommand != null) com.battlesbudz.jarvis.v2.actions.ActionRequest(
+                "sandbox_command",
+                mapOf("command" to sandboxCommand, "timeout_ms" to (values["sandbox_timeout_ms"] ?: "120000")))
+            else com.battlesbudz.jarvis.v2.actions.ActionRequest(
+                    "send_message",
+                    mapOf(
+                        "app" to values["surface"].orEmpty(),
+                        "destination" to values["recipient"].orEmpty(),
+                        "message" to values["text"].orEmpty()))
             val ledger = com.battlesbudz.jarvis.v2.actions.ToolTaskLedger(phoneActionStore)
             val attempt = ledger.createOperatedApproval(action, conversationId)
             try {
@@ -568,8 +581,9 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 approvalStore.presentQuestion(approval.id)
                 phoneTaskCoordinator.refreshPhoneTasks()
                 com.battlesbudz.jarvis.v2.display.OperatedApprovalNotifier.post(
-                    applicationContext, "Send message",
-                    "send to ${values["recipient"].orEmpty()}")
+                    applicationContext,
+                    if (sandboxCommand != null) "Run in the sandbox" else "Send message",
+                    if (sandboxCommand != null) sandboxCommand else "send to ${values["recipient"].orEmpty()}")
                 var approved = false
                 var decided = false
                 while (!decided) {

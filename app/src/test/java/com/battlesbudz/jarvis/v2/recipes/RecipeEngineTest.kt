@@ -396,6 +396,75 @@ class RecipeEngineTest {
         assertTrue(RecipeImport.validate(badTarget) is RecipeImport.Validation.Rejected)
     }
 
+    @Test fun sandboxCommandImportAndExecutionUseExactApprovedCommand() = runBlocking {
+        fun json(step: String, cls: String = "C", approval: String = "true", perAction: String = approval) =
+            """{"name":"sandbox-bridge","version":1,"title":"Run sandbox command","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approval,"per_action":$perAction},"inputs":{"message":{"type":"string","required":true,"max_length":100}},"steps":[$step],"verify":[{"manual":"done"}]}"""
+        val valid = json("""{"sandbox_command":{"command":"faraday-phone recipe ping message={message}","timeout_ms":"5000"}}""")
+        assertTrue(RecipeImport.validate(valid) is RecipeImport.Validation.Accepted)
+        for (bad in listOf(
+            json("""{"sandbox_command":{"command":"ok"}}""", cls = "A", approval = "false"),
+            json("""{"sandbox_command":{"command":"ok"}}""", cls = "B", approval = "false"),
+            json("""{"sandbox_command":{"command":"ok"}}""", approval = "true", perAction = "false"),
+            json("""{"sandbox_command":{"command":" "}}"""),
+            json("""{"sandbox_command":{"command":"x"}}""".replace("\"command\":\"x\"", "\"command\":\"${"x".repeat(8001)}\"")),
+            json("""{"sandbox_command":{"command":"x\u0001y"}}"""),
+            json("""{"sandbox_command":{"command":"x","timeout_ms":"999"}}"""),
+            json("""{"sandbox_command":{"command":"x","extra":"no"}}"""),
+        )) assertTrue("should reject malformed sandbox step", RecipeImport.validate(bad) is RecipeImport.Validation.Rejected)
+        val mixed = valid.replace("\"steps\":[", "\"steps\":[{\"send_message\":true},")
+        assertTrue(RecipeImport.validate(mixed) is RecipeImport.Validation.Rejected)
+        val validRecipe = (RecipeImport.validate(valid) as RecipeImport.Validation.Accepted).recipe
+        assertTrue(RecipeValidator.validate(validRecipe.copy(
+            steps = validRecipe.steps + RecipeStep("send_message", mapOf("surface" to "x"))
+        )).any { it.contains("cannot be mixed") })
+
+        val recipe = validRecipe
+        var approvedValues: Map<String, String>? = null
+        val calls = mutableListOf<Pair<String, Long>>()
+        val runner: (String, Long) -> SandboxStepResult = { command, timeout ->
+            calls += command to timeout
+            SandboxStepResult(0, "pong", false, null)
+        }
+        val gate = RecipeApprovalGate { _, values -> approvedValues = values; true }
+        val result = RecipeExecutor(FakeDevice(), approvals = gate, registry = listOf(recipe), sandboxRunner = runner)
+            .run(recipe.name, mapOf("message" to "bridge2418"))
+        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf("faraday-phone recipe ping message=bridge2418" to 5000L), calls)
+        assertEquals("faraday-phone recipe ping message=bridge2418", approvedValues?.get("sandbox_command"))
+        assertEquals("5000", approvedValues?.get("sandbox_timeout_ms"))
+        assertTrue(result.evidence.none { it.contains("faraday-phone recipe ping") })
+    }
+
+    @Test fun sandboxCommandDeclineLockMissingRunnerAndFailuresAreContained() = runBlocking {
+        val json = """{"name":"sandbox-result","version":1,"title":"Run sandbox command","class":"C","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":true,"per_action":true},"inputs":{},"steps":[{"sandbox_command":{"command":"faraday-phone recipe ping"}}],"verify":[{"manual":"done"}]}"""
+        val recipe = (RecipeImport.validate(json) as RecipeImport.Validation.Accepted).recipe
+        var calls = 0
+        val runner: (String, Long) -> SandboxStepResult = { _, _ -> calls++; SandboxStepResult(1, "Bearer abc123 token=secret faraday-phone recipe ping unknown-recipe", false, null) }
+        val declined = RecipeExecutor(FakeDevice(), approvals = RecipeApprovalGate { _, _ -> false }, registry = listOf(recipe), sandboxRunner = runner).run(recipe.name, emptyMap())
+        assertTrue(declined.outcome is RecipeOutcome.Declined)
+        assertEquals(0, calls)
+        var asked = false
+        val locked = RecipeExecutor(FakeDevice(), approvals = RecipeApprovalGate { _, _ -> asked = true; true }, registry = listOf(recipe), sandboxRunner = runner, deviceLocked = { true }).run(recipe.name, emptyMap())
+        assertTrue(locked.outcome is RecipeOutcome.Blocked)
+        assertFalse(asked)
+        val missing = RecipeExecutor(FakeDevice(), approvals = RecipeApprovalGate { _, _ -> true }, registry = listOf(recipe)).run(recipe.name, emptyMap())
+        assertTrue(missing.outcome is RecipeOutcome.Blocked)
+        val failed = RecipeExecutor(FakeDevice(), approvals = RecipeApprovalGate { _, _ -> true }, registry = listOf(recipe), sandboxRunner = runner).run(recipe.name, emptyMap())
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertTrue(failed.outcome.message.contains("exit=1"))
+        assertTrue(failed.outcome.message.contains("unknown-recipe"))
+        assertFalse(failed.outcome.message.contains("abc123"))
+        assertFalse(failed.outcome.message.contains("secret"))
+        assertFalse(failed.evidence.any { it.contains("faraday-phone recipe ping") })
+        assertFalse(failed.evidence.any { it.contains("abc123") || it.contains("secret") })
+        val longOutput = RecipeExecutor(FakeDevice(), approvals = RecipeApprovalGate { _, _ -> true }, registry = listOf(recipe), sandboxRunner = { _, _ -> SandboxStepResult(0, "x".repeat(2500), false, null) }).run(recipe.name, emptyMap())
+        assertTrue(longOutput.outcome is RecipeOutcome.DispatchedUnverified)
+        assertTrue(longOutput.outcome.message.substringAfter(" output=").length <= 2000)
+        val bridgeOff = RecipeExecutor(FakeDevice(), approvals = RecipeApprovalGate { _, _ -> true }, registry = listOf(recipe), sandboxRunner = { _, _ -> SandboxStepResult(127, "faraday-phone: not found", false, null) }).run(recipe.name, emptyMap())
+        assertTrue(bridgeOff.outcome is RecipeOutcome.Failed)
+        assertTrue(bridgeOff.outcome.message.contains("faraday-phone: not found"))
+    }
+
     @Test fun spotifyChipClickNamesRemainAcceptedExactText() {
         val json="""{"name":"spotify-chip","version":1,"title":"Spotify chip","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"click_text":{"surface":"com.spotify.music","text":"Episodes"}}],"verify":[{"manual":"read result"}]}"""
         assertTrue(RecipeImport.validate(json) is RecipeImport.Validation.Accepted)

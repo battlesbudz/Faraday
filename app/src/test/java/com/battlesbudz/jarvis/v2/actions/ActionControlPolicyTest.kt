@@ -83,6 +83,17 @@ class ActionControlPolicyTest {
             ActionControlPolicy.approvalClass(ActionRequest("browse_submit", mapOf("token" to "t"))))
     }
 
+    @Test fun sandboxCommandNeedsExactApproval() {
+        val request = ActionRequest("sandbox_command",
+            mapOf("command" to "printf hello", "timeout_ms" to "5000"))
+
+        assertEquals(ActionControlPolicy.Disposition.NEEDS_EXACT_APPROVAL,
+            ActionControlPolicy.disposition(request))
+        assertEquals(ActionControlPolicy.ApprovalClass.EXACT_ACTION,
+            ActionControlPolicy.approvalClass(request))
+        assertTrue(ActionControlPolicy.requiresExactApproval(request))
+    }
+
     @Test fun helperPermissionContractRequiresAUniqueNamedList() {
         assertEquals(listOf("display", "accessibility"),
             ActionControlPolicy.HelperPermissionList(listOf("display", "accessibility")).permissions)

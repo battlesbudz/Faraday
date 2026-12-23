@@ -13,7 +13,7 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity",
+        "type_text", "send_message", "sandbox_command", "ui_click_xy_percent", "ui_click_identity",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
@@ -164,6 +164,19 @@ object RecipeImport {
                 "wait_for" -> { val t=step.fields["text"]; val ms=step.fields["timeout_ms"]?.toLongOrNull(); if(t.isNullOrBlank() || ms==null || ms !in 0..30000) errors += "step $index: wait_for needs text and timeout_ms 0..30000" }
                 "share_text" -> { if(step.fields["text"].isNullOrBlank()) errors += "step $index: share_text needs non-blank text"; step.fields["package"]?.let { if(!allowedPackageValue(parsed,it,emptySet())) errors += "step $index: share_text package invalid"; if(it in RecipeFences.SEND_SURFACES && (parsed.recipeClass!=RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)) errors += "step $index: sharing to a messaging surface requires class C per-action approval" } }
                 "calendar_event" -> if(step.fields["title"].isNullOrBlank() || step.fields["begin_ms"]?.toLongOrNull()==null) errors += "step $index: calendar_event needs title and begin_ms"
+                "sandbox_command" -> {
+                    val command = step.fields["command"]
+                    if (command.isNullOrBlank() || command.length > 8000 || command.any { it == '\u0000' || (it.isISOControl() && it !in "\n\t") })
+                        errors += "step $index: sandbox_command needs a command of 1-8000 characters without control characters"
+                    if (step.fields.keys.any { it !in setOf("command", "timeout_ms") })
+                        errors += "step $index: sandbox_command has unknown fields"
+                    step.fields["timeout_ms"]?.let { raw ->
+                        if (!validIntegerSlotOrLiteral(parsed, raw, 1000, 600000))
+                            errors += "step $index: sandbox_command timeout_ms must be an integer from 1000 to 600000"
+                    }
+                    if (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)
+                        errors += "step $index: sandbox_command requires class C and required per-action approval"
+                }
                 "dial" -> if(step.fields["number"].isNullOrBlank() || !step.fields["number"].orEmpty().matches(Regex("[0-9+*#]+"))) errors += "step $index: dial number accepts only 0-9+*#"
                 "compose_email" -> if(listOf("to","subject","body").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: compose_email needs to, subject, or body"
                 "create_note" -> if(listOf("text","title").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: create_note needs text or title"
@@ -180,6 +193,9 @@ object RecipeImport {
             val missing = requiredSendInputs - parsed.inputs.map { it.name }.toSet()
             if (missing.isNotEmpty()) errors += "send_message recipe is missing required inputs: ${missing.sorted()}"
         }
+        // A sandbox command and a phone message cannot share one approval boundary.
+        if (parsed.steps.any { it.type == "sandbox_command" } && parsed.steps.any { it.type == "send_message" })
+            errors += "sandbox_command and send_message cannot be mixed in one recipe"
         return if (errors.isEmpty()) Validation.Accepted(parsed) else Validation.Rejected(errors.distinct())
     }
 

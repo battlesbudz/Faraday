@@ -41,4 +41,24 @@ class ToolTaskLedgerTest {
         )
         assertEquals(ToolTaskState.UNKNOWN_OUTCOME, ledger.get(task.id)?.state)
     }
+
+    @Test fun operatedApprovalAcceptsExactSandboxCommandShapeAndKeepsSendShape() {
+        val ledger = ToolTaskLedger()
+        val sandbox = ledger.createOperatedApproval(
+            ActionRequest("sandbox_command", mapOf("command" to "printf hello", "timeout_ms" to "5000")), "conversation")
+        assertEquals(ToolAuthority.EXACT_APPROVAL, sandbox.authority)
+        assertEquals(sandbox.groupId, ledger.journal().groups.single().groupId)
+        for (args in listOf(
+            mapOf("command" to "x", "timeout_ms" to "5000", "extra" to "y"),
+            mapOf("command" to " ", "timeout_ms" to "5000"),
+            mapOf("command" to "x".repeat(8001), "timeout_ms" to "5000"),
+            mapOf("command" to "x", "timeout_ms" to "999"),
+        )) assertTrue(runCatching {
+            ledger.createOperatedApproval(ActionRequest("sandbox_command", args), "conversation")
+        }.isFailure)
+        val send = ledger.createOperatedApproval(
+            ActionRequest("send_message", mapOf("app" to "com.example.chat", "destination" to "Sam", "message" to "hello")), "conversation")
+        assertEquals(ToolAuthority.EXACT_APPROVAL, send.authority)
+        assertEquals(send.groupId, ledger.journal().groups.last().groupId)
+    }
 }
