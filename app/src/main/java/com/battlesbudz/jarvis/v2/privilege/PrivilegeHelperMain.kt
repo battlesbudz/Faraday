@@ -393,7 +393,7 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
                         if (intIndex++ == 0) 100 else displayId
                     Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
                     else -> null
-                } }.toTypedArray()
+                } }.toTypedArray<Any?>()
                 return getter.invoke(service, *args) as? List<*>
             }
             fun taskDetails(item: Any?): Pair<Int, Int>? = item?.let { runCatching {
