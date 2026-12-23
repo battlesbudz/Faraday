@@ -85,8 +85,11 @@ internal class SmartTurnCaptureObserver(
         evidence.configuration("smart_turn_budget", budgetConfiguration())
     }
 
-    private fun budgetConfiguration(): String = if (endpointEnabled)
-        "accepted_requests=8_per_turn,max_requests_per_pause=2,refresh_after_samples=1600,spacing_ms=100,pause_ms=$endpointPauseAdmissionMs,deadline_ms=250,continue_classified_quiet_ms=2500,explicit_incomplete_ms=3500,window_samples=128000,threads=1"
+    private fun budgetConfiguration(): String = if (endpointEnabled) {
+        val refreshSamples = if (endpointPauseAdmissionMs == 0L) 1_600 else 8_000
+        val spacingMs = if (endpointPauseAdmissionMs == 0L) 100 else 500
+        "accepted_requests=8_per_turn,max_requests_per_pause=2,refresh_after_samples=$refreshSamples,spacing_ms=${spacingMs},pause_ms=$endpointPauseAdmissionMs,deadline_ms=250,continue_classified_quiet_ms=2500,explicit_incomplete_ms=3500,window_samples=128000,threads=1"
+    }
     else "attempts=3,spacing_ms=500,pause_ms=200,deadline_ms=250,window_samples=128000,threads=1"
 
     @Synchronized override fun onPcm(pcm16: ByteArray, captureSampleBoundary: Long) {
@@ -144,8 +147,10 @@ internal class SmartTurnCaptureObserver(
         // One bounded refresh can correct an early CONTINUE after 100ms
         // of new retained PCM. Wall-clock gaps and repeated wake events add no audio.
         // A pending/failed refresh retains the earlier CONTINUE, never promotes UNKNOWN.
+        val refreshSamples = if (endpointPauseAdmissionMs == 0L) 1_600 else 8_000
+        val spacingNanos = if (endpointPauseAdmissionMs == 0L) 100_000_000L else 500_000_000L
         if (endpointEnabled && (endpointVerdict == CaptureEndpointState.COMPLETE || pauseRequests >= 2 ||
-            (endpointVerdict == CaptureEndpointState.CONTINUE && boundary - lastAcceptedBoundary < 1_600))) return
+            (endpointVerdict == CaptureEndpointState.CONTINUE && boundary - lastAcceptedBoundary < refreshSamples))) return
         // possibleSpeech is a deliberately sensitive resumption signal. It may
         // reject a completed verdict below, but must not serialize inference
         // behind weak/noisy frames or move the confirmed-speech boundary.
@@ -154,7 +159,7 @@ internal class SmartTurnCaptureObserver(
             frame.silenceMs < (if (endpointEnabled) endpointPauseAdmissionMs else 200) ||
             size < 1600 || attempts >= (if (endpointEnabled) 8 else 3)) return
         val now = clock()
-        if (lastAttemptAt?.let { now - it < 100_000_000L } == true) return
+        if (lastAttemptAt?.let { now - it < spacingNanos } == true) return
         lastAttemptAt = now
         if (!endpointEnabled) attempts++
         evidence.metric("smart_turn_observation_attempts", attempts)
