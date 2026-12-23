@@ -251,7 +251,13 @@ class RecipeEngineTest {
             launchNeverLands = true
         }
         assertTrue(executor(neverLands).run(recipe.name, emptyMap()).outcome is RecipeOutcome.Failed)
-        assertEquals(30, neverLands.launched.size)
+        assertEquals(10, neverLands.launched.size)
+        val failed = executor(FakeDevice().apply { launchNeverLands = true }).run(recipe.name, emptyMap()).outcome
+        assertTrue(failed is RecipeOutcome.Failed)
+        assertTrue(failed.message.contains("com.example.app"))
+        assertTrue(failed.message.contains("demo.app"))
+        assertTrue(failed.message.contains("10 launch attempts"))
+        assertTrue(failed.message.contains("com.android.launcher"))
     }
 
     @Test fun finishDisplayOutcomeFollowsItsReportEvenAfterEarlierReadbacks() = runBlocking {
