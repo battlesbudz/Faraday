@@ -37,7 +37,7 @@ class ToolCallParseFailureTest {
         assertNull(ToolCallParseFailure.rawCallText(RuntimeException("unrelated")))
     }
 
-    @Test fun youtubeDuplicateCallIsSalvagedBeforeSdkTrailingText() {
+    @Test fun rawDuplicatedYoutubeCallEndsBeforeSdkSuffixAndSalvages() {
         val call = "call:open_app{app:<|\"|>YouTube<|\"|>YouTube<|\"|>}"
         val error = RuntimeException("Failed to parse tool calls from code block: $call | full response: malformed")
         assertEquals(call, ToolCallParseFailure.rawCallText(error))
@@ -53,6 +53,8 @@ class ToolCallParseFailureTest {
 
     @Test fun bracesInsideDelimitedStringDoNotEndTheCall() {
         val raw = "call:open_app{app:<|\"|>You{Tube}<|\"|>You{Tube}<|\"|>}"
+        val error = RuntimeException("Failed to parse tool calls from code block: $raw | full response: malformed")
+        assertEquals(raw, ToolCallParseFailure.rawCallText(error))
         val parsed = MalformedToolCallSalvage.parse(raw)
         assertEquals("You{Tube}", JSONObject(parsed!!.arguments).getString("app"))
     }
@@ -92,6 +94,8 @@ class ToolCallParseFailureTest {
 
     @Test fun truncatedOrTrailingJunkIsNotSalvageable() {
         assertNull(MalformedToolCallSalvage.parse("call:open_app{app:<|\"|>Facebook"))
+        assertNull(ToolCallParseFailure.rawCallText(RuntimeException(
+            "Failed to parse tool calls from code block: call:open_app{app:<|\"|>Facebook")))
         assertNull(MalformedToolCallSalvage.parse(
             "call:open_app{app:<|\"|>Facebook<|\"|>Facebook<|\"|>} extra"))
         assertNull(MalformedToolCallSalvage.parse("open_app{app:<|\"|>Facebook<|\"|>}"))
