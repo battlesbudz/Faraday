@@ -36,9 +36,42 @@ object ToolCallParseFailure {
             val message = current.message
             if (message != null && message.contains(PARSE_MARKER)) {
                 val start = message.indexOf("call:")
-                if (start >= 0) return message.substring(start).trim()
+                if (start >= 0) {
+                    val end = balancedCallEnd(message, start) ?: return null
+                    val suffix = message.substring(end)
+                    if (suffix.isNotEmpty() && !suffix.first().isWhitespace() && suffix.first() != '|') return null
+                    if (suffix.trim().removePrefix("|").trimStart().startsWith("call:")) return null
+                    return message.substring(start, end)
+                }
             }
             current = current.cause
+        }
+        return null
+    }
+
+    private fun balancedCallEnd(text: String, start: Int): Int? {
+        val delimiter = "<|\"|>"
+        var inString = false
+        var depth = 0
+        var opened = false
+        var index = start
+        while (index < text.length) {
+            if (text.startsWith(delimiter, index)) {
+                inString = !inString
+                index += delimiter.length
+                continue
+            }
+            if (!inString) {
+                when (text[index]) {
+                    '{' -> { depth++; opened = true }
+                    '}' -> {
+                        if (!opened || depth == 0) return null
+                        depth--
+                        if (depth == 0) return index + 1
+                    }
+                }
+            }
+            index++
         }
         return null
     }
