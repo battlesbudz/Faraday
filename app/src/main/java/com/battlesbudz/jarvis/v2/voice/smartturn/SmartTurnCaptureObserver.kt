@@ -34,7 +34,7 @@ internal class SmartTurnCaptureObserver(
     private val admissionBlocker: () -> String?,
     private val clock: () -> Long = System::nanoTime,
     private val endpointEnabled: Boolean = false,
-    /** Endpoint inference starts on the first classified quiet frame. */
+    /** Endpoint inference starts as soon as the first candidate pause is observed. */
     private var endpointPauseAdmissionMs: Long = if (endpointEnabled) 0L else 350L,
 ) : CaptureEndpointObserver {
     override val controlsEndpoint get() = endpointEnabled
@@ -79,9 +79,9 @@ internal class SmartTurnCaptureObserver(
         evidence.configuration("smart_turn_contention", "background_priority_requested;cancel_on_native_priority;overlap_may_remain_until_drain")
     }
 
-    @Synchronized fun configureDeadlineFirstEndpointing() {
+    @Synchronized fun configureDeadlineFirstEndpointing(pauseAdmissionMs: Long = 0L) {
         if (!endpointEnabled) return
-        endpointPauseAdmissionMs = 0L
+        endpointPauseAdmissionMs = pauseAdmissionMs.coerceAtLeast(0L)
         evidence.configuration("smart_turn_budget", budgetConfiguration())
     }
 
@@ -146,7 +146,12 @@ internal class SmartTurnCaptureObserver(
         // A pending/failed refresh retains the earlier CONTINUE, never promotes UNKNOWN.
         if (endpointEnabled && (endpointVerdict == CaptureEndpointState.COMPLETE || pauseRequests >= 2 ||
             (endpointVerdict == CaptureEndpointState.CONTINUE && boundary - lastAcceptedBoundary < 1_600))) return
-        if (!frame.hasSpeech || frame.possibleSpeech || frame.silenceMs < (if (endpointEnabled) endpointPauseAdmissionMs else 200) ||
+        // possibleSpeech is a deliberately sensitive resumption signal. It may
+        // reject a completed verdict below, but must not serialize inference
+        // behind weak/noisy frames or move the confirmed-speech boundary.
+        if (!frame.hasSpeech || frame.silenceMs <= 0 ||
+            (!endpointEnabled && frame.possibleSpeech) ||
+            frame.silenceMs < (if (endpointEnabled) endpointPauseAdmissionMs else 200) ||
             size < 1600 || attempts >= (if (endpointEnabled) 8 else 3)) return
         val now = clock()
         if (lastAttemptAt?.let { now - it < 100_000_000L } == true) return
@@ -196,15 +201,12 @@ internal class SmartTurnCaptureObserver(
 
     @Synchronized override fun endpointDecision(frame: CaptureShadowFrame): CaptureEndpointDecision {
         if (!endpointEnabled || closed || !runCatching(ownerIsCurrent).getOrDefault(false)) return CaptureEndpointDecision(CaptureEndpointState.FALLBACK)
-        if (lastFrame != frame || frame.possibleSpeech || !frame.hasSpeech) return CaptureEndpointDecision(CaptureEndpointState.FALLBACK)
+        if (lastFrame != frame || frame.possibleSpeech || !frame.hasSpeech)
+            return CaptureEndpointDecision(CaptureEndpointState.FALLBACK)
         drainResult()
         // The verdict belongs to the exact speech revision. Newly classified quiet PCM may
         // extend that pause, but the capture owner must independently cover ALL final PCM.
         endpointVerdict?.let { return CaptureEndpointDecision(it, modelThroughSample, verdictProbability) }
-        // Reserve the first pause for model admission, but do not extend the ordinary
-        // endpoint while waiting. This only keeps Gemma speculation from stealing its budget.
-        if (!prioritized && attempts < 8 && requestAt == null && frame.silenceMs in 200 until 350)
-            return CaptureEndpointDecision(CaptureEndpointState.PENDING)
         val age = requestAt?.let { clock() - it }
         if (!prioritized && age != null && age in 0 until 250_000_000L) return CaptureEndpointDecision(CaptureEndpointState.PENDING)
         evidence.configuration("smart_turn_endpoint_fallback", if (attempts >= 8) "attempt_budget_exhausted" else if (age != null && age >= 250_000_000L) "request_deadline" else fallbackReason)
