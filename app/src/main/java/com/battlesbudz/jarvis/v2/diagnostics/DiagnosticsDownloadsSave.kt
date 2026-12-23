@@ -62,7 +62,7 @@ internal object DiagnosticsDownloadsSave {
         code: String = "code state not recorded",
         serverVision: String? = null,
     ): String =
-        redactJson(JSONObject().apply {
+        (redactJson(JSONObject().apply {
             put("title", "Jarvis OS V2 — latest Voice Call diagnostics")
             put("generatedAtMs", generatedAtMs)
             put("diagnostics", recorder.snapshotJson())
@@ -71,7 +71,7 @@ internal object DiagnosticsDownloadsSave {
             put("sandbox", sandbox)
             put("code", code)
             put("serverVision", serverVision ?: JSONObject.NULL)
-        }).toString(2)
+        }) as JSONObject).toString(2)
 
     private fun redactJson(value: Any?): Any? = when (value) {
         is String -> TraceExport.redact(value).text
