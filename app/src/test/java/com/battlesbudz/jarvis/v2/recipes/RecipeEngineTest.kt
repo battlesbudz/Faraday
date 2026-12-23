@@ -173,13 +173,16 @@ class RecipeEngineTest {
         val result = RecipeExecutor(device, gate, evidenceSink = evidence::add, sleeper = {}, registry = listOf(recipe))
             .run(recipe.name, mapOf("dedupe_key" to "shell-test"))
         assertTrue(result.outcome is RecipeOutcome.Verified)
-        assertTrue(result.outcome.message.contains("faraday-shell-ok"))
         assertEquals(command to 5000, device.shellCommand)
         assertEquals(command, gateValues?.get("shell_command"))
         assertEquals("5000", gateValues?.get("shell_timeout_ms"))
         assertEquals("none", gateValues?.get("shell_irreversible_flags"))
-        assertFalse((result.evidence + evidence).joinToString(" ").contains("topsecret"))
-        assertTrue((result.evidence + evidence).joinToString(" ").contains("[REDACTED]"))
+        val shellEvidence = (result.evidence + evidence).joinToString(" ")
+        assertTrue(shellEvidence.contains("exitCode=0"))
+        assertTrue(shellEvidence.contains("uid=2000(shell)"))
+        assertTrue(shellEvidence.contains("faraday-shell-ok"))
+        assertFalse(shellEvidence.contains("topsecret"))
+        assertTrue(shellEvidence.contains("[REDACTED]"))
 
         var lockedApprovalCalls = 0
         val locked = FakeDevice().apply { this.locked = true }
