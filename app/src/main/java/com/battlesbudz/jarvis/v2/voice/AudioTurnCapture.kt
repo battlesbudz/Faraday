@@ -352,7 +352,7 @@ class AudioTurnCapture(
                         // shares this retained PCM, but never blocks capture or owns Gemma.
                         fun endpointFrame(corroborated: Boolean = false) = CaptureShadowFrame(
                             audioBytes / 2, audioAt * 1_000_000L, hasSpeech,
-                            decision.isSpeech || corroborated || frame.rawDecision.probability >= .15f ||
+                            decision.isSpeech || corroborated ||
                                 frame.rawDecision.rawCoverage == null,
                             (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                         shadow { it.onFrame(endpointFrame()) }
@@ -433,7 +433,7 @@ class AudioTurnCapture(
                         }
                     }
                     val currentSmartFrame = CaptureShadowFrame(audioBytes / 2, audioAt * 1_000_000L,
-                        hasSpeech, decision.isSpeech || frame.rawDecision.probability >= .15f ||
+                        hasSpeech, decision.isSpeech ||
                             frame.rawDecision.rawCoverage == null || lastSpeechAt == audioAt,
                         (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                     shadow { it.onFrame(currentSmartFrame) }
@@ -725,7 +725,13 @@ class AudioTurnCapture(
                                     (captionOnly && turnStopPolicy != TurnStopPolicy.DEADLINE && smartComplete &&
                                         input.stoppedUnconsumedPcmBytes?.let { it > 0 } == true)
                             fun needsFinalizationDrain(): Boolean = reason == "trailing_silence" &&
-                                (if (smartVerdictBinding)
+                                (if (smartVerdictBinding && smartComplete)
+                                    // COMPLETE seals the current audio boundary. Any
+                                    // hardware audio captured after this boundary stays
+                                    // in the input's session history for the next reader;
+                                    // do not add queue or ASR time to a quiet endpoint.
+                                    false
+                                else if (smartVerdictBinding)
                                     // The verdict keeps endpoint authority, but the seal still
                                     // waits out the pipeline frontier: queued or unclassified
                                     // audio can hold a continuation of this turn that finish()
