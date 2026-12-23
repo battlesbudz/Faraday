@@ -133,7 +133,11 @@ internal object SmartTurnEndpointPolicy {
      * Require the current collector boundary to be fully classified, including the last sample. */
     fun silenceEvidenceMs(endpoint: AdaptiveTurnEnd.Decision, raw: RawVadCoverage?,
                           collectedBytes: Long, lastSpeechSample: Long, captureSilenceMs: Long): Long {
-        if (endpoint.cue != "smart_turn_continue") return minOf(captureSilenceMs, endpoint.silenceMs)
+        if (endpoint.cue != "smart_turn_continue") {
+            return if (endpoint.cue == "smart_turn_complete" ||
+                endpoint.cue == CUE_FUSED_TRANSCRIPT_COMPLETE) minOf(captureSilenceMs, endpoint.silenceMs)
+            else captureSilenceMs
+        }
         if (raw == null || raw.receivedPcmBytes != collectedBytes || collectedBytes % 2 != 0L ||
             raw.classifiedThroughSample != collectedBytes / 2 || raw.quietFromSample < 0 ||
             raw.quietFromSample > raw.classifiedThroughSample || lastSpeechSample < 0) return 0
