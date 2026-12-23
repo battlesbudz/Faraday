@@ -51,6 +51,8 @@ data class CapsuleOverlayPorts(
     val agentActivity: StateFlow<com.battlesbudz.jarvis.v2.presentation.AgentActivitySnapshot?>,
     val currentConversationId: () -> String,
     val sendCurrent: (String, com.battlesbudz.jarvis.v2.chat.ChatAttachment?) -> String?,
+    val sendTargeted: (String, String, com.battlesbudz.jarvis.v2.chat.ChatAttachment?) -> String?,
+    val steer: (String, String?, String) -> String?,
     val taskAction: (String, Long, String) -> Unit,
     val cancelGroup: (String) -> Unit,
     val stopScreen: () -> Unit,
@@ -331,8 +333,12 @@ object CapsuleOverlayController {
                 remove(cardWindow); cardWindow = null
                 remove(dockWindow); dockWindow = null; manager = null
                 val shot = runCatching { p.captureScreenshot() }.getOrNull()
-                val message = if (shot == null) "Could not capture the screen." else p.sendCurrent("What is on my screen?", shot)
-                    ?: "Screen sent"
+                val target = (displayedView as? CapsuleView.Shown)?.conversationId
+                    ?.takeIf { p.busy.value } ?: p.currentConversationId()
+                val message = if (shot == null) "Could not capture the screen." else
+                    (if (target != p.currentConversationId() || p.busy.value)
+                        p.sendTargeted(target, "What is on my screen?", shot)
+                    else p.sendCurrent("What is on my screen?", shot)) ?: "Screen sent"
                 refresh()
                 if (shot != null) flashScreenshot()
                 flashNote(message)
@@ -584,6 +590,8 @@ object CapsuleOverlayController {
                             card.conversationId == p.currentConversationId())
                         val result = when (decision) {
                             CapsuleFaradayProjection.InputDecision.SendCurrent -> p.sendCurrent(message, attachment)
+                            CapsuleFaradayProjection.InputDecision.SendTargeted -> p.sendTargeted(card.conversationId.orEmpty(), message, attachment)
+                            CapsuleFaradayProjection.InputDecision.Steer -> p.steer(card.conversationId.orEmpty(), card.key, message)
                             CapsuleFaradayProjection.InputDecision.SelectThenSend -> {
                                 card.conversationId?.let(p.selectConversation)
                                 p.sendCurrent(message, attachment)
@@ -792,15 +800,15 @@ object CapsuleOverlayController {
         when (route.outcome) {
             CapsuleVoiceOutcome.Submit -> {
                 val target = card?.conversationId
-                val result = if (card != null && target != p.currentConversationId() && !p.busy.value) {
-                    target?.let(p.selectConversation); p.sendCurrent(transcript.orEmpty(), null)
-                } else CapsuleFaradayProjection.routeInput(route.input ?: CapsuleInputKind.Start, p.busy.value, target == p.currentConversationId()).let { decision ->
-                    if (decision == CapsuleFaradayProjection.InputDecision.SendCurrent) p.sendCurrent(transcript.orEmpty(), null) else when (decision) {
-                        is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
-                        is CapsuleFaradayProjection.InputDecision.Error -> decision.message
-                        else -> "This conversation is not ready for a message."
-                    }
-                }
+                val result = CapsuleFaradayProjection.routeInput(route.input ?: CapsuleInputKind.Start, p.busy.value,
+                    target == p.currentConversationId()).let { decision -> when (decision) {
+                    CapsuleFaradayProjection.InputDecision.SendCurrent -> p.sendCurrent(transcript.orEmpty(), null)
+                    CapsuleFaradayProjection.InputDecision.SendTargeted -> p.sendTargeted(target.orEmpty(), transcript.orEmpty(), null)
+                    CapsuleFaradayProjection.InputDecision.Steer -> p.steer(target.orEmpty(), card?.run?.key, transcript.orEmpty())
+                    is CapsuleFaradayProjection.InputDecision.Busy -> decision.message
+                    is CapsuleFaradayProjection.InputDecision.Error -> decision.message
+                    CapsuleFaradayProjection.InputDecision.SelectThenSend -> "This conversation is not ready for a message."
+                } }
                 flashNote(result ?: CapsuleVoice.sent(transcript.orEmpty()))
             }
             CapsuleVoiceOutcome.OpenDraft -> {

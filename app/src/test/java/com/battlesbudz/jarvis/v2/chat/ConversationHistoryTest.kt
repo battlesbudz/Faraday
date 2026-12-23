@@ -8,6 +8,18 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class ConversationHistoryTest {
+    @Test fun queuedThreadContextUsesMessagesBeforeItsAppendedUserEntry() {
+        val history = ConversationHistory(preferences())
+        val thread = history.current.value.id
+        val first = checkNotNull(history.appendUserTo(thread, "first request"))
+        history.updateReply(thread, "reply-one", "first answer", true)
+        val second = checkNotNull(history.appendUserTo(thread, "second request"))
+        history.updateReply(thread, "reply-two", "", false)
+        assertEquals(listOf("first request", "first answer"),
+            history.contextBefore(thread, second).map { it.text })
+        assertEquals(first, history.current.value.messages.first().id)
+    }
+
     @Test fun cachedThreadJsonRoundTripsUnchangedAndInvalidatesChangedMessages() {
         val values = mutableMapOf<String, Any?>()
         val prefs = preferences(values)
@@ -330,5 +342,35 @@ class ConversationHistoryTest {
         // falls back to the newest durable thread (or nothing).
         val restored = ConversationHistory(prefs)
         assertFalse(restored.isCurrentPrivate())
+    }
+    @Test fun appendUserToPreservesSelectionAndTargetContextOrder() {
+        val prefs = preferences()
+        val history = ConversationHistory(prefs)
+        history.appendUser("current")
+        val currentId = history.current.value.id
+        history.newConversation()
+        val targetId = history.current.value.id
+        history.appendUser("target one")
+        history.select(currentId)
+        val appended = history.appendUserTo(targetId, "target two")
+        assertNotNull(appended)
+        assertEquals(currentId, history.current.value.id)
+        assertEquals(listOf("target one", "target two"), history.context(targetId).map { it.text })
+        assertEquals(listOf("current"), history.context().map { it.text })
+    }
+
+    @Test fun appendUserToPrivateTargetDoesNotPersistOrChangeCurrent() {
+        val values = mutableMapOf<String, Any?>()
+        val history = ConversationHistory(preferences(values))
+        history.newPrivateConversation()
+        val privateId = history.current.value.id
+        history.appendUser("private seed")
+        history.newConversation()
+        val publicId = history.current.value.id
+        val persistedBefore = values["threads"]
+        assertNotNull(history.appendUserTo(privateId, "private target"))
+        assertEquals(publicId, history.current.value.id)
+        assertEquals(persistedBefore, values["threads"])
+        assertFalse((values["threads"] as? String).orEmpty().contains(privateId))
     }
 }

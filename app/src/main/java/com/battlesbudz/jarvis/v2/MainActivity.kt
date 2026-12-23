@@ -108,10 +108,12 @@ class MainActivity : ComponentActivity() {
                 agentActivity = runtime.agentActivity,
                 currentConversationId = { runtime.conversationHistory.current.value.id },
                 sendCurrent = { text, attachment ->
-                    runtime.sendChat(text, attachment).also { error ->
+                    runtime.sendToConversation(runtime.conversationHistory.current.value.id, text, attachment).also { error ->
                         if (error != null && attachment != null) com.battlesbudz.jarvis.v2.chat.ChatMediaStore.discard(applicationContext, attachment)
                     }
                 },
+                sendTargeted = runtime::sendToConversation,
+                steer = runtime::acceptCapsuleSteer,
                 taskAction = runtime::phoneTaskAction,
                 cancelGroup = runtime::cancelPhoneTask,
                 stopScreen = { com.battlesbudz.jarvis.v2.actions.ScreenControlService.sharedSession.requestStop() },

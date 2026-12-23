@@ -42,12 +42,14 @@ class CapsuleFaradayProjectionTest {
     }
 
     @Test fun steerAndNonCurrentRoutingNeverPretendToSend() {
-        assertTrue(CapsuleFaradayProjection.routeInput(CapsuleInputKind.Steer, false, true) is CapsuleFaradayProjection.InputDecision.Busy)
-        assertTrue(CapsuleFaradayProjection.routeInput(CapsuleInputKind.Continue, true, false) is CapsuleFaradayProjection.InputDecision.Error)
+        assertEquals(CapsuleFaradayProjection.InputDecision.Steer, CapsuleFaradayProjection.routeInput(CapsuleInputKind.Steer, true, true))
+        assertEquals(CapsuleFaradayProjection.InputDecision.SendTargeted, CapsuleFaradayProjection.routeInput(CapsuleInputKind.Continue, true, false))
         assertEquals(CapsuleFaradayProjection.InputDecision.SendCurrent,
             CapsuleFaradayProjection.routeInput(CapsuleInputKind.Continue, false, true))
-        assertEquals(CapsuleFaradayProjection.InputDecision.SelectThenSend,
+        assertEquals(CapsuleFaradayProjection.InputDecision.SendTargeted,
             CapsuleFaradayProjection.routeInput(CapsuleInputKind.Continue, false, false))
+        assertEquals(CapsuleFaradayProjection.InputDecision.SendTargeted,
+            CapsuleFaradayProjection.routeInput(CapsuleInputKind.Start, true, true))
     }
 
     @Test fun idleCardNeverShowsStop() {

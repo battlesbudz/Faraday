@@ -53,4 +53,41 @@ class CapsuleProducersTest {
         waiting.cancelAndJoin()
         assertTrue(store.snapshot.value.takeovers.isEmpty())
     }
+    @Test fun steerMailboxJoinsFifoAndCancelsPendingNotes() {
+        val store = CapsuleProducers(clock = { 10L }, idFactory = { "s${System.nanoTime()}" })
+        val first = checkNotNull(store.receiveSteer("c", "run", "first"))
+        val second = checkNotNull(store.receiveSteer("c", "run", "second"))
+        assertEquals(listOf(first.id, second.id), store.joinSteers("c", "run").map { it.id })
+        assertTrue(store.snapshot.value.steers.all { it.state == SteerState.Joined })
+        val pending = checkNotNull(store.receiveSteer("c", "run", "later"))
+        assertEquals(1, store.cancelSteers("c", "run"))
+        assertEquals(SteerState.Cancelled, store.snapshot.value.steers.first { it.id == pending.id }.state)
+        assertTrue(store.cancelRun("run"))
+        assertEquals(SteerState.Cancelled, store.snapshot.value.steers.first { it.id == pending.id }.state)
+    }
+
+    @Test fun steerForIdleConversationCanBeClassifiedAsNext() {
+        val store = CapsuleProducers(idFactory = { java.util.UUID.randomUUID().toString() })
+        val note = checkNotNull(store.receiveSteer("c", null, "follow up"))
+        assertTrue(store.markSteerNext(note.id))
+        assertEquals(SteerState.Next, store.snapshot.value.steers.single().state)
+    }
+
+    @Test fun targetedTurnQueueDrainsInFifoOrderAndAcceptsWhileOccupied() {
+        val queue = ConversationTurnQueue<String>()
+        queue.append("first"); queue.append("second"); queue.append("third")
+        assertEquals(3, queue.size()) // each accepted item is retained before any drain
+        assertEquals(listOf("first", "second", "third"), listOf(queue.takeNext(), queue.takeNext(), queue.takeNext()))
+        assertNull(queue.takeNext())
+    }
+
+    @Test fun safePointJoinsReceivedSteersAndLeavesLateSteerForNextTurn() {
+        val store = CapsuleProducers(idFactory = { java.util.UUID.randomUUID().toString() })
+        val first = checkNotNull(store.receiveSteer("c", "card-run", "use the named folder"))
+        assertEquals("use the named folder", store.joinSteers("c", null).single().text)
+        assertEquals(SteerState.Joined, store.snapshot.value.steers.first { it.id == first.id }.state)
+        val late = checkNotNull(store.receiveSteer("c", null, "also summarize the result"))
+        assertTrue(store.markSteerNext(late.id))
+        assertEquals(SteerState.Next, store.snapshot.value.steers.first { it.id == late.id }.state)
+    }
 }

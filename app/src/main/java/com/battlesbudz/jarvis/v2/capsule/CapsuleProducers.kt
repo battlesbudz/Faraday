@@ -20,7 +20,19 @@ data class QuestionWait(
     val id: String, val runKey: String, val conversationId: String, val prompt: String,
     val options: List<String>, val createdAtMs: Long,
 )
-data class CapsuleProducerSnapshot(val takeovers: List<TakeoverWait> = emptyList(), val questions: List<QuestionWait> = emptyList()) {
+enum class SteerState { Received, Joined, Next, Cancelled }
+/** Small JVM-testable FIFO used by runtime targeted turns and late steer follow-ups. */
+class ConversationTurnQueue<T> {
+    private val entries = ArrayDeque<T>()
+    @Synchronized fun append(value: T) { entries.addLast(value) }
+    @Synchronized fun takeNext(): T? = entries.removeFirstOrNull()
+    @Synchronized fun isEmpty(): Boolean = entries.isEmpty()
+    @Synchronized fun size(): Int = entries.size
+}
+data class SteerNote(val id: String, val conversationId: String, val runKey: String?, val text: String,
+                    val state: SteerState, val createdAtMs: Long, val sequence: Long)
+data class CapsuleProducerSnapshot(val takeovers: List<TakeoverWait> = emptyList(), val questions: List<QuestionWait> = emptyList(),
+                                  val steers: List<SteerNote> = emptyList()) {
     fun takeoverSpot(id: String): Pair<Int, Int>? = takeovers.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let { it to (takeovers.size - it - 1) }
 }
 
@@ -35,6 +47,7 @@ class CapsuleProducers(
     private val takeoverWaiters = mutableMapOf<String, CompletableDeferred<ProducerWaitOutcome>>()
     private val questionWaiters = mutableMapOf<String, CompletableDeferred<String?>>()
     private var generation = 0L
+    private var steerSequence = 0L
 
     suspend fun parkTakeover(runKey: String, conversationId: String, reason: TakeoverReason, message: String,
                              item: String? = null, amount: String? = null, address: String? = null): ProducerWaitOutcome {
@@ -58,6 +71,38 @@ class CapsuleProducers(
         }
         val deferred = synchronized(lock) { questionWaiters.getValue(wait.id) }
         return try { deferred.await() } finally { synchronized(lock) { questionWaiters.remove(wait.id); publish(questions = _snapshot.value.questions.filterNot { it.id == wait.id }) } }
+    }
+
+    /** FIFO by receipt sequence within a conversation; callers consume only at turn safe points. */
+    fun receiveSteer(conversationId: String, runKey: String?, text: String): SteerNote? = synchronized(lock) {
+        if (text.isBlank()) return@synchronized null
+        val note = SteerNote(idFactory(), conversationId, runKey, text.trim(), SteerState.Received, clock(), ++steerSequence)
+        publish(steers = _snapshot.value.steers + note)
+        note
+    }
+    fun joinSteers(conversationId: String, runKey: String?): List<SteerNote> = synchronized(lock) {
+        val ready = _snapshot.value.steers.filter { it.conversationId == conversationId && it.state == SteerState.Received &&
+            (runKey == null || it.runKey == null || it.runKey == runKey) }.sortedBy { it.sequence }
+        if (ready.isNotEmpty()) {
+            val ids = ready.mapTo(hashSetOf()) { it.id }
+            publish(steers = _snapshot.value.steers.map { if (it.id in ids) it.copy(state = SteerState.Joined) else it })
+        }
+        ready.map { it.copy(state = SteerState.Joined) }
+    }
+    fun markSteerNext(id: String): Boolean = updateSteer(id, SteerState.Next)
+    fun cancelSteers(conversationId: String, runKey: String? = null): Int = synchronized(lock) {
+        val matching = _snapshot.value.steers.filter { it.conversationId == conversationId && it.state in setOf(SteerState.Received, SteerState.Next) &&
+            (runKey == null || it.runKey == runKey) }
+        if (matching.isNotEmpty()) {
+            val ids = matching.mapTo(hashSetOf()) { it.id }
+            publish(steers = _snapshot.value.steers.map { if (it.id in ids) it.copy(state = SteerState.Cancelled) else it })
+        }
+        matching.size
+    }
+    private fun updateSteer(id: String, state: SteerState): Boolean = synchronized(lock) {
+        val note = _snapshot.value.steers.firstOrNull { it.id == id } ?: return@synchronized false
+        if (note.state != SteerState.Received) return@synchronized false
+        publish(steers = _snapshot.value.steers.map { if (it.id == id) it.copy(state = state) else it }); true
     }
 
     fun takeOver(id: String, waitKey: Long): Boolean = synchronized(lock) {
@@ -92,14 +137,22 @@ class CapsuleProducers(
     fun handBackRun(runKey: String): Boolean = snapshot.value.takeovers.firstOrNull { it.runKey == runKey && it.stage == TakeoverStage.HandedOver }?.let { handBack(it.id) } ?: false
     fun handBackFront(): Boolean = snapshot.value.takeovers.firstOrNull { it.stage == TakeoverStage.HandedOver }?.let { handBack(it.id) } ?: false
     fun cancelRun(runKey: String): Boolean {
-        val takeover = snapshot.value.takeovers.firstOrNull { it.runKey == runKey }
-        if (takeover != null) return cancelTakeover(takeover.id)
-        val question = snapshot.value.questions.firstOrNull { it.runKey == runKey }
-        return question?.let { cancelQuestion(it.id) } ?: false
+        val before = snapshot.value
+        val takeover = before.takeovers.firstOrNull { it.runKey == runKey }
+        val question = before.questions.firstOrNull { it.runKey == runKey }
+        val cancelledSteers = before.steers.any { it.runKey == runKey && it.state in setOf(SteerState.Received, SteerState.Next) }
+        before.steers.firstOrNull { it.runKey == runKey }?.conversationId?.let { cancelSteers(it, runKey) }
+        val cancelled = when {
+            takeover != null -> cancelTakeover(takeover.id)
+            question != null -> cancelQuestion(question.id)
+            else -> false
+        }
+        return cancelled || cancelledSteers
     }
     private fun publish(takeovers: List<TakeoverWait> = _snapshot.value.takeovers,
-                        questions: List<QuestionWait> = _snapshot.value.questions) {
-        _snapshot.value = CapsuleProducerSnapshot(takeovers.sortedBy { it.createdAtMs }, questions.sortedBy { it.createdAtMs })
+                        questions: List<QuestionWait> = _snapshot.value.questions,
+                        steers: List<SteerNote> = _snapshot.value.steers) {
+        _snapshot.value = CapsuleProducerSnapshot(takeovers.sortedBy { it.createdAtMs }, questions.sortedBy { it.createdAtMs }, steers.sortedBy { it.sequence })
     }
 }
 

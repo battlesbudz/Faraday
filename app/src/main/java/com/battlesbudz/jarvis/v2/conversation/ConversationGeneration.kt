@@ -861,7 +861,12 @@ internal class ConversationGeneration(
                     promptBuilder.buildToolResultContext(invocation.prompt, receipt.request.name, receipt.result.message,
                         receipt.result.outcome, voice = invocation.voiceAudio != null || invocation.callOwned)
             }
-            draft.generated = answer.engine.sendToolResults(results, answer.streamFilter::accept)
+            val steering = invocation.joinUserSteering().orEmpty().trim()
+            val guidedResults = if (steering.isBlank()) results else {
+                val guidance = "\n\nUser steering for this next pass (same authority as typed chat; follow ordinary safety and approval rules):\n$steering"
+                if (results.isEmpty()) results else results.dropLast(1) + (results.last().first to (results.last().second + guidance))
+            }
+            draft.generated = answer.engine.sendToolResults(guidedResults, answer.streamFilter::accept)
             answer.telemetry.record("tool response", draft.generated, answer.submittedPrompt.length)
             callsAfterFrontDoorVeto(draft.generated.toolCalls)
         }, onNeedsApproval = onNeedsApproval)

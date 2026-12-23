@@ -120,6 +120,16 @@ class ConversationHistory(private val preferences: SharedPreferences) {
             contextText = text + (attachment?.let { "\n[${it.kind.name.lowercase()} attached to this message]" } ?: ""), attachment = attachment)))
         return id
     }
+    /** Append a user message to an explicit thread without changing current selection. */
+    @Synchronized fun appendUserTo(threadId: String, text: String, attachment: ChatAttachment? = null): String? {
+        val thread = threads[threadId] ?: return null
+        val id = UUID.randomUUID().toString()
+        replace(thread.copy(messages = thread.messages + ConversationMessage(id, "You", text,
+            spoken = attachment?.kind == AttachmentKind.AUDIO,
+            contextText = text + (attachment?.let { "\n[${it.kind.name.lowercase()} attached to this message]" } ?: ""), attachment = attachment)))
+        return id
+    }
+
     @Synchronized fun updateReply(threadId: String, id: String, text: String, complete: Boolean,
         actions: List<ActionReceipt> = emptyList()) {
         val thread = threads[threadId] ?: return
@@ -183,9 +193,19 @@ class ConversationHistory(private val preferences: SharedPreferences) {
                 replace(thread.copy(messages = thread.messages.filterNot { it.callId == callId }))
         }
     }
-    @Synchronized fun context(excludingCall: String? = null): List<ChatEntry> =
-        _current.value.messages.filter { (excludingCall == null || it.callId != excludingCall) && it.contextText.isNotBlank() }
+    @Synchronized fun context(excludingCall: String? = null): List<ChatEntry> = context(_current.value.id, excludingCall)
+
+    @Synchronized fun context(threadId: String, excludingCall: String? = null): List<ChatEntry> =
+        threads[threadId]?.messages.orEmpty().filter { (excludingCall == null || it.callId != excludingCall) && it.contextText.isNotBlank() }
             .takeLast(128).map { ChatEntry(it.role, it.contextText) }
+
+    /** Prompt context strictly before a message already appended for a queued turn. */
+    @Synchronized fun contextBefore(threadId: String, messageId: String): List<ChatEntry> {
+        val messages = threads[threadId]?.messages.orEmpty()
+        val end = messages.indexOfFirst { it.id == messageId }.let { if (it < 0) messages.size else it }
+        return messages.take(end).filter { it.contextText.isNotBlank() }.takeLast(128)
+            .map { ChatEntry(it.role, it.contextText) }
+    }
 
     /**
      * Keeps visible history but fences pre-mutation prompt context by stable text IDs and original
@@ -232,7 +252,7 @@ class ConversationHistory(private val preferences: SharedPreferences) {
         threads[thread.id] = thread
         if (_current.value.id == thread.id) _current.value = thread
         val now = System.currentTimeMillis()
-        if (durable || now - lastProgressSave >= 500) { persist(); lastProgressSave = now }
+        if (!thread.isPrivate && (durable || now - lastProgressSave >= 500)) { persist(); lastProgressSave = now }
     }
     private fun persist() {
         // Private threads are ephemeral: never written to disk.

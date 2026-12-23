@@ -246,6 +246,13 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     }
 
     internal var conversationJob: Job? = null
+    private data class QueuedChatTurn(val threadId: String, val text: String,
+        val attachment: com.battlesbudz.jarvis.v2.chat.ChatAttachment?, val userMessageId: String,
+        val replyId: String = java.util.UUID.randomUUID().toString())
+    private val chatTurnLock = Any()
+    private val targetedTurns = com.battlesbudz.jarvis.v2.capsule.ConversationTurnQueue<QueuedChatTurn>()
+    @Volatile private var activeChatThreadId: String? = null
+    private var waitingForRuntimeIdle = false
     internal var conversationCharacters = 0
     // The full transcript and rolling summary live in the app. This flag only
     // describes whether the current native Conversation has received that
@@ -389,7 +396,10 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         return phoneTaskCoordinator.admitPhoneTask(plan, conversationId)
     }
     internal fun refreshPhoneTasks() = phoneTaskCoordinator.refreshPhoneTasks()
-    internal fun cancelPhoneTask(groupId: String) = phoneTaskCoordinator.cancelPhoneTask(groupId)
+    internal fun cancelPhoneTask(groupId: String) {
+        phoneTasks.value?.groups?.firstOrNull { it.id == groupId }?.let { capsuleProducers.cancelSteers(it.conversationId, groupId) }
+        phoneTaskCoordinator.cancelPhoneTask(groupId)
+    }
     internal fun executePhoneAction(
         request: com.battlesbudz.jarvis.v2.actions.ActionRequest,
         executor: com.battlesbudz.jarvis.v2.actions.MobileActionExecutor,
@@ -1262,6 +1272,41 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.sessionAlive.value = true
         startVoiceDiagnostics("Jarvis session — awaiting wake word")
     }
+    /** Steers join a running conversation at its next model/action pass. */
+    fun acceptCapsuleSteer(conversationId: String, runKey: String?, text: String): String? {
+        if (text.isBlank()) return "Write a message first."
+        if (chatBusy.value && activeChatThreadId == conversationId) {
+            capsuleProducers.receiveSteer(conversationId, runKey, text)
+            return null
+        }
+        return sendToConversation(conversationId, text, null)
+    }
+
+    /** Targeted sends append immediately and queue in FIFO order while the runtime is occupied. */
+    fun sendToConversation(threadId: String, text: String, attachment: com.battlesbudz.jarvis.v2.chat.ChatAttachment? = null): String? {
+        val target = conversationHistory.list().firstOrNull { it.id == threadId }
+            ?: return "That conversation is no longer available."
+        if (target.isPrivate) return "Private conversations can only receive messages while open."
+        if (text.isBlank() && attachment == null) return "Write a message first."
+        if (text.length > ConversationPolicy.MAX_USER_PROMPT_CHARS) return "That message is too long. Please send it in smaller parts."
+        if (attachment != null && !com.battlesbudz.jarvis.v2.chat.AttachmentPolicy.accepts(modelStore.selectedModel(), attachment.kind))
+            return "The selected download does not support this attachment. Choose a compatible model or remove it."
+        if (!modelStore.isUsable() || !modelStore.smokeTestPassed()) return "Set up and test a model first."
+        if (voiceSessionArmed) return "End Voice Call before sending to another conversation."
+        val body = text.trim().ifBlank { if (attachment?.kind == com.battlesbudz.jarvis.v2.chat.AttachmentKind.AUDIO)
+            "Respond to this voice message." else "Describe this image." }
+        val messageId = conversationHistory.appendUserTo(threadId, body, attachment)
+            ?: return "That conversation is no longer available."
+        synchronized(chatTurnLock) {
+            val item = QueuedChatTurn(threadId, body, attachment, messageId).also {
+                conversationHistory.updateReply(threadId, it.replyId, "", false)
+            }
+            if (chatTurnBusyLocked()) { targetedTurns.append(item); scheduleTargetDrainIfNeeded() }
+            else { activeChatThreadId = threadId; chatBusy.value = true; startTargetedTurn(item) }
+        }
+        return null
+    }
+
     fun sendChat(text: String, attachment: com.battlesbudz.jarvis.v2.chat.ChatAttachment? = null): String? {
         if (text.isBlank() && attachment == null) return "Write a message first."
         if (attachment != null && !com.battlesbudz.jarvis.v2.chat.AttachmentPolicy.accepts(modelStore.selectedModel(), attachment.kind))
@@ -1287,15 +1332,15 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 ConversationWork.activeJobs.get() != 0 || modelStore.isModelOperationActive())
             return "Wait for the current response or voice session to finish."
         if (!modelStore.isUsable() || !modelStore.smokeTestPassed()) return "Set up and test a model first."
-        val history = conversationHistory.context()
         val threadId = conversationHistory.current.value.id
+        val history = conversationHistory.context(threadId)
         val replyId = java.util.UUID.randomUUID().toString()
         com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.beginLiveMetrics(
             com.battlesbudz.jarvis.v2.voice.LiveReplyMetrics(replyId, threadId))
         val userMessageId = conversationHistory.appendUser(userText, attachment)
         val capturedAtMs = System.currentTimeMillis()
         conversationHistory.updateReply(threadId, replyId, "", false)
-        chatBusy.value = true
+        synchronized(chatTurnLock) { activeChatThreadId = threadId; chatBusy.value = true }
         runtimeScope.launch {
             val response = StringBuilder()
             try {
@@ -1338,24 +1383,132 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                             updated
                         }
                     },
+                    joinUserSteering = {
+                        capsuleProducers.joinSteers(threadId, null).joinToString("\n") { it.text }.takeIf { it.isNotBlank() }
+                    },
                     // Discarded-turn signal (M7): the turn persisted
                     // nothing, so close out its in-flight reply row
                     // instead of leaving a permanently incomplete entry.
                     onTurnDiscarded = {
+                        capsuleProducers.cancelSteers(threadId)
                         conversationHistory.updateReply(threadId, replyId,
                             synchronized(response) { response.toString() }
                                 .ifBlank { "The response was interrupted. Please try again." }, true)
                     })
                 conversationJob?.join()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                capsuleProducers.cancelSteers(threadId)
+                conversationHistory.updateReply(threadId, replyId,
+                    response.toString().ifBlank { "The response was interrupted. Please try again." }, true)
+                throw cancelled
             } catch (error: Exception) {
                 conversationHistory.updateReply(threadId, replyId,
                     response.toString().ifBlank { "The response was interrupted. Please try again." }, false)
             } finally {
                 // Completion is posted before this callback on the same main queue.
-                mainHandler.post { chatBusy.value = false }
+                mainHandler.post { synchronized(chatTurnLock) { enqueueLateSteers(threadId); finishChatTurnLocked() } }
             }
         }
         return null
+    }
+
+    private fun chatTurnBusyLocked() = chatBusy.value || voiceTurnJob?.isCompleted == false ||
+        conversationJob?.isCompleted == false || acceptedVoiceActions.hasUnfinished() ||
+        ConversationWork.activeJobs.get() != 0 || modelStore.isModelOperationActive()
+
+    private fun startTargetedTurn(item: QueuedChatTurn) {
+        val history = conversationHistory.contextBefore(item.threadId, item.userMessageId)
+        val replyId = item.replyId
+        val capturedAtMs = System.currentTimeMillis()
+        runtimeScope.launch {
+            val response = StringBuilder()
+            try {
+                withContext(Dispatchers.IO) {
+                    captureFinalMemory(item.userMessageId, item.threadId, null,
+                        if (item.attachment?.kind == com.battlesbudz.jarvis.v2.chat.AttachmentKind.AUDIO) ConversationMemorySource.VOICE else ConversationMemorySource.TEXT,
+                        item.text, capturedAtMs)
+                }
+                shortTermContext.clear(); resetNativeConversation()
+                val started = runConversationInternal(item.text, history,
+                    item.attachment?.takeIf { it.kind == com.battlesbudz.jarvis.v2.chat.AttachmentKind.IMAGE }?.let { android.net.Uri.parse(it.uri) },
+                    replyIdentity = replyId, conversationIdentity = item.threadId,
+                    audioUri = item.attachment?.takeIf { it.kind == com.battlesbudz.jarvis.v2.chat.AttachmentKind.AUDIO }?.let { android.net.Uri.parse(it.uri) },
+                    onToken = { token -> synchronized(response) { response.append(token); conversationHistory.updateReply(item.threadId, replyId, response.toString(), false) } },
+                    onComplete = { answer -> conversationHistory.updateReply(item.threadId, replyId, answer, true) },
+                    joinUserSteering = {
+                        capsuleProducers.joinSteers(item.threadId, null).joinToString("\n") { it.text }
+                            .takeIf { it.isNotBlank() }
+                    },
+                    onActionResult = { name, message, succeeded -> conversationHistory.recordReplyAction(item.threadId, replyId,
+                        com.battlesbudz.jarvis.v2.chat.ActionReceipt(name, message, succeeded)) },
+                    onTurnDiscarded = {
+                        capsuleProducers.cancelSteers(item.threadId)
+                        conversationHistory.updateReply(item.threadId, replyId,
+                            synchronized(response) { response.toString() }.ifBlank { "The response was interrupted. Please try again." }, true)
+                    })
+                if (started == null) {
+                    conversationHistory.updateReply(item.threadId, replyId,
+                        "This queued message could not start because the model is busy. Please try again.", true)
+                } else started.join()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                capsuleProducers.cancelSteers(item.threadId)
+                conversationHistory.updateReply(item.threadId, replyId, "The response was interrupted. Please try again.", true)
+                throw cancelled
+            } catch (_: Exception) {
+                conversationHistory.updateReply(item.threadId, replyId,
+                    synchronized(response) { response.toString() }.ifBlank { "This queued message could not be answered. Please try again." }, true)
+            } finally {
+                mainHandler.post {
+                    chatBusy.value = false
+                    synchronized(chatTurnLock) {
+                        enqueueLateSteers(item.threadId)
+                        finishChatTurnLocked()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun finishChatTurn() = synchronized(chatTurnLock) { finishChatTurnLocked() }
+    private fun enqueueLateSteers(threadId: String) {
+        val late = capsuleProducers.snapshot.value.steers.filter {
+            it.conversationId == threadId && it.state == com.battlesbudz.jarvis.v2.capsule.SteerState.Received
+        }.sortedBy { it.sequence }
+        late.forEach { note ->
+            capsuleProducers.markSteerNext(note.id)
+            val id = conversationHistory.appendUserTo(threadId, note.text)
+            if (id != null) {
+                val item = QueuedChatTurn(threadId, note.text, null, id)
+                conversationHistory.updateReply(threadId, item.replyId, "", false)
+                targetedTurns.append(item)
+            }
+        }
+    }
+    private fun finishChatTurnLocked() {
+        chatBusy.value = false
+        if (targetedTurns.isEmpty()) { activeChatThreadId = null; return }
+        val next = targetedTurns.takeNext() ?: run { activeChatThreadId = null; return }
+        activeChatThreadId = next.threadId
+        chatBusy.value = true
+        startTargetedTurn(next)
+    }
+    private fun scheduleTargetDrainIfNeeded() {
+        if (waitingForRuntimeIdle) return
+        waitingForRuntimeIdle = true
+        runtimeScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(200)
+                synchronized(chatTurnLock) {
+                    if (targetedTurns.isEmpty()) { waitingForRuntimeIdle = false; return@launch }
+                    if (!chatTurnBusyLocked()) {
+                        waitingForRuntimeIdle = false
+                        val next = targetedTurns.takeNext() ?: return@synchronized
+                        activeChatThreadId = next.threadId; chatBusy.value = true; startTargetedTurn(next)
+                        return@launch
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -1676,14 +1829,16 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         onMemoryBound: (com.battlesbudz.jarvis.v2.memory.MemoryDeliveryFence.Ticket, MemoryTurnContext) -> Unit = { _, _ -> },
         benchmarkCapture: com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkCapture? = null,
         /** Discarded-turn signal (M7): the turn ended with nothing persisted. */
-        onTurnDiscarded: () -> Unit = {}
+        onTurnDiscarded: () -> Unit = {},
+        joinUserSteering: () -> String? = { null }
     ): Job? {
         // M6: automatic memory capture, fire-and-forget.
         val autoMemoryOnComplete: (String) -> Unit = { answer ->
             try {
                 onComplete(answer)
             } finally {
-                if (!conversationHistory.isCurrentPrivate()) {
+                val privateTurn = conversationIdentity?.let { id -> conversationHistory.list().firstOrNull { it.id == id }?.isPrivate } == true
+                if (!privateTurn) {
                     val source = if (voiceAudio != null || incrementalVoice != null) AutoMemorySource.VOICE else AutoMemorySource.CHAT
                     val captureText = if (answer.isNotBlank()) "$prompt\n$answer" else prompt
                     captureAutoMemory("turn-${System.currentTimeMillis()}-${prompt.hashCode()}", source,
@@ -1694,7 +1849,8 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         return startConversation(
             ConversationInvocation(prompt, history, imageUri, incrementalVoice, voiceAudio, voiceAudioIsComplete,
                 directVoiceAudio, replyIdentity, conversationIdentity, callIdentity, audioUri,
-                frozenActionPlan, frozenVoiceFinal, callOwned, benchmarkCapture),
+                frozenActionPlan, frozenVoiceFinal, callOwned, benchmarkCapture,
+                joinUserSteering = joinUserSteering),
             ConversationCallbacks(onToken, autoMemoryOnComplete, onLatency, onLiveInference, onActionResult, onPhonePlanFinished, onMemoryBound,
                 onTurnDiscarded = onTurnDiscarded))
     }
