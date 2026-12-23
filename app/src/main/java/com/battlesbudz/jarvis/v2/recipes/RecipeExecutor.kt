@@ -1097,7 +1097,7 @@ class RecipeExecutor(
                         if (semantic.size > 1) {
                             val candidateLabel = semantic.firstNotNullOfOrNull(RecipeIdentity::name) ?: "Create"
                             if (tapRanked(index, "ui_click_fab", surface, candidateLabel, semantic, observation))
-                                return@run RecipeOutcome.DispatchedUnverified("Opened the selected create control.")
+                                return RecipeOutcome.DispatchedUnverified("Opened the selected create control.")
                         }
                         log("imported_step=$index ui_click_fab result=${decision.reason} candidates=${decision.summary}")
                         return RecipeOutcome.Failed("A unique create control could not be identified.")
@@ -1180,7 +1180,7 @@ class RecipeExecutor(
                     logVisibility(index, "click_text", matches, observation)
                     val selected = RecipeIdentity.unique(matches) { true } ?: run {
                         if (matches.size > 1 && tapRanked(index, "click_text", surface, text, matches, observation, fields["verify_text"]))
-                            return@run RecipeOutcome.DispatchedUnverified("Opened the selected control.")
+                            return RecipeOutcome.DispatchedUnverified("Opened the selected control.")
                         log("imported_step=$index click_text ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
                         return RecipeOutcome.Failed("The control could not be identified uniquely.")
                     }
