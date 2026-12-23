@@ -86,9 +86,7 @@ internal class SmartTurnCaptureObserver(
     }
 
     private fun budgetConfiguration(): String = if (endpointEnabled) {
-        val refreshSamples = if (endpointPauseAdmissionMs == 0L) 1_600 else 8_000
-        val spacingMs = if (endpointPauseAdmissionMs == 0L) 100 else 500
-        "accepted_requests=8_per_turn,max_requests_per_pause=2,refresh_after_samples=$refreshSamples,spacing_ms=${spacingMs},pause_ms=$endpointPauseAdmissionMs,deadline_ms=250,continue_classified_quiet_ms=2500,explicit_incomplete_ms=3500,window_samples=128000,threads=1"
+        "accepted_requests=8_per_turn,max_requests_per_pause=2,refresh_after_samples=8000,spacing_ms=500,pause_ms=$endpointPauseAdmissionMs,deadline_ms=250,continue_classified_quiet_ms=2500,explicit_incomplete_ms=3500,window_samples=128000,threads=1"
     }
     else "attempts=3,spacing_ms=500,pause_ms=200,deadline_ms=250,window_samples=128000,threads=1"
 
@@ -144,11 +142,11 @@ internal class SmartTurnCaptureObserver(
         lastFrame = frame
         if (prioritized) return
         drainResult()
-        // One bounded refresh can correct an early CONTINUE after 100ms
+        // One bounded refresh can correct an early CONTINUE after 500ms
         // of new retained PCM. Wall-clock gaps and repeated wake events add no audio.
         // A pending/failed refresh retains the earlier CONTINUE, never promotes UNKNOWN.
-        val refreshSamples = if (endpointPauseAdmissionMs == 0L) 1_600 else 8_000
-        val spacingNanos = if (endpointPauseAdmissionMs == 0L) 100_000_000L else 500_000_000L
+        val refreshSamples = 8_000
+        val spacingNanos = 500_000_000L
         if (endpointEnabled && (endpointVerdict == CaptureEndpointState.COMPLETE || pauseRequests >= 2 ||
             (endpointVerdict == CaptureEndpointState.CONTINUE && boundary - lastAcceptedBoundary < refreshSamples))) return
         // possibleSpeech is a deliberately sensitive resumption signal. It may
