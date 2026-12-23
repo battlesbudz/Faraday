@@ -228,6 +228,7 @@ class RecipeExecutor(
         if (recipe.steps.any { it.type == "send_message" })
             return sendMessage(recipe, values + derived)
         var readbackVerified = false
+        var finishDisplayVerifiedMessage: String? = null
         var expectedClipboardText: String? = null
         val slots = values + derived
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
@@ -565,7 +566,7 @@ class RecipeExecutor(
                             when (k) {
                                 "ctrl_x" -> {
                                     if (afterEditor != null && afterText != beforeText) RecipeOutcome.Verified("Ctrl+X changed the editor text.")
-                                    else if (device.nodeAction("cut", beforeEditor.text, beforeEditor.viewId, emptyMap())) {
+                                    else if ("cut" in beforeEditor.actions && device.nodeAction("cut", beforeEditor.text, beforeEditor.viewId, emptyMap())) {
                                         val cutObservation = device.observe()
                                         val cutText = cutObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text.orEmpty()
                                         if (cutText != beforeText) RecipeOutcome.Verified("Ctrl+X changed the editor text (route=accessibility_cut).")
@@ -609,6 +610,8 @@ class RecipeExecutor(
                 else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
             }
             if (step.type == "press_key" && step.fields["key"] == "ctrl_c") readbackVerified = false
+            if (step.type == "finish_display" && outcome is RecipeOutcome.Verified)
+                finishDisplayVerifiedMessage = outcome.message
             if (outcome is RecipeOutcome.Verified) readbackVerified = true
             log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
@@ -616,9 +619,11 @@ class RecipeExecutor(
         val foregroundCheck = recipe.verify.firstOrNull { it.type == "foreground_package" }
         if (foregroundCheck != null && device.observe()?.foregroundPackage == expand(foregroundCheck.value)) {
             log("imported_verify foreground_package=passed")
-            return RecipeOutcome.Verified("Imported recipe ${recipe.name} completed and foreground verification passed.")
+            return RecipeOutcome.Verified(finishDisplayVerifiedMessage
+                ?: "Imported recipe ${recipe.name} completed and foreground verification passed.")
         }
-        return if (readbackVerified) RecipeOutcome.Verified("Imported recipe ${recipe.name} completed with device readback.")
+        return if (readbackVerified) RecipeOutcome.Verified(finishDisplayVerifiedMessage
+            ?: "Imported recipe ${recipe.name} completed with device readback.")
         else RecipeOutcome.DispatchedUnverified("Imported recipe ${recipe.name} steps were dispatched; no final device readback proves the requested result.")
     }
 

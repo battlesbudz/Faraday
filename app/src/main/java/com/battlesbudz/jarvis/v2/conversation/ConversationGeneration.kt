@@ -818,22 +818,16 @@ internal class ConversationGeneration(
         // authoritative pass; native calls must stay on audio-plan admission.
         val frontDoorPlan = if (!invocation.directVoiceAudio && routedPlan == null && audioPlan == null)
             frontDoorPlanFromCalls(draft) else null
-        val legacyPlan = legacyMarkupPlan(draft)
-        var plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyPlan
-        // Parse-failure recovery can salvage one strict call after the router
-        // has classified ordinary text as NotAction. Admit that call only when
-        // the final user text independently produces the exact same one-step
-        // deterministic plan. This is intentionally unavailable to sandbox
-        // commands and to multi-call drafts.
+        var plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
         if (plan == null && draft.generated.toolCalls.size == 1) {
-            val recognizedText = if (invocation.voiceAudio != null)
-                invocation.asrTranscript.orEmpty() else invocation.prompt
+            val call = draft.generated.toolCalls.single()
+            val request = NativeActionDecoder.decodeStrict(call)
+            val recognizedText = if (invocation.voiceAudio != null) invocation.asrTranscript.orEmpty() else invocation.prompt
             val deterministic = ActionTurnPlan.parse(recognizedText) as? ActionTurnPlan.Ready
             val step = deterministic?.steps?.singleOrNull()
-            val decoded = NativeActionDecoder.decodeStrict(draft.generated.toolCalls.single())
-            if (step != null && decoded != null && decoded.name != "run_in_sandbox" &&
-                sameDeterministicRequest(decoded, step.request) &&
-                FinalVoiceToolGuard.allows(step.sourceClause, decoded.name, decoded.arguments)) {
+            if (request != null && request.name != "run_in_sandbox" && step != null &&
+                sameDeterministicRequest(request, step.request) &&
+                FinalVoiceToolGuard.allows(step.sourceClause, request.name, request.arguments)) {
                 plan = deterministic
             }
         }
@@ -890,50 +884,6 @@ internal class ConversationGeneration(
         return ExecutedActions(plan.steps, outcome.receipts)
     }
 
-    private fun sameDeterministicRequest(left: ActionRequest, right: ActionRequest): Boolean {
-        if (left.name != right.name) return false
-        if (left.name != "run_recipe") return left.arguments == right.arguments
-        if (left.arguments.keys != right.arguments.keys) return false
-        fun slots(request: ActionRequest): Map<String, String>? = runCatching {
-            val json = JSONObject(request.arguments["slots"] ?: "{}")
-            buildMap {
-                val keys = json.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val value = json.opt(key) as? String ?: return null
-                    put(key, value)
-                }
-            }
-        }.getOrNull()
-        return left.arguments.filterKeys { it != "slots" } == right.arguments.filterKeys { it != "slots" } &&
-            slots(left) != null && slots(left) == slots(right)
-    }
-
-    /**
-     * Salvage ladder for a native tool-call parse failure, in order:
-     * 1. A tolerant salvage of the specific observed malformation (a string
-     *    argument value duplicated inside the call) that still validates
-     *    against the strict tool schema and the direct-audio tool guard
-     *    stands as this turn's tool calls, so [executeNativeActions] runs it
-     *    through the normal approval/execution path — but only when the
-     *    salvaged call completes the turn's plan by itself. The failed
-     *    generation disposed the native conversation, so the session is
-     *    reset first; a plan with further steps would then continue by
-     *    submitting tool results into that rebuilt conversation, where
-     *    neither the user turn nor the assistant tool-call message exists
-     *    for the result to answer (the manual tool-calling flow sends a
-     *    tool result only after a message that produced the call), so a
-     *    validated salvage on a multi-step plan falls through to step 2
-     *    instead of executing.
-     * 2. A salvaged call on a multi-step plan is discarded and the turn
-     *    regenerates once with an explicit no-call correction, so it
-     *    completes as a normal text answer. The turn's certified tool
-     *    folder remains fixed across the retry.
-     *    If no call can be salvaged, the plain text retry keeps the native
-     *    tools policy governed by the turn's existing authorization.
-     * A failure of regeneration itself propagates; a salvaged multi-step
-     * retry does not execute the discarded call or submit its result.
-     */
     private suspend fun recoverFromToolCallParseFailure(engine: ConversationBackend, input: ConversationInput,
                                                         prompt: String, onToken: (String) -> Unit,
                                                         error: Throwable, recognizedText: String, routedPlanSteps: Int,
@@ -944,49 +894,38 @@ internal class ConversationGeneration(
         val harnessResult = com.battlesbudz.jarvis.v2.ai.ToolCallHarness.repair(error)
         val salvaged = (harnessResult as? com.battlesbudz.jarvis.v2.ai.ToolCallHarness.Result.Repaired)?.call
         val request = salvaged?.let { NativeActionDecoder.decodeStrict(it) }
+        val rejectionReason = (harnessResult as? com.battlesbudz.jarvis.v2.ai.ToolCallHarness.Result.Rejected)?.reason
         val voiceGuardPassed = request != null && recognizedText.isNotBlank() &&
             (request.name == "run_in_sandbox" || FinalVoiceToolGuard.allows(recognizedText, request.name, request.arguments))
+        if (request != null) runCatching {
+            com.battlesbudz.jarvis.v2.recipes.KnownTaskRecipeRouter
+                .fromToolCall(request.name, request.arguments)?.let { pick ->
+                    diagnostics.summary("Known task recipe pick=${pick.recipe} slotKeys=${pick.slots.keys.sorted()}")
+                }
+        }
         if (salvaged?.name == "open_app") {
             val app = request?.arguments?.get("app") ?: "unknown"
             diagnostics.summary("Tool call parse failure salvage validation app=$app strictSchema=${request != null} voiceGuard=$voiceGuardPassed")
         }
         if (salvaged != null && request != null && voiceGuardPassed) {
-            runCatching {
-                com.battlesbudz.jarvis.v2.recipes.KnownTaskRecipeRouter.fromToolCall(
-                    salvaged.name, request.arguments)
-            }.getOrNull()?.let { recipePick ->
-                runCatching {
-                    diagnostics.summary("Known task recipe pick=${recipePick.recipe} slotKeys=${recipePick.slots.keys.sorted()}")
-                }
-            }
             if (routedPlanSteps >= 2) {
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
                     "policy=regenerate_with_no_call_correction reason=multi_step_plan_tool_results_need_call_context")
             } else {
-                // The failed generation's turn was not accepted: the lifecycle
-                // disposed its conversation and marked the history for rebuild,
-                // so no native submission can run until the conversation is
-                // rebuilt from confirmed history. Reset first, exactly as the
-                // discard branch below does before regenerating. The salvaged
-                // call completes the plan alone, so no tool-results submission
-                // follows its execution and the rebuilt conversation needs no
-                // turn context replayed into it.
                 modelSession.resetForRetry(engine, input.certifiedMode, "tool_parse_salvaged_single_step", input.certifiedToolFolder)
                 diagnostics.summary("Tool call parse failure salvaged call=${salvaged.name} " +
                     "policy=strict_schema_and_voice_guard_validated nativeConversation=rebuilt")
                 return GenerationResult("", -1L, null, toolCalls = listOf(salvaged))
             }
         }
-        val rejection = (harnessResult as? com.battlesbudz.jarvis.v2.ai.ToolCallHarness.Result.Rejected)?.reason
-            ?: if (salvaged != null && request == null) "The tool call for ${salvaged.name} had unsupported arguments, so nothing ran."
-            else if (salvaged != null && !voiceGuardPassed) "The tool call for ${salvaged.name} did not match the spoken request, so nothing ran."
-            else "The tool call could not be read, so nothing ran."
-        diagnostics.summary("Tool call parse failure discarded reason=$rejection policy=regenerate_with_no_call_correction")
+        val discardReason = rejectionReason ?: when {
+            salvaged != null && request == null -> "unsupported arguments"
+            salvaged != null && !voiceGuardPassed -> "did-not-match"
+            else -> "could-not-be-read"
+        }
+        diagnostics.summary("Tool call parse failure discarded call=${salvaged?.name ?: "unparseable"} reason=$discardReason " +
+            "policy=regenerate_with_no_call_correction")
         modelSession.resetForRetry(engine, input.certifiedMode, "tool_parse_failure_retry", input.certifiedToolFolder)
-        // The salvaged multi-step call is evidence of malformed output only;
-        // it is never executed or passed back to the model. The no-call
-        // correction constrains the retry without changing the turn's fixed
-        // native tool folder.
         engine.benchmarkPurpose = PipelineBenchmarkPurpose.RETRY
         val retryPrompt = prompt + "\nThe previous output contained a tool call that could not be read. " +
             "Answer the user's current message directly as normal text. Do not call a tool."
@@ -998,6 +937,26 @@ internal class ConversationGeneration(
                 "The malformed tool call could not be read, and the no-tool retry failed: ${retryFailure.message ?: retryFailure.javaClass.simpleName}",
                 retryFailure)
         }
+    }
+
+    private fun sameDeterministicRequest(left: ActionRequest, right: ActionRequest): Boolean {
+        if (left.name != right.name) return false
+        if (left.name != "run_recipe") return left.arguments == right.arguments
+        fun slots(request: ActionRequest): Map<String, String>? {
+            if (request.arguments.keys != setOf("recipe", "slots")) return null
+            val json = runCatching { JSONObject(request.arguments.getValue("slots")) }.getOrNull() ?: return null
+            val values = linkedMapOf<String, String>()
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = json.opt(key)
+                if (value !is String) return null
+                values[key] = value
+            }
+            return values
+        }
+        return left.arguments["recipe"] != null && left.arguments["recipe"] == right.arguments["recipe"] &&
+            slots(left) != null && slots(left) == slots(right)
     }
 
     /** Returns true when a tools-enabled retry ran. */

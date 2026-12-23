@@ -258,7 +258,7 @@ class RecipeEngineTest {
         val failed = executor(FakeDevice().apply { launchNeverLands = true }).run(recipe.name, emptyMap()).outcome
         assertTrue(failed is RecipeOutcome.Failed)
         assertTrue(failed.message.contains("com.example.app"))
-        assertTrue(failed.message.contains("demo.app"))
+        assertTrue(failed.message.contains("never focused"))
         assertTrue(failed.message.contains("10 launch attempts"))
         assertTrue(failed.message.contains("com.android.launcher"))
     }
@@ -300,9 +300,13 @@ class RecipeEngineTest {
         assertTrue(executor(cut).run(recipe("ctrl_x").name, emptyMap()).outcome is RecipeOutcome.Verified)
         assertEquals("", cut.nodes.single().text)
 
-        val accessibleCut = device().apply { ctrlEffects["ctrl_x"] = false }
+        val accessibleCut = device().apply {
+            ctrlEffects["ctrl_x"] = false
+            nodes = nodes.map { it.copy(actions = it.actions + "cut") }
+        }
         assertTrue(executor(accessibleCut).run(recipe("ctrl_x").name, emptyMap()).outcome is RecipeOutcome.Verified)
         assertEquals("cut", accessibleCut.nodeActions.single().first)
+        assertEquals("", accessibleCut.nodes.single().text)
 
         val failedCut = device().apply { ctrlEffects["ctrl_x"] = false; accessibilityActionsWork = false }
         assertTrue(executor(failedCut).run(recipe("ctrl_x").name, emptyMap()).outcome is RecipeOutcome.Failed)
