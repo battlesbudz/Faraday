@@ -55,9 +55,24 @@ object ToolCallParseFailure {
         var depth = 0
         var opened = false
         var index = start
+        var stringStart = -1
+        var lastStringEnd = -1
+        var lastStringValue: String? = null
         while (index < text.length) {
             if (text.startsWith(delimiter, index)) {
-                inString = !inString
+                if (inString) {
+                    lastStringValue = text.substring(stringStart, index)
+                    lastStringEnd = index + delimiter.length
+                    inString = false
+                } else if (lastStringValue == null || lastStringEnd < 0 ||
+                    text.substring(lastStringEnd, index) != lastStringValue ||
+                    !delimiterIsFollowedByValueEnd(text, index + delimiter.length)) {
+                    // After a duplicated value, its final delimiter follows that value and the closing brace.
+                    inString = true
+                    stringStart = index + delimiter.length
+                } else {
+                    lastStringValue = null
+                }
                 index += delimiter.length
                 continue
             }
@@ -74,6 +89,12 @@ object ToolCallParseFailure {
             index++
         }
         return null
+    }
+
+    private fun delimiterIsFollowedByValueEnd(text: String, from: Int): Boolean {
+        var index = from
+        while (index < text.length && text[index].isWhitespace()) index++
+        return index < text.length && (text[index] == ',' || text[index] == '}')
     }
 }
 
