@@ -198,15 +198,15 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun repeatedIncompleteHas3500msBoundAndOnlyOneRefresh() = runBlocking<Unit> {
+    @Test fun repeatedIncompleteHas2500msBoundAndOnlyOneRefresh() = runBlocking<Unit> {
         val r = Rig(this, fixed = 650)
         try {
             r.startPause(); r.result(.5f, 765) // Upstream strict >0.5: equal remains incomplete.
             while (r.samples / 16 < 1200) r.emit(.01f)
             eventually { r.backend.calls.get() == 2 }; r.result(.1f, 1265)
-            while (r.samples / 16 < 3900) r.emit(.01f)
+            while (r.samples / 16 < 2900) r.emit(.01f)
             assertNull(r.capture.endpointDecisionAtNs); assertEquals(2, r.backend.calls.get())
-            r.emit(.01f); r.completeWav(); assertEquals(4_000_000_000L, r.capture.endpointDecisionAtNs)
+            r.emit(.01f); r.completeWav(); assertEquals(3_000_000_000L, r.capture.endpointDecisionAtNs)
         } finally { r.close() }
     }
 
@@ -475,21 +475,14 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun whisperSmartCompleteSealsAfterAudioArrivingDuringFinalizationDrains() = runBlocking<Unit> {
+    @Test fun whisperSmartCompleteDoesNotWaitForAudioArrivingDuringFinalization() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = false, fixed = 1800)
         try {
             r.caption = "Please tell me the weather."
             r.finishHook = { r.hardwareBacklog = 100; r.finishHook = null }
             r.startPause(); r.result(.9f, 765)
-            // Audio that arrives during finalization is queued and unclassified: it
-            // may hold a continuation of this turn that finish() has not seen, so the
-            // seal waits until the frontier resolves instead of dropping those words
-            // or splitting them into a separate turn. The verdict is not re-judged.
-            eventually { r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") } }
-            assertNull(r.capture.endpointDecisionAtNs)
-            r.hardwareBacklog = 0; r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(800_000_000L, r.capture.endpointDecisionAtNs)
+            assertFalse(r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") })
             assertEquals(1, r.finalCalls)
             assertEquals("Please tell me the weather.", r.capture.finalTranscript)
             assertEquals("finalized", r.capture.finalAsrStatus)
@@ -511,23 +504,18 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun whisperCompleteBindsOnceTheRecognitionQueueDrains() = runBlocking<Unit> {
+    @Test fun whisperCompleteBindsWithoutDeferringForQuietFinalizationAudio() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = false, fixed = 1800)
         try {
             r.caption = "What is the weather today?"
             r.startPause()
             r.hardwareBacklog = 100 // The recognition queue is not drained when the verdict lands.
             r.result(.9f, 765)
-            // The backlog no longer vetoes the verdict at the fire condition or at
-            // eligibility, and the final transcript cannot re-open the turn. The
-            // seal itself waits until the queued audio is resolved, so words still
-            // in the pipeline cannot be dropped or split into a separate turn.
-            eventually { r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") } }
-            assertNull(r.capture.endpointDecisionAtNs)
-            assertFalse(r.logs.any { it.contains("native_endpoint_deferred") })
-            r.hardwareBacklog = 0; r.emit(.01f)
+            // The bound COMPLETE seals at its current endpoint boundary. Quiet
+            // hardware backlog cannot add another capture or recognition wait.
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(800_000_000L, r.capture.endpointDecisionAtNs)
+            assertFalse(r.logs.any { it.contains("native_endpoint_deferred") })
+            assertFalse(r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") })
             r.completeWav()
             assertEquals("What is the weather today?", r.capture.finalTranscript)
             assertEquals(1, r.finalCalls)
@@ -681,7 +669,7 @@ class SmartTurnAudioEndpointTest {
             r.captureTimeGapMs = 5000
             r.emit(.01f)
             assertNull(r.capture.endpointDecisionAtNs) // 5,500ms elapsed, only 500ms quiet captured.
-            while (r.samples / 16 < 3900) r.emit(.01f)
+            while (r.samples / 16 < 2900) r.emit(.01f)
             assertNull(r.capture.endpointDecisionAtNs) // A partial raw frame is not classified quiet.
             r.emit(.01f); r.completeWav()
             assertEquals(9_000_000_000L, r.capture.endpointDecisionAtNs)
@@ -727,15 +715,15 @@ class SmartTurnAudioEndpointTest {
                 while (r.capture.endpointDecisionAtNs == null && reads++ < 45) r.emit(.01f)
                 r.completeWav()
                 val speechEnd = speechReads * 100L
-                val expectedEnd = ((speechEnd + 3500 + 799) / 800) * 800
+                val expectedEnd = ((speechEnd + 2500 + 799) / 800) * 800
                 assertEquals(expectedEnd * 1_000_000, r.capture.endpointDecisionAtNs)
                 assertEquals(0L, r.samples % 512)
                 assertEquals(1, r.backend.calls.get())
                 delays += expectedEnd - speechEnd
             } finally { r.close() }
         }
-        assertEquals(listOf(3700L, 3600L, 3500L, 4200L, 4100L, 4000L, 3900L, 3800L), delays)
-        println("TRACE continue_cap_100ms_read_phases: speech_end_ms=300..1000 delays_ms=$delays; extra_over_3500=0..700")
+        assertEquals(listOf(2700L, 2600L, 2500L, 3200L, 3100L, 3000L, 2900L, 2800L), delays)
+        println("TRACE continue_cap_100ms_read_phases: speech_end_ms=300..1000 delays_ms=$delays; extra_over_2500=0..700")
     }
 
     @Test fun continueVerdictSurvivesFinalDrainUntilItsPartialTailIsResolved() = runBlocking<Unit> {
@@ -762,10 +750,10 @@ class SmartTurnAudioEndpointTest {
     }
 
     @Test fun continueCountsOnlyCurrentRawQuietAfterLastConfirmedSpeech() {
-        val endpoint = AdaptiveTurnEnd.Decision(3500, "smart_turn_continue")
+        val endpoint = AdaptiveTurnEnd.Decision(2500, "smart_turn_continue")
         val raw = RawVadCoverage(121600, 60800, 4608, 3)
-        assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 121600, 4800, 9000))
-        assertEquals(3488L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 121216, classifiedThroughSample = 60608), 121216, 4800, 9000))
+        assertEquals(2500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 121600, 4800, 9000))
+        assertEquals(2500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 121216, classifiedThroughSample = 60608), 121216, 4800, 9000))
         assertEquals(3000L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(quietFromSample = 12800), 121600, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 122000), 122000, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 122002, 4800, 9000))
@@ -835,6 +823,7 @@ class SmartTurnAudioEndpointTest {
             assertEquals("ceiling_no_signals", m.fusedDecidingFactor)
             assertEquals("ceiling", m.fusedBoundApplied)
             assertEquals("unknown", m.transcriptCompleteness)
+            assertEquals(600L, m.silenceWaitedMs)
             r.completeWav()
         } finally { r.close() }
     }
@@ -870,6 +859,7 @@ class SmartTurnAudioEndpointTest {
             assertEquals("transcript", m.fusedDecidingFactor)
             assertEquals("floor", m.fusedBoundApplied)
             assertEquals("complete", m.transcriptCompleteness)
+            assertEquals(300L, m.silenceWaitedMs)
             r.completeWav(); assertEquals(1, r.finalCalls)
         } finally { r.close() }
     }
