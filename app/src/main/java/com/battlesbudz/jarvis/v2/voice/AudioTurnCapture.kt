@@ -352,7 +352,7 @@ class AudioTurnCapture(
                         // shares this retained PCM, but never blocks capture or owns Gemma.
                         fun endpointFrame(corroborated: Boolean = false) = CaptureShadowFrame(
                             audioBytes / 2, audioAt * 1_000_000L, hasSpeech,
-                            decision.isSpeech || corroborated ||
+                            decision.isSpeech || decision.probability >= 0.15f || corroborated ||
                                 frame.rawDecision.rawCoverage == null,
                             (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                         shadow { it.onFrame(endpointFrame()) }
@@ -433,7 +433,7 @@ class AudioTurnCapture(
                         }
                     }
                     val currentSmartFrame = CaptureShadowFrame(audioBytes / 2, audioAt * 1_000_000L,
-                        hasSpeech, decision.isSpeech ||
+                        hasSpeech, decision.isSpeech || decision.probability >= 0.15f ||
                             frame.rawDecision.rawCoverage == null || lastSpeechAt == audioAt,
                         (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                     shadow { it.onFrame(currentSmartFrame) }
