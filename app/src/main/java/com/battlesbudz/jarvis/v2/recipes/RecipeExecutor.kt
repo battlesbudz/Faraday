@@ -1401,7 +1401,7 @@ class RecipeExecutor(
                         return if (redacted.length > 4000) redacted.take(4000) + " [TRUNCATED]" else redacted
                     }
                     fun audit(code: Int, timedOut: Boolean, truncated: Boolean, status: String, out: String = "", err: String = "") {
-                        log("shell_command exitCode=$code timedOut=$timedOut truncated=$truncated flags=$flags status=$status command_chars=${command.length} command_sha256_12=$hash stdout=${safeOutput(out)} stderr=${safeOutput(err)}")
+                        log("shell_command exitCode=$code timedOut=$timedOut truncated=$truncated flags=$flags status=$status command=${safeOutput(command)} command_chars=${command.length} command_sha256_12=$hash stdout=${safeOutput(out)} stderr=${safeOutput(err)}")
                     }
                     if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) {
                         audit(-1, false, false, "blocked_class_or_approval")
