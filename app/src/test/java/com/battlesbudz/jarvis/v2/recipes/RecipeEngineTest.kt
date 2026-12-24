@@ -911,6 +911,7 @@ class RecipeEngineTest {
         assertTrue(noEditor.pressedKeys.isEmpty())
         assertTrue(failedCut.pressedKeys.isNotEmpty())
         assertTrue(failedCut.clipboard.none { "editor text" in it })
+    }
 
     private fun shellRecipe(command: String = "id; printf 'faraday-shell-ok\\n'") =
         """{"name":"probe-shell-command","version":1,"title":"Shell command identity proof","class":"C","status":"draft","idempotency":"run_once","on_failure":"escalate","approval":{"required":true,"per_action":true},"inputs":{"dedupe_key":{"type":"string","required":true,"max_length":64}},"steps":[{"shell_command":{"command":${org.json.JSONObject.quote(command)},"timeout_ms":"5000"}}],"verify":[{"manual":"approval exact"}]}"""
@@ -970,6 +971,7 @@ class RecipeEngineTest {
             .run(mixed.name, mapOf("dedupe_key" to "mixed-test"))
         assertTrue(mixedResult.outcome is RecipeOutcome.Blocked)
         assertTrue((mixedResult.outcome as RecipeOutcome.Blocked).message.contains("combining"))
+    }
 
     @Test fun setWheelTwoUnlabeledWheelsFailAmbiguous() = runBlocking {
         val json = """{"name":"wheel-ambiguous","version":1,"title":"Set wheel","class":"B","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":false,"per_action":false},"inputs":{},"steps":[{"set_wheel":{"value":7}}],"verify":[{"manual":"read result"}]}"""
@@ -1163,6 +1165,7 @@ class RecipeEngineTest {
         val result = RecipeExecutor(device, sleeper = {}, registry = listOf(recipe)).run(recipe.name, emptyMap())
         assertTrue(result.outcome is RecipeOutcome.Blocked)
         assertTrue(result.outcome.message.contains("permission", ignoreCase = true))
+    }
 
     @Test fun coordinateSelectorStepsAreRejectedByImportAndValidator() {
         val steps = listOf(
