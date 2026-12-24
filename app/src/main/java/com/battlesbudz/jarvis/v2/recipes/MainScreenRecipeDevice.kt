@@ -26,8 +26,6 @@ import io.droidmcp.accessibility.DroidMcpAccessibilityService
 import io.droidmcp.accessibility.GlobalActionTool
 import io.droidmcp.apps.LaunchAppTool
 import io.droidmcp.intent.OpenDeepLinkTool
-import com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper
-import com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import java.security.MessageDigest

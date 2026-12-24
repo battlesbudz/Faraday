@@ -737,7 +737,7 @@ class RecipeExecutor(
             }
             val irreversible = IrreversibleActionDetector.irreversibleReason(step.type, fields)
             if (irreversible != null && !(recipe.recipeClass == RecipeClass.C && recipe.approvalRequired && recipe.approvalPerAction))
-                return RecipeOutcome.Blocked("This step could be irreversible (${irreversible}); it needs Battles's exact per-action approval. Nothing ran.")
+                return RecipeOutcome.Blocked("This step could be irreversible (${irreversible}); it needs your exact per-action approval. Nothing ran.")
             val outcome = try { when (step.type) {
                 "web_capture" -> {
                     val errors = WebVerbs.validateCapture(fields)
@@ -943,7 +943,7 @@ class RecipeExecutor(
                             log("imported_step=$index share_file path=$path ok=$ok")
                             if (ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Workspace file could not be shared.")
                         }
-                        else -> {
+                        "settings_set" -> {
                             val name = fields["setting"].orEmpty(); val value = fields["value"].orEmpty()
                             if (name !in FaradaySettings.NAMES || !FaradaySettings.validValue(name, value)) return RecipeOutcome.Blocked("settings_set accepts only allowlisted settings and valid values.")
                             when (name) {
@@ -961,7 +961,9 @@ class RecipeExecutor(
                                 }
                             }
                         }
+                        else -> error("Unexpected approved step type: ${step.type}")
                     }
+                }
                 }
                 "get_location" -> {
                     contentOutcome = true

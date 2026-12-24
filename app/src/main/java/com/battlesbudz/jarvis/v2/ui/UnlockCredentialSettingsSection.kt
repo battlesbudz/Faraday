@@ -63,7 +63,7 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
             style = MaterialTheme.typography.bodySmall,
         )
         Text(
-            "Battles types it himself here only, never chat or voice. Faraday never shows it back; there is no show button. " +
+            "Enter it here only, never in chat or voice. Faraday never shows it back; there is no show button. " +
                 "If you change your phone lock, update it here too. One attempt per authorized run; a failure pauses " +
                 "until you check it here. Fingerprint cannot be automated.",
             style = MaterialTheme.typography.bodySmall,

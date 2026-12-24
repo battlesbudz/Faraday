@@ -229,7 +229,7 @@ class UnlockController(
             if (!state.isSet || state.kind == null) return refuse(reason, "credential not set or unreadable")
             if (!state.enabled) return refuse(reason, "credential disabled")
             if (state.paused || state.attemptInProgress) return refuse(reason, "confirmation required in settings")
-            if (userActive()) return refuse(reason, "Battles is using the phone")
+            if (userActive()) return refuse(reason, "The phone is in active use")
             if (!entry.isAvailable()) return refuse(reason, "unlock entry unavailable")
 
             store.markAttemptInProgress()

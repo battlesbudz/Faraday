@@ -435,13 +435,13 @@ class RecipeImportStore(context: Context) {
                 is MacroDroidMacro.Result.Accepted -> result.recipe
                 is MacroDroidMacro.Result.Rejected -> return RecipeImportResult(errors = result.errors)
             }
-            storeText(parsed, jsonText, "macro")
+            return storeText(parsed, jsonText, "macro")
         } else {
             val recipe = when (val result = RecipeImport.validate(jsonText)) {
                 is RecipeImport.Validation.Accepted -> result.recipe
                 is RecipeImport.Validation.Rejected -> return RecipeImportResult(errors = result.errors)
             }
-            storeText(recipe, jsonText, "json")
+            return storeText(recipe, jsonText, "json")
         }
     }
 

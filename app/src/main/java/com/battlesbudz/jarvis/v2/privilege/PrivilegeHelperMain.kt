@@ -333,13 +333,13 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         val manager = try { shellDisplayManager() } catch (failure: Throwable) { reader?.close(); throw failure }
         val fullFlags = OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT)
         var usedFlags = fullFlags
+        val flags = when (flagsVariant) {
+            0 -> fullFlags
+            1 -> fullFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION.inv()
+            2 -> fullFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY.inv()
+            else -> error("Unsupported operated display flags variant.")
+        }
         val display = try {
-            val flags = when (flagsVariant) {
-                0 -> fullFlags
-                1 -> fullFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION.inv()
-                2 -> fullFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY.inv()
-                else -> error("Unsupported operated display flags variant.")
-            }
             manager.createVirtualDisplay(name, width, height, densityDpi, surface, flags)
         } catch (first: Throwable) {
             System.err.println("faraday-helper stage=create-virtual-display-retry ${first.javaClass.name}: ${first.message}")
