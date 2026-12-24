@@ -14,7 +14,7 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message", "sandbox_command", "swipe", "ui_click_xy_percent", "ui_click_identity", "ui_click_fab", "click_if_present", "drag_element",
+        "type_text", "send_message", "sandbox_command", "swipe", "gesture", "ui_click_xy_percent", "ui_click_identity", "ui_click_fab", "click_if_present", "drag_element",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
         "open_url", "take_picture", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",

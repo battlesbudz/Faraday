@@ -10,6 +10,10 @@ object SetWheelVerb {
 
     fun validate(fields: Map<String, String>): List<String> {
         val errors = mutableListOf<String>()
+        val text = fields["text"]?.takeIf { it.isNotBlank() } ?: fields["target_text"]?.takeIf { it.isNotBlank() }
+        val viewId = fields["view_id"]?.takeIf { it.isNotBlank() }
+        if (text == null && viewId == null)
+            errors += "set_wheel needs text or view_id to identify a target"
         val value = fields["value"]
         if (value == null || (value.isBlank() && !placeholder.matches(value)) ||
             (!placeholder.matches(value) && value.toIntOrNull() == null))

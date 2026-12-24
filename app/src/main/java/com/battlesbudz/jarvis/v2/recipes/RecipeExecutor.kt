@@ -338,7 +338,8 @@ class RecipeExecutor(
             log("imported_step=$index selector_trial type=$stepType result=blocked_unclassified candidates=${ranked.size}")
             return false
         }
-        for ((position, item) in ranked.take(3).withIndex()) {
+        for (position in 0 until 3) {
+            val item = ranked[position % ranked.size]
             log("imported_step=$index selector_trial type=$stepType trial=${position + 1} label=${RecipeIdentity.name(item.node)?.take(48) ?: "blank"}")
             if (!device.tapNodeIdentity(item.node)) {
                 log("imported_step=$index selector_trial trial=${position + 1} result=tap_failed")
@@ -427,7 +428,7 @@ class RecipeExecutor(
         /** Imported step dispatch cases; kept equal to the validator and import boundary sets. */
         val HANDLED_STEP_TYPES = setOf(
             "toast", "notification", "intent_view", "media_play_from_search", "open_url", "launch_app",
-            "set_timer", "set_alarm", "torch", "ui_click", "take_picture", "swipe", "type_text",
+            "set_timer", "set_alarm", "torch", "ui_click", "ui_click_xy_percent", "take_picture", "swipe", "gesture", "type_text",
             "send_message", "shell_command", "sandbox_command", "open_thread", "focus_field", "press_back", "volume_step", "media_control",
             "go_home", "screenshot", "brightness", "long_press_text", "clipboard_write", "paste_clipboard",
             "dismiss_overlay", "click_text", "probe_state", "wait_seconds", "write_audit",
@@ -1480,6 +1481,9 @@ class RecipeExecutor(
                     if (obs.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("node_action surface is not foreground."))
                     if (target.isNullOrBlank() && view.isNullOrBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("node_action needs an exact text or resource ID target."))
                     val matches=obs.nodes.filter { (target == null || it.text==target || it.contentDescription==target || it.descendantLabel==target) && (view==null || it.viewId==view) }
+                    val identityLabel = target ?: view?.substringAfterLast('/')?.replace('_', ' ')
+                    if (matches.size > 1 && !identityLabel.isNullOrBlank() && riskyLabel(identityLabel))
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The selected control could not be identified uniquely."))
                     val match=RecipeIdentity.unique(matches) { true } ?: run {
                         log("imported_step=$index node_action ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
                         return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(if (matches.isEmpty()) "The selected control could not be found." else "The selected control could not be identified uniquely."))
@@ -2211,9 +2215,10 @@ class RecipeExecutor(
                 "editable" in node.flags || "password" in node.flags -> "editable"
                 text.equals(query, true) -> "query"
                 text.lowercase() in SPOTIFY_CHROME_TEXTS -> "chrome"
-                text.equals("Add", true) || node.viewId.orEmpty().endsWith(":id/add_button") ||
-                    text.startsWith("Add ", true) || text.startsWith("Remove ", true) ||
-                    text.contains("to My Library", true) || text.contains("More options", true) -> "action_row"
+                (text.startsWith("Add ", true) && text.contains("to My Library", true) ||
+                    node.viewId.orEmpty().endsWith(":id/add_button")) && editor?.bounds == null && query.isBlank() -> "unanchored_add_control"
+                (text.equals("Add", true) && !node.viewId.orEmpty().endsWith(":id/add_button")) || text.startsWith("Remove ", true) ||
+                    text.contains("More options", true) -> "action_row"
                 text.lowercase().startsWith("connect to a device") || text.lowercase().startsWith("connect a device") ||
                     (node.viewId.orEmpty().contains("connect", true) && node.viewId.orEmpty().contains("device", true)) -> "player_bar"
                 excludeTextPrefixes.any { prefix -> text.startsWith(prefix, true) } -> "excluded_prefix"
@@ -2257,6 +2262,12 @@ class RecipeExecutor(
     }
 
     private suspend fun tapSelectedNode(node: RecipeNode): Boolean {
+        val addRow = node.text.orEmpty().startsWith("Add ", true) && node.text.orEmpty().contains("to My Library", true) ||
+            node.viewId.orEmpty().endsWith(":id/add_button")
+        if (addRow) {
+            val bounds = node.bounds ?: return false
+            return device.tapPoint(bounds.centerX(), bounds.centerY())
+        }
         return device.tapNodeIdentity(node)
     }
 

@@ -186,7 +186,7 @@ object RecipeValidator {
     val STEP_TYPES = setOf(
         "toast", "notification", "intent_view", "media_play_from_search",
         "open_url", "launch_app", "set_timer", "set_alarm", "torch",
-        "ui_click", "take_picture", "swipe", "type_text", "send_message", "sandbox_command",
+        "ui_click", "ui_click_xy_percent", "take_picture", "swipe", "gesture", "type_text", "send_message", "sandbox_command",
         "open_thread", "focus_field", "press_back", "volume_step",
         "media_control", "go_home", "screenshot", "brightness",
         "long_press_text", "clipboard_write", "paste_clipboard",
