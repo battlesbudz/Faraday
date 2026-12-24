@@ -176,12 +176,20 @@ private fun node(
 
 class RecipeEngineTest {
     private val importedRecipes = mutableListOf<Recipe>()
+    private val registryView = object : AbstractList<Recipe>() {
+        override val size: Int
+            get() = RecipeRegistry.all.size + importedRecipes.size
+
+        override fun get(index: Int): Recipe =
+            if (index < RecipeRegistry.all.size) RecipeRegistry.all[index]
+            else importedRecipes[index - RecipeRegistry.all.size]
+    }
 
     private fun executor(
         device: FakeDevice,
         approvals: RecipeApprovalGate? = null,
         dedupe: RecipeDedupeStore = RecipeDedupeStore(),
-    ) = RecipeExecutor(device, approvals, dedupe, registry = RecipeRegistry.all + importedRecipes, sleeper = {})
+    ) = RecipeExecutor(device, approvals, dedupe, registry = registryView, sleeper = {})
 
     private fun macroFixture(actions: String = """{"m_classType":"SetVariableAction","m_isDisabled":false,"m_variable":{"m_name":"pre_result","m_type":2},"m_newStringValue":"ok"}"""): String =
         """{"macro":{"m_name":"PRE Router","m_description":"router v28","localVariables":[{"m_name":"pre_cmd","m_type":2,"m_stringValue":""}],"m_triggerList":[{"variableWhiteList":["pre_cmd","pre_op","pre_query","pre_query_urlencoded","pre_approval_token"]}],"m_actionList":[$actions]}}"""
