@@ -172,6 +172,7 @@ internal object RecipeCoordinateSteps {
     fun isCoordinateStep(step: RecipeStep): Boolean {
         val keys = step.fields.keys.map { it.lowercase() }.toSet()
         return step.type in setOf("ui_click_xy_percent", "swipe", "gesture") ||
+            (step.type == "ui_click_fab" && keys.any { it in coordinateKeys || "percent" in it || it.startsWith("x_") || it.startsWith("y_") }) ||
             (step.type == "double_tap" && (keys.any { it in coordinateKeys || "percent" in it || it.startsWith("x_") || it.startsWith("y_") } ||
                 (step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank())) ||
             (step.type == "scroll" && keys.any { it in coordinateKeys || "percent" in it || it.startsWith("x_") || it.startsWith("y_") })
@@ -404,7 +405,7 @@ object RecipeValidator {
                 (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction))
                 errors += "step $index: ${step.type} requires class C per-action approval"
             if (step.type == "web_capture") WebVerbs.validateCapture(step.fields).forEach { errors += "step $index: $it" }
-            if (step.type == "set_wheel") SetWheelVerb.validate(step.fields).forEach { errors += "step $index: $it" }
+            if (step.type == "set_wheel") SetWheelVerb.validate(step.fields, requireTarget = false).forEach { errors += "step $index: $it" }
             if (step.type == "web_evaluate_js") WebVerbs.validateEvaluate(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "web_site_mode") WebVerbs.validateSiteMode(step.fields).forEach { errors += "step $index: $it" }
             if (step.type == "web_script") WebScripts.validateScript(step.fields).forEach { errors += "step $index: $it" }
@@ -462,7 +463,7 @@ object RecipeValidator {
         }
         if (recipe.steps.any { it.type == "sandbox_command" } && recipe.steps.any { it.type == "send_message" })
             errors += "sandbox_command and send_message cannot be mixed in one recipe"
-        if (recipe.verify.isEmpty()) errors += "verify must be a non-empty list"
+        if (recipe.verify.isEmpty() && recipe.startState == null) errors += "verify must be a non-empty list unless start_state supplies the verification contract"
         recipe.verify.forEachIndexed { index, check ->
             if (check.type !in VERIFY_TYPES) errors += "verify $index: type '${check.type}' is not allowed"
             placeholders(listOf(check.value)).forEach { placeholder ->

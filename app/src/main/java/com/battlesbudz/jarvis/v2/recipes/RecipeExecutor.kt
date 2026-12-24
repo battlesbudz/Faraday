@@ -2266,7 +2266,9 @@ class RecipeExecutor(
             node.viewId.orEmpty().endsWith(":id/add_button")
         if (addRow) {
             val bounds = node.bounds ?: return false
-            return device.tapPoint(bounds.centerX(), bounds.centerY())
+            // Spotify's result-row tap point is derived from the row's left
+            // bound and vertical center, rather than the Add control center.
+            return device.tapPoint(bounds.left / 2, bounds.centerY())
         }
         return device.tapNodeIdentity(node)
     }
