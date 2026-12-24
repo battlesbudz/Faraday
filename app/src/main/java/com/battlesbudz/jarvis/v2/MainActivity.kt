@@ -83,6 +83,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Decision 2: battery whitelist default-on — ask once, by itself,
+        // so background work is not killed; manual button stays in settings.
+        if (savedInstanceState == null) BatteryWhitelist.maybePromptOnSetup(this)
         // Issue #19: every screen is laid out against window insets
         // (safeDrawingPadding / imePadding), which is only sound when the
         // window itself never resizes for the keyboard. Left implicit, some
