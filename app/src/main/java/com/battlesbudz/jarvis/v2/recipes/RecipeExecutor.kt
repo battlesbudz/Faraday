@@ -1510,7 +1510,7 @@ class RecipeExecutor(
                         SandboxStepResult(null, "", false, failure.message ?: failure.javaClass.simpleName)
                     }
                     val durationMs = (System.nanoTime() - started) / 1_000_000
-                    val hiddenValues = slots.values + command + recipe.inputs.filter { it.secret }.mapNotNull { slots[it.name] }
+                    val hiddenValues = slots.values + command + recipe.inputs.filter { it.sensitive }.mapNotNull { slots[it.name] }
                     val output = redactSandboxOutput(result.output, hiddenValues).take(2000)
                     val summary = "exit=${result.exitCode ?: "unknown"} timedOut=${result.timedOut}" +
                         (result.error?.let { " error=${redactSandboxOutput(it, hiddenValues).take(300)}" } ?: "") +
@@ -1605,7 +1605,7 @@ class RecipeExecutor(
                         val beforeText = beforeEditor.text.orEmpty()
                         val keyAccepted = device.pressKey(k)
                         if (!keyAccepted) {
-                            if (k == "ctrl_c" && device.nodeAction("copy", beforeEditor.text, beforeEditor.viewId, emptyMap()))
+                            if (k == "ctrl_c" && device.nodeAction(beforeEditor, "copy", emptyMap()))
                                 RecipeOutcome.DispatchedUnverified("Ctrl+C dispatch was rejected; accessibility copy dispatched, but clipboard contents are not read back (route=accessibility_copy).")
                             else RecipeOutcome.Failed("Key '$k' injection and its permitted accessibility fallback were rejected.")
                         } else {
@@ -1615,7 +1615,7 @@ class RecipeExecutor(
                             when (k) {
                                 "ctrl_x" -> {
                                     if (afterEditor != null && afterText != beforeText) RecipeOutcome.Verified("Ctrl+X changed the editor text.")
-                                    else if ("cut" in beforeEditor.actions && device.nodeAction("cut", beforeEditor.text, beforeEditor.viewId, emptyMap())) {
+                                    else if ("cut" in beforeEditor.actions && device.nodeAction(beforeEditor, "cut", emptyMap())) {
                                         val cutObservation = device.observe()
                                         val cutText = cutObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text.orEmpty()
                                         if (cutText != beforeText) RecipeOutcome.Verified("Ctrl+X changed the editor text (route=accessibility_cut).")
@@ -1626,7 +1626,7 @@ class RecipeExecutor(
                                     val changedOrExpected = afterEditor != null &&
                                         (afterText != beforeText || expectedClipboardText?.let { it.isNotEmpty() && it in afterText } == true)
                                     if (changedOrExpected) RecipeOutcome.Verified("Ctrl+V paste read back in the editor.")
-                                    else if (device.nodeAction("paste", beforeEditor.text, beforeEditor.viewId, emptyMap())) {
+                                    else if (device.nodeAction(beforeEditor, "paste", emptyMap())) {
                                         val pasteObservation = device.observe()
                                         val pastedText = pasteObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text.orEmpty()
                                         if (pastedText != beforeText || expectedClipboardText?.let { it.isNotEmpty() && it in pastedText } == true) RecipeOutcome.Verified("Ctrl+V paste read back in the editor (route=accessibility_paste).")
@@ -1635,7 +1635,7 @@ class RecipeExecutor(
                                 }
                                 "ctrl_z" -> if (afterEditor != null && afterText != beforeText) RecipeOutcome.Verified("Ctrl+Z changed the editor text.") else RecipeOutcome.Failed("Ctrl+Z was dispatched but editor text did not change, so undo is not proven.")
                                 "ctrl_a" -> if (afterEditor != null && "selected" in afterEditor.flags) RecipeOutcome.Verified("Ctrl+A selection read back.") else {
-                                    val selected = device.nodeAction("select", beforeEditor.text, beforeEditor.viewId, emptyMap())
+                                    val selected = device.nodeAction(beforeEditor, "select", emptyMap())
                                     val selectedEditor = if (selected) device.observe()?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags } else null
                                     if (selectedEditor != null && "selected" in selectedEditor.flags) RecipeOutcome.Verified("Ctrl+A selection read back (route=accessibility_select).")
                                     else RecipeOutcome.DispatchedUnverified("Ctrl+A dispatched; selection is not exposed for readback.")
