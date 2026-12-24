@@ -59,7 +59,11 @@ object RecipeImport {
                 "ui_click_xy_percent", "swipe", "gesture" -> errors += "step $index: coordinate-based UI actions are not supported"
                 "double_tap" -> if ((step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank() || step.fields.keys.any { it.endsWith("percent") })
                     errors += "step $index: double_tap needs an exact text target; coordinate taps are not supported"
-                "scroll" -> if (step.fields.keys.any { it.endsWith("percent") }) errors += "step $index: coordinate-based scroll fallback is not supported"
+                "scroll" -> {
+                    if (step.fields["direction"] !in setOf("up", "down", "left", "right"))
+                        errors += "step $index: scroll direction must be up/down/left/right"
+                    if (step.fields.keys.any { it.endsWith("percent") }) errors += "step $index: coordinate-based scroll fallback is not supported"
+                }
                 "ui_click_fab" -> if (step.fields.keys != setOf("surface") ||
                     !allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
                     errors += "step $index: ui_click_fab needs only a valid surface package; percent fallback is not supported"

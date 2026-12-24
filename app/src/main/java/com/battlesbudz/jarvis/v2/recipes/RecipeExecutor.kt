@@ -370,6 +370,8 @@ class RecipeExecutor(
             val recovered = backed && restored?.foregroundPackage == surface
             log("imported_step=$index selector_trial trial=${position + 1} back_recovery=${if (recovered) "passed" else "failed"}")
             if (!recovered) return false
+            // Recovery returned to the source surface. Advance to the next ranked candidate.
+            continue
         }
         log("imported_step=$index selector_trial result=limit_reached limit=3")
         return false
@@ -597,7 +599,7 @@ class RecipeExecutor(
             "editor" -> if (start.expected == "list") "back_if_empty" else "none"
             else -> "none"
         }
-        log("start_state starting=$starting package=${observation.foregroundPackage} markers=${markerEvidence(observation)} expected=${start.expected} allowed_recovery=$initialOptions")
+        log("start_state starting=$starting package=${observation.foregroundPackage} markers=${markerEvidence(observation)} expected=${start.expected} allowed_recovery=$initialOptions tries=0")
         if (starting == "correct_start") {
             log("start_state final=verified tries=0 recovery=none")
             return null
@@ -1277,7 +1279,7 @@ class RecipeExecutor(
                     }
                     val target = RecipeIdentity.unique(matches) { true } ?: run {
                         log("imported_step=$index drag_element ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
-                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(if (matches.isEmpty()) "The drag handle could not be found with bounds." else "The drag handle could not be identified uniquely."))
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(if (matches.isEmpty()) "The drag handle was not found with bounds." else "The drag handle could not be identified uniquely."))
                     }
                     log("imported_step=$index selector=drag_element label=${RecipeIdentity.name(target)?.take(64)} resource_id=${target.viewId} role=${target.className} bounds=${target.bounds} route=element_bounds")
                     if (device.dragElement(target.bounds!!, direction))
@@ -1294,7 +1296,7 @@ class RecipeExecutor(
                     logVisibility(index, "click_text", matches, observation)
                     val selected = RecipeIdentity.unique(matches) { true } ?: run {
                         if (matches.size > 1 && tapRanked(index, "click_text", surface, text, matches, observation, fields["verify_text"]))
-                            return ImportedStepDispatch.Terminal(RecipeOutcome.DispatchedUnverified("Opened the selected control."))
+                            return ImportedStepDispatch.Outcome(RecipeOutcome.DispatchedUnverified("Opened the selected control."))
                         log("imported_step=$index click_text ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
                         return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The control could not be identified uniquely."))
                     }
