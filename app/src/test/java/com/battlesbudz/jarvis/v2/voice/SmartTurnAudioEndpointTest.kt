@@ -475,21 +475,14 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun whisperSmartCompleteSealsAfterAudioArrivingDuringFinalizationDrains() = runBlocking<Unit> {
+    @Test fun whisperSmartCompleteDoesNotWaitForAudioArrivingDuringFinalization() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = false, fixed = 1800)
         try {
             r.caption = "Please tell me the weather."
             r.finishHook = { r.hardwareBacklog = 100; r.finishHook = null }
             r.startPause(); r.result(.9f, 765)
-            // Audio that arrives during finalization is queued and unclassified: it
-            // may hold a continuation of this turn that finish() has not seen, so the
-            // seal waits until the frontier resolves instead of dropping those words
-            // or splitting them into a separate turn. The verdict is not re-judged.
-            eventually { r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") } }
-            assertNull(r.capture.endpointDecisionAtNs)
-            r.hardwareBacklog = 0; r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(800_000_000L, r.capture.endpointDecisionAtNs)
+            assertFalse(r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") })
             assertEquals(1, r.finalCalls)
             assertEquals("Please tell me the weather.", r.capture.finalTranscript)
             assertEquals("finalized", r.capture.finalAsrStatus)
@@ -511,23 +504,18 @@ class SmartTurnAudioEndpointTest {
         } finally { r.close() }
     }
 
-    @Test fun whisperCompleteBindsOnceTheRecognitionQueueDrains() = runBlocking<Unit> {
+    @Test fun whisperCompleteBindsWithoutDeferringForQuietFinalizationAudio() = runBlocking<Unit> {
         val r = Rig(this, captions = true, native = false, fixed = 1800)
         try {
             r.caption = "What is the weather today?"
             r.startPause()
             r.hardwareBacklog = 100 // The recognition queue is not drained when the verdict lands.
             r.result(.9f, 765)
-            // The backlog no longer vetoes the verdict at the fire condition or at
-            // eligibility, and the final transcript cannot re-open the turn. The
-            // seal itself waits until the queued audio is resolved, so words still
-            // in the pipeline cannot be dropped or split into a separate turn.
-            eventually { r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") } }
-            assertNull(r.capture.endpointDecisionAtNs)
-            assertFalse(r.logs.any { it.contains("native_endpoint_deferred") })
-            r.hardwareBacklog = 0; r.emit(.01f)
+            // The bound COMPLETE seals at its current endpoint boundary. Quiet
+            // hardware backlog cannot add another capture or recognition wait.
             eventually { r.capture.endpointDecisionAtNs != null }
-            assertEquals(800_000_000L, r.capture.endpointDecisionAtNs)
+            assertFalse(r.logs.any { it.contains("native_endpoint_deferred") })
+            assertFalse(r.logs.any { it.contains("turn_endpoint_deferred reason=audio_arrived_during_finalization") })
             r.completeWav()
             assertEquals("What is the weather today?", r.capture.finalTranscript)
             assertEquals(1, r.finalCalls)
@@ -766,6 +754,8 @@ class SmartTurnAudioEndpointTest {
         val raw = RawVadCoverage(121600, 60800, 4608, 3)
         assertEquals(3500L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 121600, 4800, 9000))
         assertEquals(3488L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 121216, classifiedThroughSample = 60608), 121216, 4800, 9000))
+        // Evidence starts at the latest raw quiet boundary: 48,000 classified samples
+        // after it are 3,000 ms, below the legacy CONTINUE cap of 3,500 ms.
         assertEquals(3000L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(quietFromSample = 12800), 121600, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw.copy(receivedPcmBytes = 122000), 122000, 4800, 9000))
         assertEquals(0L, SmartTurnEndpointPolicy.silenceEvidenceMs(endpoint, raw, 122002, 4800, 9000))
@@ -835,6 +825,7 @@ class SmartTurnAudioEndpointTest {
             assertEquals("ceiling_no_signals", m.fusedDecidingFactor)
             assertEquals("ceiling", m.fusedBoundApplied)
             assertEquals("unknown", m.transcriptCompleteness)
+            assertEquals(600L, m.silenceWaitedMs)
             r.completeWav()
         } finally { r.close() }
     }
@@ -870,7 +861,23 @@ class SmartTurnAudioEndpointTest {
             assertEquals("transcript", m.fusedDecidingFactor)
             assertEquals("floor", m.fusedBoundApplied)
             assertEquals("complete", m.transcriptCompleteness)
+            assertEquals(300L, m.silenceWaitedMs)
+            assertTrue(r.logs.any { it.contains("silenceEvidenceMs=300") })
             r.completeWav(); assertEquals(1, r.finalCalls)
+        } finally { r.close() }
+    }
+
+    @Test fun deadlineObserverAdmitsInferenceOnFirstCandidatePause() = runBlocking<Unit> {
+        val r = Rig(this, deadline = true)
+        try {
+            r.capture.start(); repeat(3) { r.emit(.99f) }
+            assertEquals(0, r.backend.calls.get())
+            r.emit(.01f)
+            eventually { r.backend.calls.get() == 1 }
+            assertEquals(1, r.backend.calls.get())
+            assertTrue(r.telemetry.config["smart_turn_budget"].orEmpty().contains("pause_ms=0"))
+            // First quiet frame is at 100 ms; inference overlaps the remaining
+            // floor instead of starting after a separate admission timer.
         } finally { r.close() }
     }
 
@@ -886,8 +893,8 @@ class SmartTurnAudioEndpointTest {
             r.caption = "What is the weather today?"
             r.backend.probability = .9f
             // The next admitted refresh can correct CONTINUE; the old veto latch no longer locks it.
-            // Admission needs both 8,000 new samples since the first quiet-frame
-            // snapshot and 500 ms since the prior request; both are already met
+            // Admission needs 1,600 new samples since the first quiet-frame
+            // snapshot and 100 ms since the prior request; both are already met
             // at the ceiling. The refresh result must then land inside the
             // shadow's 250 ms request deadline, so release it as soon as the
             // refresh call is observed: every extra emitted frame first ages

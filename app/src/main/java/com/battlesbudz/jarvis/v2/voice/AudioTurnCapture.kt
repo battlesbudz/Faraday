@@ -251,6 +251,7 @@ class AudioTurnCapture(
                     }
                     val signal = Pcm16Signal.measure(chunk)
                     val decision = frame.decision
+                    val rawPossibleSpeech = frame.rawDecision.probability >= 0.15f
                     val now = nowMs()
                     val audioAt = frame.capturedAtMs
                     var awaitingConfirmation = unconfirmedOnsetAt?.let { audioAt - it < 96 } == true
@@ -275,6 +276,12 @@ class AudioTurnCapture(
                             fusedWaitDeferred = false
                             fusedContinueDeferred = false
                             fusedMetrics = null
+                        }
+                        // Raw weak VAD is visible to the observer on every frame, but it
+                        // revokes a native pause only after confirmed speech has ended.
+                        // Onset confirmation and pre-speech noise cannot revoke a proposal.
+                        if (hasSpeech && audioAt > lastSpeechAt && !decision.isSpeech && rawPossibleSpeech) {
+                            nativePause?.invalidate(NativePauseInvalidation.RESUMED_OR_UNCERTAIN_AUDIO)
                         }
                         var resumedAudio: ByteArray? = null
                         if (pendingEndpoint) pendingAudio.append(chunk)
@@ -352,7 +359,7 @@ class AudioTurnCapture(
                         // shares this retained PCM, but never blocks capture or owns Gemma.
                         fun endpointFrame(corroborated: Boolean = false) = CaptureShadowFrame(
                             audioBytes / 2, audioAt * 1_000_000L, hasSpeech,
-                            decision.isSpeech || corroborated || frame.rawDecision.probability >= .15f ||
+                            decision.isSpeech || rawPossibleSpeech || corroborated ||
                                 frame.rawDecision.rawCoverage == null,
                             (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                         shadow { it.onFrame(endpointFrame()) }
@@ -433,7 +440,7 @@ class AudioTurnCapture(
                         }
                     }
                     val currentSmartFrame = CaptureShadowFrame(audioBytes / 2, audioAt * 1_000_000L,
-                        hasSpeech, decision.isSpeech || frame.rawDecision.probability >= .15f ||
+                        hasSpeech, decision.isSpeech || rawPossibleSpeech ||
                             frame.rawDecision.rawCoverage == null || lastSpeechAt == audioAt,
                         (audioAt - lastSpeechAt).coerceAtLeast(0), maxOf(speechQueue.bufferedAudioMs, input.bufferedAudioMs))
                     shadow { it.onFrame(currentSmartFrame) }
@@ -507,8 +514,10 @@ class AudioTurnCapture(
                         endpoint.cue == SmartTurnEndpointPolicy.CUE_FUSED_TRANSCRIPT_COMPLETE
                     // Smart-Turn COMPLETE binds on the ASR route or under DEADLINE;
                     // native caption captures keep their eligibility and transcript gates.
-                    val smartVerdictBinding = smartComplete &&
-                        (turnStopPolicy == TurnStopPolicy.DEADLINE || !captionOnly)
+                    val boundedDeadlineBinding = turnStopPolicy == TurnStopPolicy.DEADLINE &&
+                        endpoint.cue == SmartTurnEndpointPolicy.CUE_FUSED_CEILING && exactCollectorCoverage
+                    val smartVerdictBinding = (smartComplete &&
+                        (turnStopPolicy == TurnStopPolicy.DEADLINE || !captionOnly)) || boundedDeadlineBinding
                     if (nativeEligibility.allowed) nativeEligibleFrames++
                     if (nativeEligibility.allowed && !exactCollectorCoverage) nativeUncoveredEndpointFrames++
                     val nativeReason = if (nativeEligibility.allowed && !exactCollectorCoverage)
@@ -725,7 +734,13 @@ class AudioTurnCapture(
                                     (captionOnly && turnStopPolicy != TurnStopPolicy.DEADLINE && smartComplete &&
                                         input.stoppedUnconsumedPcmBytes?.let { it > 0 } == true)
                             fun needsFinalizationDrain(): Boolean = reason == "trailing_silence" &&
-                                (if (smartVerdictBinding)
+                                (if (smartVerdictBinding && smartComplete)
+                                    // COMPLETE seals the current audio boundary. Any
+                                    // hardware audio captured after this boundary stays
+                                    // in the input's session history for the next reader;
+                                    // do not add queue or ASR time to a quiet endpoint.
+                                    false
+                                else if (smartVerdictBinding)
                                     // The verdict keeps endpoint authority, but the seal still
                                     // waits out the pipeline frontier: queued or unclassified
                                     // audio can hold a continuation of this turn that finish()
@@ -798,7 +813,12 @@ class AudioTurnCapture(
                             }
                             // Recovery is another native decode over an earlier snapshot.
                             // Its completed words cannot seal speech that arrived meanwhile.
-                            if (recoveryAttempted && needsFinalizationDrain()) {
+                            // A bound COMPLETE skips the ordinary finalization drain so
+                            // quiet audio queued after its boundary cannot add latency.
+                            // Recovery is different: it decoded an earlier PCM snapshot,
+                            // so any audio that arrived while it ran must be classified
+                            // before this request is sealed or its words could be lost.
+                            if (recoveryAttempted && frontierDrainPending()) {
                                 if (!pendingEndpoint) pendingAudio.clear()
                                 pendingEndpoint = true
                                 endpointDeferrals += "audio_arrived_during_recovery"

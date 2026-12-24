@@ -11,6 +11,7 @@ import com.battlesbudz.jarvis.v2.voice.QuietSpeechAudioInput
 import com.battlesbudz.jarvis.v2.voice.SileroSpeechDetector
 import com.battlesbudz.jarvis.v2.voice.TurnStopPolicy
 import com.battlesbudz.jarvis.v2.voice.VoiceModelSession
+import com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnCaptureObserver
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 
@@ -39,7 +40,12 @@ internal class VoiceTurnCaptureFactory(
                needsFollowupTranscript: (Long?) -> Boolean = { true },
                nativePauseObserver: com.battlesbudz.jarvis.v2.voice.NativePauseObserver? = null,
                nativePauseTurnId: String = "",
-               nativePauseGeneration: Long = 0): AudioTurnCapture = AudioTurnCapture(
+               nativePauseGeneration: Long = 0): AudioTurnCapture {
+        // Conversation endpointing admits inference on the first candidate
+        // pause so model work overlaps ASR instead of adding another silence
+        // window before the 300–600 ms endpoint policy can decide.
+        (shadowObserver as? SmartTurnCaptureObserver)?.configureDeadlineFirstEndpointing(pauseAdmissionMs = 0L)
+        return AudioTurnCapture(
             QuietSpeechAudioInput(input, maxGain = 1.0, log = {
                 diagnosticRecorder.record("Voice input: $it")
             }), scope,
@@ -91,4 +97,5 @@ internal class VoiceTurnCaptureFactory(
                 plan.directAudioTurn && retainedPcmObserver != null && !needsFollowupTranscript(onset)
             },
         )
+    }
 }

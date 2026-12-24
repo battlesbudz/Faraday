@@ -51,7 +51,8 @@ class SmartTurnFusedEndpointPolicyTest {
 
         val both = evaluate(.9f, SmartTurnEndpointPolicy.TranscriptCompleteness.COMPLETE, 600)
         assertEquals("probability_and_transcript", both.factor)
-        assertEquals("ceiling", both.bound)
+        assertEquals(AdaptiveTurnEnd.Decision(300, "smart_turn_complete"), both.decision)
+        assertEquals("floor", both.bound)
     }
 
     @Test fun absentWeakAndNegativeSignalsWaitBeforeCeiling() {
@@ -84,8 +85,9 @@ class SmartTurnFusedEndpointPolicyTest {
                     result.decision.cue)
                 val expectedTarget = when (expectedCue) {
                     "fused_wait", "fused_ceiling" -> 600L
-                    "smart_turn_continue" -> 3500L
-                    else -> if (silence == 600L) 600L else 300L
+                    "smart_turn_continue" -> if (completeness == SmartTurnEndpointPolicy.TranscriptCompleteness.INCOMPLETE)
+                        SmartTurnEndpointPolicy.EXPLICIT_INCOMPLETE_SILENCE_MS else SmartTurnEndpointPolicy.CONTINUE_SILENCE_MS
+                    else -> 300L
                 }
                 assertEquals("p=$probability completeness=$completeness silence=$silence", expectedTarget,
                     result.decision.silenceMs)
@@ -105,11 +107,12 @@ class SmartTurnFusedEndpointPolicyTest {
         assertEquals("ceiling_probability_uncommitted", uncommitted.factor)
 
         val probabilityContinue = evaluate(.02f, unknown, 600)
-        assertEquals(AdaptiveTurnEnd.Decision(3500, "smart_turn_continue"), probabilityContinue.decision)
+        assertEquals(AdaptiveTurnEnd.Decision(2500, "smart_turn_continue"), probabilityContinue.decision)
         assertEquals("continue_probability", probabilityContinue.factor)
 
         val transcriptContinue = evaluate(null, SmartTurnEndpointPolicy.TranscriptCompleteness.INCOMPLETE, 600)
         assertEquals("continue_transcript", transcriptContinue.factor)
+        assertEquals(AdaptiveTurnEnd.Decision(3500, "smart_turn_continue"), transcriptContinue.decision)
     }
 
     @Test fun strongPositiveAndNegativeConflictsWaitThenContinueAtCeiling() {
@@ -120,7 +123,9 @@ class SmartTurnFusedEndpointPolicyTest {
             val waiting = evaluate(probability, completeness, 450)
             assertEquals(AdaptiveTurnEnd.Decision(600, "fused_wait"), waiting.decision)
             val ceiling = evaluate(probability, completeness, 600)
-            assertEquals(AdaptiveTurnEnd.Decision(3500, "smart_turn_continue"), ceiling.decision)
+            assertEquals(AdaptiveTurnEnd.Decision(
+                if (completeness == SmartTurnEndpointPolicy.TranscriptCompleteness.INCOMPLETE) 3500 else 2500,
+                "smart_turn_continue"), ceiling.decision)
             assertEquals("continue_conflict", ceiling.factor)
         }
     }
@@ -129,5 +134,12 @@ class SmartTurnFusedEndpointPolicyTest {
         val result = evaluate(.9f, SmartTurnEndpointPolicy.TranscriptCompleteness.UNKNOWN, 600, sane = false)
         assertEquals(AdaptiveTurnEnd.Decision(600, "fused_ceiling"), result.decision)
         assertEquals("ceiling_no_signals", result.factor)
+    }
+
+    @Test fun endpointSilenceIsBoundedByTheDecisionEvenWhenFramesArriveLate() {
+        assertEquals(300L, SmartTurnEndpointPolicy.silenceEvidenceMs(
+            AdaptiveTurnEnd.Decision(300, "smart_turn_complete"), null, 16_000, 8_000, 1_094))
+        assertEquals(600L, SmartTurnEndpointPolicy.silenceEvidenceMs(
+            AdaptiveTurnEnd.Decision(600, "fused_ceiling"), null, 16_000, 8_000, 1_094))
     }
 }

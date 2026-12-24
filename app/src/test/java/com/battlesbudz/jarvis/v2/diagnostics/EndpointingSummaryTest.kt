@@ -11,6 +11,19 @@ import org.junit.Test
 
 class EndpointingSummaryTest {
 
+    @Test fun completedTurnRendersBenchmarkLatencyAndEndpointDecisionSilence() {
+        val block = EndpointingSummary(
+            speechHeardMs = 900, silenceWaitedMs = 300, targetSilenceMs = 300,
+            endedBy = "smart-turn verdict", smartTurnVerdict = "COMPLETE, probability 0.91",
+            deferrals = emptyList(), speechEndToEndpointMs = 300,
+            endpointToFirstTextMs = 80, firstTextToFirstAudioMs = 41,
+            speechEndToFirstAudioMs = 421, asrFinalization = "80 ms",
+            interruption = "no", metricsCompleteness = "complete",
+            metricsFactor = "probability", metricsBound = "floor").render()
+        assertTrue(block.contains("endpoint decision silence: 300 ms"))
+        assertTrue(block.contains("speech_end_to_first_answer_playback_ms: 421"))
+    }
+
     private fun acoustic(speechSamples: Long) = CaptureAcousticMetrics(
         sampleCount = speechSamples + 40_000, speechSampleCount = speechSamples,
         nearSilentSampleCount = 0, clippedSampleCount = 0, rmsDbfs = -30.0, peakDbfs = -3.0,

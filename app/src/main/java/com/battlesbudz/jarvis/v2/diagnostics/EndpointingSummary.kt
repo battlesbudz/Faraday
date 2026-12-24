@@ -33,6 +33,7 @@ data class EndpointingSummary(
         appendLine("  speech heard: ${speechHeardMs?.let { seconds(it) } ?: NOT_RECORDED}")
         appendLine("  silence waited: ${ms(silenceWaitedMs)}" +
             (targetSilenceMs?.let { " (target was ${ms(it)})" } ?: ""))
+        appendLine("  endpoint decision silence: ${ms(silenceWaitedMs)}")
         appendLine("  turn ended by: $endedBy")
         appendLine("  fused endpoint evidence: ${fusedEvidence()}")
         appendLine("  smart-turn verdict: $smartTurnVerdict")
@@ -41,6 +42,7 @@ data class EndpointingSummary(
         appendLine("  endpoint → first reply text: ${ms(endpointToFirstTextMs)}")
         appendLine("  first reply text → first audio out: ${firstTextToFirstAudioMs?.let { ms(it) } ?: "not applicable — no completed TTS session recorded this turn"}")
         appendLine("  speech end → first audio out: ${ms(speechEndToFirstAudioMs)}${shareText()}")
+        appendLine("  speech_end_to_first_answer_playback_ms: ${speechEndToFirstAudioMs ?: "not recorded"}")
         appendLine("  ASR finalization after endpoint: $asrFinalization")
         append("  reply interrupted: $interruption")
     }
