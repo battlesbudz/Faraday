@@ -153,6 +153,7 @@ class OperatedTaskRunnerTest {
             "YouTube", null, null, "Open YouTube and search for lofi beats", query = "lofi beats")
         val identity = OperatedDisplayIdentity(7, "task", "YouTube")
         val stage = AtomicInteger(0)
+        val launchCalls = AtomicInteger(0)
         val keys = CopyOnWriteArrayList<Int>()
         val observations = OperatedObservationReader {
             val nodes = when (stage.get()) {
@@ -167,7 +168,11 @@ class OperatedTaskRunnerTest {
                     ObservedNode("android.widget.TextView", "yt:id/result1", "lofi beats to study to", listOf("clickable")),
                     ObservedNode("android.widget.TextView", "yt:id/result2", "lofi hip hop radio", listOf("clickable")))
             }
-            createObservation(identity, TreeWindowCandidate(7, "com.example.youtube", nodes), stage.get().toLong())
+            val foreground = if (launchCalls.get() < 3) {
+                if (launchCalls.get() == 2) null else "com.android.launcher"
+            } else "com.example.youtube"
+            if (foreground == null) null else createObservation(identity,
+                TreeWindowCandidate(7, foreground, nodes), stage.get().toLong())
         }
         val injector = OperatedInputInjector { _, event ->
             when (event.getString("type")) {
@@ -196,7 +201,7 @@ class OperatedTaskRunnerTest {
             observations = observations,
             liveNodes = liveNodes,
             injector = injector,
-            launcher = OperatedAppLauncher { _, _ -> true },
+            launcher = OperatedAppLauncher { _, _ -> launchCalls.incrementAndGet(); true },
             approvals = SendApprovalGate { _, _ -> ApprovalDecision.DENIED },
             diagnostics = diagnostics::add,
             resolvePackage = { "com.example.youtube" },
@@ -208,7 +213,58 @@ class OperatedTaskRunnerTest {
         assertTrue(outcome.message.contains("searched for \"lofi beats\""))
         assertTrue(outcome.message.contains("lofi beats to study to"))
         assertTrue(keys.contains(android.view.KeyEvent.KEYCODE_ENTER))
+        assertEquals(3, launchCalls.get())
         assertTrue(diagnostics.any { it.contains("Operated search done submitted=true") })
+    }
+
+    @Test fun appSearchLaunchFailureRetriesTenTimesAndReportsTheObservedDisplayState() = runBlocking {
+        val searchRequest = OperatedTaskRequest(OperatedTaskRequest.Kind.APP_SEARCH,
+            "YouTube", null, null, "Open YouTube and search", query = "lofi")
+        val calls = AtomicInteger(0)
+        var now = 0L
+        val runner = OperatedTaskRunner(
+            context = context,
+            display = HelperOperatedDisplay({ helper {} }),
+            observations = OperatedObservationReader {
+                createObservation(OperatedDisplayIdentity(7, "task", "YouTube"),
+                    TreeWindowCandidate(7, "com.android.launcher", emptyList()), now)
+            },
+            liveNodes = { emptyList() }, injector = OperatedInputInjector { _, _ -> true },
+            launcher = OperatedAppLauncher { _, _ -> calls.incrementAndGet(); true },
+            approvals = SendApprovalGate { _, _ -> ApprovalDecision.DENIED },
+            resolvePackage = { "com.google.android.youtube" },
+            taskLocation = TaskLocationProvider { TaskLocation.NONE },
+            screenSize = { Triple(1080, 1920, 420) },
+            clock = { now }, sleeper = { now += it })
+        val outcome = runner.run(searchRequest)
+        assertTrue(outcome is OperatedTaskOutcome.Failed)
+        assertEquals(10, calls.get())
+        assertTrue(outcome.message.contains("YouTube"))
+        assertTrue(outcome.message.contains("display 7"))
+        assertTrue(outcome.message.contains("10 launch attempts"))
+        assertTrue(outcome.message.contains("com.android.launcher"))
+    }
+
+    @Test fun appSearchLaunchRetryStopsAtThirtySecondClockBound() = runBlocking {
+        val searchRequest = OperatedTaskRequest(OperatedTaskRequest.Kind.APP_SEARCH,
+            "YouTube", null, null, "Open YouTube and search", query = "lofi")
+        val calls = AtomicInteger(0)
+        var now = 0L
+        val runner = OperatedTaskRunner(
+            context = context,
+            display = HelperOperatedDisplay({ helper {} }),
+            observations = OperatedObservationReader { null },
+            liveNodes = { emptyList() }, injector = OperatedInputInjector { _, _ -> true },
+            launcher = OperatedAppLauncher { _, _ -> calls.incrementAndGet(); true },
+            approvals = SendApprovalGate { _, _ -> ApprovalDecision.DENIED },
+            resolvePackage = { "com.google.android.youtube" },
+            taskLocation = TaskLocationProvider { TaskLocation.NONE },
+            screenSize = { Triple(1080, 1920, 420) },
+            clock = { now }, sleeper = { now += 5_000 })
+        val outcome = runner.run(searchRequest)
+        assertTrue(outcome is OperatedTaskOutcome.Failed)
+        assertTrue(calls.get() < 10)
+        assertTrue(outcome.message.contains("never focused"))
     }
 
 

@@ -48,16 +48,31 @@ class ToolTaskLedger(
         return created
     }
 
-    /** Admit the app-control send card into the same conversation journal used by chat approvals. */
+    /** Admit an exact operated-action approval into the conversation journal. */
     fun createOperatedApproval(request: ActionRequest, conversationId: String): ToolTaskAttempt {
-        require(request.name == "send_message" && request.arguments.keys == setOf("app", "destination", "message"))
-        require(request.arguments.values.all { it.isNotBlank() } && conversationId.length in 1..256)
+        when (request.name) {
+            "send_message" -> require(request.arguments.keys == setOf("app", "destination", "message") &&
+                request.arguments.values.all { it.isNotBlank() })
+            "shell_command" -> require(request.arguments.keys == setOf("command", "timeout_ms", "irreversible_flags") &&
+                !request.arguments["command"].isNullOrBlank() &&
+                !request.arguments["timeout_ms"].isNullOrBlank() &&
+                !request.arguments["irreversible_flags"].isNullOrBlank())
+            "sandbox_command" -> {
+                require(request.arguments.keys == setOf("command", "timeout_ms"))
+                val command = request.arguments["command"].orEmpty()
+                val timeout = request.arguments["timeout_ms"]?.toLongOrNull()
+                require(command.isNotBlank() && command.length <= 8000 && command.none { it == '\u0000' || (it.isISOControl() && it !in "\n\t") })
+                require(timeout != null && timeout in 1000L..600000L)
+            }
+            else -> throw IllegalArgumentException("Unsupported operated approval action.")
+        }
+        require(conversationId.length in 1..256)
         require(ActionControlPolicy.admissionBlockReason(request) == null)
         val at = now()
         val groupId = UUID.randomUUID().toString()
         val attempt = ToolTaskAttempt(UUID.randomUUID().toString(), 0, ToolTaskState.WAITING_APPROVAL,
             request.frozen(), at, at, groupId = groupId, authority = ToolAuthority.EXACT_APPROVAL)
-        val group = ToolTaskGroup(groupId, conversationId, "send_message", listOf(attempt.id), at,
+        val group = ToolTaskGroup(groupId, conversationId, request.name, listOf(attempt.id), at,
             Math.addExact(at, 10 * 60_000L), resumeAfterRestart = false)
         store.updateJournal { journal ->
             journal.copy(attempts = journal.attempts + attempt, groups = journal.groups + group,

@@ -1,7 +1,10 @@
 package com.battlesbudz.jarvis.v2.privilege
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.IBinder
+import android.view.accessibility.AccessibilityManager
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.provider.Settings
 import android.util.Log
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -24,7 +27,7 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
     @Volatile private var lastFailureDetail: String? =
         app.getSharedPreferences("app_control_privilege", Context.MODE_PRIVATE)
             .getString("last_helper_failure", null)
-    @Volatile private var accessibilityEnableAttempted = false
+    @Volatile private var lifecyclePassAttempted = false
     private val watchdog = PrivilegeWatchdogController(
         helperResponsive = { helperBinder()?.pingBinder() == true },
         pairingValid = { identityProblem == null && PairingIdentity.peerInfo() != null && prefs.getBoolean("adb_pairing_complete", false) },
@@ -67,6 +70,9 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
 
     /** Revokes pairing admission without deleting the identity record initialized for this process. */
     fun revokePairing() {
+        helperBinder()?.let { binder -> runCatching {
+            IPrivilegeHelper.Stub.asInterface(binder).setAppRestoreWish(false)
+        } }
         // commit(): a revocation must be durable the moment it returns —
         // an apply() still queued for disk flush could let a stale
         // on-disk consent survive a process death and resurrect pairing.
@@ -83,28 +89,67 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
             PrivilegeWatchdogController.Status(false, identityProblem)
         } else watchdog.refresh()
         if (!result.present) {
-            accessibilityEnableAttempted = false
+            lifecyclePassAttempted = false
         } else {
-            val consented = prefs.getBoolean(CONSENT, false)
-            val component = ShellPrivilegePolicy.accessibilityComponent
-            val enabledServices = runCatching {
-                Settings.Secure.getString(
-                    app.contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                ).orEmpty().split(':')
-            }.getOrDefault(emptyList())
-            val accessibilityEnabled = component in enabledServices
-            if (!accessibilityEnableAttempted && PostPairingCompletion.shouldAttemptEnable(
-                    helperPresent = result.present,
-                    consentGranted = consented,
-                    accessibilityEnabled = accessibilityEnabled,
-                )) {
-                accessibilityEnableAttempted = true
-                recoveryExecutor.execute { runCatching { enableAccessibilityService() } }
+            if (!lifecyclePassAttempted) {
+                lifecyclePassAttempted = true
+                recoveryExecutor.execute { runLifecyclePass() }
             }
         }
         record(source, result.present, result.reason)
         return result
+    }
+
+    private fun runLifecyclePass() {
+        val consented = prefs.getBoolean(CONSENT, false)
+        val binder = helperBinder()
+        val helper = binder?.let { IPrivilegeHelper.Stub.asInterface(it) }
+        val outcomes = mutableListOf<String>()
+        val wish = runCatching { helper?.setAppRestoreWish(consented) == true }
+            .fold({ "restore wish=${if (it) "set" else "failed"}" }, { "restore wish failed: ${it.message ?: "error"}" })
+        outcomes += wish
+
+        val permission = "android.permission.WRITE_SECURE_SETTINGS"
+        val held = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+        if (!consented) {
+            outcomes += "boot restore permission skipped (no consent)"
+        } else if (held) {
+            outcomes += "boot restore permission held"
+        } else {
+            val prepared = runCatching { helper?.prepareBootRestore() == true }
+            val nowHeld = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+            outcomes += when {
+                nowHeld -> "boot restore permission granted"
+                prepared.getOrDefault(false) -> "boot restore permission still missing after helper grant"
+                else -> "boot restore permission still missing after helper grant attempt"
+            }
+        }
+
+        val component = ShellPrivilegePolicy.accessibilityComponent
+        val enabledList = runCatching {
+            Settings.Secure.getString(app.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+        }.getOrNull()
+        val inList = listContainsComponent(enabledList, component)
+        val bound = try {
+            val manager = app.getSystemService(AccessibilityManager::class.java)
+            if (manager == null) false else manager.getEnabledAccessibilityServiceList(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { it.id == component }
+        } catch (_: Throwable) {
+            // Unknown binding state is treated as bound so a read failure never triggers a destructive rebind.
+            inList
+        }
+        val plan = accessibilityRepairPlan(inList, bound, consented)
+        val repair = when (plan) {
+            AccessibilityRepairPlan.NONE -> "none"
+            AccessibilityRepairPlan.ENABLE -> runCatching { helper?.enableAccessibilityService(component) == true }
+                .fold({ if (it) "enabled" else "enable failed" }, { "enable failed: ${it.message ?: "error"}" })
+            AccessibilityRepairPlan.REBIND -> runCatching { helper?.restartAccessibilityService(component) == true }
+                .fold({ if (it) "rebound" else "rebind failed" }, { "rebind failed: ${it.message ?: "error"}" })
+        }
+        outcomes += "accessibility=$plan ($repair)"
+        // This repair pass only restores lifecycle support; a running recipe still stops and reports on its own.
+        prefs.edit().putString("lifecycle_last_pass", outcomes.joinToString("; "))
+            .putLong("lifecycle_last_pass_at_ms", System.currentTimeMillis()).apply()
     }
 
     /** Recovery always rediscovers the endpoint before an attempted connect. */
@@ -151,10 +196,13 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
         if (identityProblem != null || PairingIdentity.peerInfo() == null) {
             return failLaunch(source, identityProblem ?: "wireless-debugging pairing identity is missing")
         }
+        ensureWirelessDebuggingForRestore()
         val endpoints = candidateEndpoints()
         if (endpoints.isEmpty()) {
+            val bootReason = prefs.getString("boot_restore_last", null)?.takeIf { it.isNotBlank() }
             return failLaunch(source, "wireless-debugging connect endpoint is unavailable " +
-                "(no cached, Settings, mDNS, or Wi-Fi endpoint found)")
+                "(no cached, Settings, mDNS, or Wi-Fi endpoint found)" +
+                (bootReason?.let { "; boot restore: $it" } ?: ""))
         }
         val packageInfo = runCatching {
             app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
@@ -209,6 +257,40 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
             }
         }
         return failLaunch(source, failures.joinToString(" | ").ifBlank { "helper launch failed" })
+    }
+
+    private fun ensureWirelessDebuggingForRestore() {
+        val consented = prefs.getBoolean(CONSENT, false)
+        val held = app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED
+        val enabled = runCatching { Settings.Global.getInt(app.contentResolver, "adb_wifi_enabled", 0) }.getOrDefault(0)
+        when (wirelessDebuggingAction(consented, held, enabled)) {
+            WirelessDebuggingAction.ALREADY_ON -> prefs.edit().putString("boot_restore_last", "wireless debugging already on").apply()
+            WirelessDebuggingAction.BLOCKED_NO_CONSENT -> prefs.edit().putString("boot_restore_last", "wireless debugging restore blocked: pairing consent is off").apply()
+            WirelessDebuggingAction.BLOCKED_NO_PERMISSION -> prefs.edit().putString("boot_restore_last", "wireless debugging restore blocked: WRITE_SECURE_SETTINGS is not held").apply()
+            WirelessDebuggingAction.TURN_ON -> {
+                val written = runCatching { Settings.Global.putInt(app.contentResolver, "adb_wifi_enabled", 1) }.getOrDefault(false)
+                if (!written) {
+                    prefs.edit().putString("boot_restore_last", "wireless debugging turn-on write failed").apply()
+                    return
+                }
+                var outcome: String? = null
+                val deadline = System.currentTimeMillis() + 8_000L
+                while (System.currentTimeMillis() < deadline) {
+                    val port = runCatching { Settings.Global.getInt(app.contentResolver, "adb_wifi_port", 0) }.getOrDefault(0)
+                    if (port > 0) {
+                        outcome = "wireless debugging turned on; connect port ready"
+                        break
+                    }
+                    val nowEnabled = runCatching { Settings.Global.getInt(app.contentResolver, "adb_wifi_enabled", 0) }.getOrDefault(0)
+                    if (nowEnabled == 0) {
+                        outcome = "system turned wireless debugging back off (untrusted network?); not retrying the write"
+                        break
+                    }
+                    Thread.sleep(500)
+                }
+                prefs.edit().putString("boot_restore_last", outcome ?: "wireless debugging write succeeded; connect port not ready after 8 seconds").apply()
+            }
+        }
     }
 
     /** Best-effort readback of the helper's stderr log and process state after a failed attach. */
@@ -267,6 +349,10 @@ internal class PrivilegeSupervisor private constructor(private val context: Cont
                 appendLine("state=${prefs.getString(STATE, null)}")
                 appendLine("lastAttempt=${prefs.getString("last_attempt", null)} atMs=${prefs.getLong("last_attempt_at_ms", 0)}")
                 appendLine("lastHelperFailure=${prefs.getString("last_helper_failure", null)}")
+                appendLine("lifecycleLastPass=${prefs.getString("lifecycle_last_pass", null)} atMs=${prefs.getLong("lifecycle_last_pass_at_ms", 0)}")
+                appendLine("bootRestoreLast=${prefs.getString("boot_restore_last", null)}")
+                appendLine("writeSecureSettingsHeld=${app.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == PackageManager.PERMISSION_GRANTED}")
+                appendLine("adbWifiEnabled=${runCatching { Settings.Global.getInt(app.contentResolver, "adb_wifi_enabled", 0) }.getOrDefault(0)}")
                 appendLine("lastHandoffReject=${PrivilegeHandoffState.lastReject.get() ?: prefs.getString("last_handoff_reject", null)}")
                 appendLine("lastConnectPort=${prefs.getInt("last_connect_port", 0).takeIf { it > 0 }}")
                 appendLine("launchNonceOutstanding=${!PrivilegeHandoffState.launchNonce.get().isNullOrBlank()} " +

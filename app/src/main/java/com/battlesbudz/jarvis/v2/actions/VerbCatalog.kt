@@ -114,6 +114,7 @@ object VerbCatalog {
         VerbEntry("SpawnAgent", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.CONTROL, "Task queue", VerbStatus.BUILT, "Queues an approved task."),
         VerbEntry("SettingsList", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.READ, "Phone settings", VerbStatus.BUILT, "Lists supported phone settings."),
         VerbEntry("SettingsSet", VerbCategory.SCHEDULING_AGENTS_SETTINGS, VerbAccess.WRITE, "Phone settings", VerbStatus.BUILT, "Changes torch, brightness, or volume with approval.")
+
     )
 
     fun categories(): List<VerbCategorySummary> = VerbCategory.entries.map { category ->

@@ -70,6 +70,20 @@ class OperatedObservationTest {
         assertNotNull(decoded.nodes)
     }
 
+    @Test fun canonicalSerializationCarriesVisibilityAndLayerExclusionEvidence() {
+        val candidate = window().copy(nodes = listOf(
+            ObservedNode("android.widget.Button", "notes:editor/more", "More options", listOf("clickable"),
+                visibleToUser = true, bounds = ObservedBounds(900, 40, 980, 100), windowLayer = 8),
+            ObservedNode("android.widget.Button", "notes:list/more", "More options", listOf("clickable"),
+                visibleToUser = true, bounds = ObservedBounds(900, 40, 980, 100), windowLayer = 3,
+                visibilityReason = "behind-layer"),
+        ))
+        val decoded = OperatedObservation.fromCanonicalSerialization(observation(candidate).canonicalSerialization())
+        assertEquals(null, decoded.nodes.first().visibilityReason)
+        assertEquals("behind-layer", decoded.nodes.last().visibilityReason)
+        assertEquals(3, decoded.nodes.last().windowLayer)
+    }
+
     private fun observation(candidate: TreeWindowCandidate, readAtMs: Long = 100L): OperatedObservation =
         requireNotNull(createObservation(identity, candidate, readAtMs))
 

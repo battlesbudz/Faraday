@@ -50,6 +50,7 @@ internal fun SandboxSettingsSection(enabled: Boolean) {
     // Read on every recomposition; `refresh` bumps after each action.
     val state = manager.installState
     val networkOn = SandboxSettings.networkEnabled(context)
+    val phoneBridgeOn = SandboxSettings.phoneBridgeEnabled(context)
     val storageMb = remember(refresh) { manager.store.storageBytes() / (1024.0 * 1024.0) }
 
     Column {
@@ -111,6 +112,20 @@ internal fun SandboxSettingsSection(enabled: Boolean) {
                 }
             }
         ) { Text(if (networkOn) "Turn networking off" else "Turn networking on") }
+        Text(if (phoneBridgeOn) {
+            "Sandbox scripts can call faraday-phone to list and run recipes; sends still stop at the approval card."
+        } else {
+            "Sandbox scripts have no phone access."
+        })
+        TextButton(
+            enabled = enabled && !busy,
+            modifier = Modifier.testTag("sandbox_phone_bridge_toggle"),
+            onClick = {
+                val next = !phoneBridgeOn
+                SandboxSettings.setPhoneBridgeEnabled(context, next)
+                refresh++
+            }
+        ) { Text(if (phoneBridgeOn) "Turn phone bridge off" else "Turn phone bridge on") }
         if (!confirmReset) {
             TextButton(
                 enabled = enabled && !busy,

@@ -1,6 +1,8 @@
 package com.battlesbudz.jarvis.v2.actions
 
 import com.battlesbudz.jarvis.v2.ChatEntry
+import com.battlesbudz.jarvis.v2.recipes.KnownTaskRecipeRouter
+import org.json.JSONObject
 
 /** An all-or-nothing interpretation of the user's final action request. */
 sealed interface ActionTurnPlan {
@@ -21,6 +23,19 @@ sealed interface ActionTurnPlan {
             val normalized = ActionRequestText.normalizedRequest(text)
             // Quoted/hypothetical/negated speech must never become unconditional actions.
             if (Regex("""(?i)\b(?:don't|do not|never)\b""").containsMatchIn(normalized)) return NotAction
+            // Keep established direct action plans on their proven paths.
+            // Recipes here are only for explicit whole-turn tasks that do not
+            // already have a deterministic ActionRequest mapping.
+            KnownTaskRecipeRouter.route(normalized)?.let { pick ->
+                if (pick.recipe in setOf("youtube-search", "play-music", "flashlight", "volume-step", "brightness", "go-home")) {
+                    return Ready(listOf(Step(
+                        ActionRequest("run_recipe", mapOf(
+                            "recipe" to pick.recipe,
+                            "slots" to JSONObject(pick.slots).toString()
+                        )), pick.sourceClause
+                    )))
+                }
+            }
             // Read-only schedule views are matched on the whole normalized
             // turn: "how do I see it" cannot survive clause splitting, so it
             // never reaches the clause router below.

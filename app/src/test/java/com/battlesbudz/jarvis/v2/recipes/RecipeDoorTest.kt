@@ -8,6 +8,9 @@ import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import java.io.File
+import java.util.Base64
 import org.junit.Test
 
 class RecipeDoorTest {
@@ -21,6 +24,8 @@ class RecipeDoorTest {
             finalUrl = "https://example.com/final", host = "virtual_display")
         var runFailure: Throwable? = null
         var importFailure: Throwable? = null
+        var lastScheduled: RecipeSchedule? = null
+        private val schedules = mutableListOf<RecipeSchedule>()
         override suspend fun run(
             recipe: String, slots: Map<String, String>, surface: String,
         ): RecipeRunResult {
@@ -32,6 +37,18 @@ class RecipeDoorTest {
         override fun accessibilityConnected(): Boolean = true
         override suspend fun importRecipe(jsonText: String): RecipeImportResult { importFailure?.let { throw it }; importedText=jsonText; return RecipeImportResult("imported-demo", 2) }
         override suspend fun browserRead(url: String): BrowserReadResult = browserResult
+        override fun scheduleRecipe(recipe: String, slots: Map<String, String>, surface: String,
+            fireAtMs: Long, repeatDaily: Boolean): RecipeSchedule {
+            lastScheduled = RecipeSchedule("sched-test", recipe, slots, surface, fireAtMs, repeatDaily, 1L)
+            schedules.add(lastScheduled!!)
+            return lastScheduled!!
+        }
+        override fun listRecipeSchedules(): List<RecipeSchedule> = schedules.toList()
+        override fun cancelRecipeSchedule(id: String): Boolean {
+            val before = schedules.size
+            schedules.removeAll { it.id == id }
+            return schedules.size != before
+        }
     }
 
     private fun handler(runner: RecipeDoorRunner) = RecipeDoorHandler("secret-token", runner)
@@ -235,7 +252,7 @@ class RecipeDoorTest {
         }
         val crashingHandler = RecipeDoorHandler("secret-token", crashingRunner)
         val reply = crashingHandler.handle("POST", "/browser/read", auth, """{"url":"https://example.com"}""")
-        assertEquals(400, reply.status)
+        assertEquals(500, reply.status)
         assertEquals("rejected", JSONObject(reply.json).getString("result"))
         assertEquals(200, crashingHandler.handle("GET", "/health", auth, "").status)
     }
@@ -245,7 +262,7 @@ class RecipeDoorTest {
             val runner = FakeRunner().apply { runFailure = failure }
             val h = handler(runner)
             val rejected = h.handle("POST", "/recipe", auth, """{"recipe":"flashlight","slots":{}}""")
-            assertEquals(400, rejected.status)
+            assertEquals(500, rejected.status)
             assertEquals("rejected", JSONObject(rejected.json).getString("result"))
             assertEquals(200, h.handle("GET", "/health", auth, "").status)
         }
@@ -253,7 +270,7 @@ class RecipeDoorTest {
             val runner = FakeRunner().apply { importFailure = failure }
             val h = handler(runner)
             val rejected = h.handle("POST", "/recipes/import", auth, """{"recipe":{}}""")
-            assertEquals(400, rejected.status)
+            assertEquals(500, rejected.status)
             assertEquals(200, h.handle("GET", "/health", auth, "").status)
         }
     }
@@ -262,7 +279,7 @@ class RecipeDoorTest {
         val runner = FakeRunner().apply { importFailure = AssertionError("private detail") }
         val h = RecipeDoorHandler("secret-token", runner, diagnostics = { throw AssertionError("logger failed") })
         val rejected = h.handle("POST", "/recipes/import", auth, "{}")
-        assertEquals(400, rejected.status)
+        assertEquals(500, rejected.status)
         assertEquals("rejected", JSONObject(rejected.json).getString("result"))
         assertEquals(200, h.handle("GET", "/health", auth, "").status)
     }
@@ -278,5 +295,124 @@ class RecipeDoorTest {
             assertEquals(400, h.handle("POST", "/recipes/import", auth, body).status)
         assertEquals(null, runner.lastRecipe)
         assertEquals(null, runner.importedText)
+    }
+
+    @Test fun scheduleInSecondsPassesExactRecipeRequest() = runBlocking {
+        val runner = FakeRunner()
+        val reply = handler(runner).handle("POST", "/recipes/schedule", auth,
+            """{"recipe":"flashlight","slots":{"state":"on"},"surface":"operated","in_seconds":60,"repeat":"daily"}""")
+        assertEquals(200, reply.status)
+        val json = JSONObject(reply.json)
+        assertEquals("scheduled", json.getString("result"))
+        assertEquals("sched-test", json.getString("id"))
+        assertEquals("daily", json.getString("repeat"))
+        assertEquals("flashlight", runner.lastScheduled?.recipe)
+        assertEquals(mapOf("state" to "on"), runner.lastScheduled?.slots)
+        assertEquals("operated", runner.lastScheduled?.surface)
+        assertTrue(runner.lastScheduled!!.fireAtMs > System.currentTimeMillis())
+        assertTrue(runner.lastScheduled!!.repeatDaily)
+    }
+
+    @Test fun invalidScheduleRecipeAndPastTimeAreRejected() = runBlocking {
+        val runner = FakeRunner()
+        val unknown = handler(runner).handle("POST", "/recipes/schedule", auth,
+            """{"recipe":"unknown","fire_at_ms":${System.currentTimeMillis() + 60_000}}""")
+        assertEquals(400, unknown.status)
+        val past = handler(runner).handle("POST", "/recipes/schedule", auth,
+            """{"recipe":"flashlight","slots":{"state":"on"},"fire_at_ms":1}""")
+        assertEquals(400, past.status)
+        assertTrue(runner.listRecipeSchedules().isEmpty())
+        assertEquals(null, runner.lastScheduled)
+    }
+
+    @Test fun schedulesListAndCancelRoundTrip() = runBlocking {
+        val runner = FakeRunner()
+        handler(runner).handle("POST", "/recipes/schedule", auth,
+            """{"recipe":"flashlight","slots":{"state":"off"},"in_seconds":60}""")
+        val listed = handler(runner).handle("GET", "/recipes/schedules", auth, "")
+        val item = JSONObject(listed.json).getJSONArray("schedules").getJSONObject(0)
+        assertEquals("sched-test", item.getString("id"))
+        assertEquals("flashlight", item.getString("recipe"))
+        val cancelled = handler(runner).handle("POST", "/recipes/schedule/cancel", auth,
+            """{"id":"sched-test"}""")
+        assertEquals(200, cancelled.status)
+        assertEquals("cancelled", JSONObject(cancelled.json).getString("result"))
+        assertTrue(runner.listRecipeSchedules().isEmpty())
+    }
+
+    @Test fun cancellingUnknownScheduleReturns404() = runBlocking {
+        val reply = handler(FakeRunner()).handle("POST", "/recipes/schedule/cancel", auth,
+            """{"id":"missing"}""")
+        assertEquals(404, reply.status)
+        assertFalse(JSONObject(reply.json).getString("result") == "cancelled")
+    }
+
+    @Test fun recoveryLatestIsTokenGuardedAndReturnsNewestMetadata() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("recovery-door-").toFile()
+        try {
+            File(root, "burst-100").apply { mkdirs(); File(this, "metadata.json").writeText("{\"epoch_ms\":100}") }
+            File(root, "burst-200").apply { mkdirs(); File(this, "metadata.json").writeText("{\"epoch_ms\":200}") }
+            val lines = mutableListOf<String>()
+            val door = RecipeDoorHandler("secret-token", FakeRunner(), { lines += it }) { root }
+            assertEquals(401, door.handle("GET", "/recovery/latest", emptyMap(), "").status)
+            val reply = door.handle("GET", "/recovery/latest", auth, "")
+            assertEquals(200, reply.status)
+            assertEquals(200L, JSONObject(reply.json).getLong("epoch_ms"))
+            assertEquals(
+                listOf(
+                    "Recipe door rejected reason=unauthorized path=/recovery/latest",
+                    "Recovery door latest served",
+                ),
+                lines,
+            )
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun recoveryPhotoValidatesNameAndReturnsBase64WithoutDiagnosticsContent() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("recovery-door-").toFile()
+        try {
+            val burst = File(root, "burst-300").apply { mkdirs() }
+            val bytes = byteArrayOf(1, 2, 3, 4)
+            File(burst, "burst-300-1.jpg").writeBytes(bytes)
+            val lines = mutableListOf<String>()
+            val door = RecipeDoorHandler("secret-token", FakeRunner(), { lines += it }) { root }
+            assertEquals(400, door.handle("GET", "/recovery/photo/../secret", auth, "").status)
+            val reply = door.handle("GET", "/recovery/photo/burst-300-1.jpg", auth, "")
+            assertEquals(200, reply.status)
+            val json = JSONObject(reply.json)
+            assertEquals("burst-300-1.jpg", json.getString("name"))
+            assertTrue(Base64.getDecoder().decode(json.getString("base64")).contentEquals(bytes))
+            assertEquals(listOf("Recovery door photo served name=burst-300-1.jpg"), lines)
+            assertFalse(lines.any { it.contains(json.getString("base64")) })
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun recoveryPhotoMissingAndOversizeResponses() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("recovery-door-").toFile()
+        try {
+            val burst = File(root, "burst-400").apply { mkdirs() }
+            val door = RecipeDoorHandler("secret-token", FakeRunner()) { root }
+            assertEquals(404, door.handle("GET", "/recovery/photo/burst-400-1.jpg", auth, "").status)
+            File(burst, "burst-400-1.jpg").writeBytes(ByteArray(8 * 1024 * 1024 + 1))
+            assertEquals(413, door.handle("GET", "/recovery/photo/burst-400-1.jpg", auth, "").status)
+            assertEquals(404, door.handle("GET", "/recovery/latest", auth, "").status)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun importRunnerThrowableBecomesInternalErrorReply() = runBlocking {
+        val runner = object : RecipeDoorRunner {
+            override suspend fun run(recipe: String, slots: Map<String, String>, surface: String): RecipeRunResult =
+                error("not used")
+            override fun accessibilityConnected() = true
+            override suspend fun importRecipe(jsonText: String): RecipeImportResult =
+                throw LinkageError("simulated import failure")
+        }
+        val diagnostics = mutableListOf<String>()
+        val reply = RecipeDoorHandler("secret-token", runner, diagnostics::add).handle(
+            "POST", "/recipes/import", auth, """{"name":"import-test"}""")
+        assertEquals(500, reply.status)
+        assertEquals("rejected", JSONObject(reply.json).getString("result"))
+        assertEquals("internal_error", JSONObject(reply.json).getString("error"))
+        assertTrue(diagnostics.single().contains("LinkageError"))
     }
 }

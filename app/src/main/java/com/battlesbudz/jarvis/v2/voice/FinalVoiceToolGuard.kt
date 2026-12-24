@@ -1,5 +1,8 @@
 package com.battlesbudz.jarvis.v2.voice
 
+import com.battlesbudz.jarvis.v2.recipes.KnownTaskRecipeRouter
+import org.json.JSONObject
+
 /** Checks final dictated arguments, in addition to the existing action-intent and native validators. */
 object FinalVoiceToolGuard {
     sealed interface Decision {
@@ -52,6 +55,26 @@ object FinalVoiceToolGuard {
                 if (com.battlesbudz.jarvis.v2.actions.MediaControlAction.fromVerb(verb) != null &&
                     com.battlesbudz.jarvis.v2.actions.ActionRequestText.mediaAction(text) == verb) allow()
                 else reject("the media action does not match the spoken request")
+            }
+            "run_recipe" -> {
+                val recipe = arguments["recipe"]
+                val rawSlots = arguments["slots"]
+                val slots = rawSlots?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val slotMap = if (slots == null) null else {
+                    val parsed = linkedMapOf<String, String>()
+                    val keys = slots.keys()
+                    var valid = true
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val value = slots.opt(key)
+                        if (value !is String) valid = false else parsed[key] = value
+                    }
+                    parsed.takeIf { valid }
+                }
+                val pick = KnownTaskRecipeRouter.route(transcript)
+                if (recipe == "send-message") reject("message recipes require their existing exact approval")
+                else if (pick != null && recipe == pick.recipe && slotMap == pick.slots && arguments.keys == setOf("recipe", "slots")) allow()
+                else reject("the recipe details do not match the spoken request")
             }
             "create_reminder" -> {
                 // Reminders are voice-triggerable per D32 (triggers by

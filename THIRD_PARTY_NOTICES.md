@@ -54,6 +54,16 @@ and
 https://github.com/wangzan101/Mika/tree/2ca391c4c868/app/src/main/java/com/wangzan101/mika/cap/phone/setup.
 The full license is included at `app/src/main/assets/licenses/smart-turn/Apache-2.0.txt`;
 the upstream LICENSE is at https://github.com/wangzan101/Mika/blob/2ca391c4c868/LICENSE.
+
+## Mika accessibility identity design adaptation
+
+`RecipeNode` identity matching and the recipe FAB selector adapt the design
+principles of Mika's `ScreenReader`, `AndroidScreen`, and core `Accuracy`
+components (Wang Zan, Apache License 2.0): separating role/name/resource
+identity, excluding transient accessibility windows from click candidates,
+and failing closed when identity is ambiguous. Faraday's implementation was
+written independently and does not copy Mika source code. The upstream
+license is available at https://github.com/wangzan101/Mika/blob/2ca391c4c868/LICENSE.
 # CAM++ speaker-verification model
 
 The CAM++ speaker-verification model is from the 3D-Speaker project (Alibaba

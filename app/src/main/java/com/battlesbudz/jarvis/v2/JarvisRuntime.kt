@@ -932,7 +932,25 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             evidenceSink = diagnosticRecorder::recordImportant,
             registry = com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll()),
             producerHandler = com.battlesbudz.jarvis.v2.capsule.StoreRecipeProducerHandler(capsuleProducers),
-            conversationId = { conversationHistory.current.value.id })
+            conversationId = { conversationHistory.current.value.id },
+            isLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true },
+            unlockSeam = com.battlesbudz.jarvis.v2.actions.UnlockController(
+                store = com.battlesbudz.jarvis.v2.actions.AndroidUnlockCredentialStore.create(applicationContext),
+                entry = com.battlesbudz.jarvis.v2.actions.AndroidPatternUnlockEntry(applicationContext),
+                isLocked = { getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true },
+                userActive = { com.battlesbudz.jarvis.v2.actions.ScreenControlService.sharedSession.userRecentlyActive() },
+                audit = { diagnosticRecorder.recordImportant(it) },
+            ),
+            outwardPacer = com.battlesbudz.jarvis.v2.actions.OutwardPacer.shared,
+            sandboxRunner = { command, timeout ->
+                val result = sandboxToolRunner.runShellCommand(command, timeout)
+                val receipt = com.battlesbudz.jarvis.v2.sandbox.SandboxRunReceipt.format(result)
+                sandboxToolManager.store.recordAgentRun(
+                    exitCode = result.exitCode, timedOut = result.timedOut, failed = !receipt.succeeded)
+                com.battlesbudz.jarvis.v2.recipes.SandboxStepResult(
+                    result.exitCode, result.output, result.timedOut, result.error)
+            },
+            deviceLocked = { applicationContext.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked == true })
         return try {
             kotlinx.coroutines.runBlocking { executor.run(recipeName, slots) }
         } finally {
@@ -944,7 +962,19 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         com.battlesbudz.jarvis.v2.recipes.RecipeApprovalGate { recipe, values ->
             val approvalStore = com.battlesbudz.jarvis.v2.actions.ActionApprovalStore(phoneActionStore)
             val conversationId = conversationHistory.current.value.id
-            val action = com.battlesbudz.jarvis.v2.actions.ActionRequest(
+            val shellCommand = values["shell_command"]
+            val sandboxCommand = values["sandbox_command"]
+            val action = if (sandboxCommand != null) com.battlesbudz.jarvis.v2.actions.ActionRequest(
+                "sandbox_command", mapOf("command" to sandboxCommand,
+                    "timeout_ms" to (values["sandbox_timeout_ms"] ?: "120000")))
+            else if (shellCommand != null) {
+                com.battlesbudz.jarvis.v2.actions.ActionRequest(
+                    "shell_command",
+                    mapOf(
+                        "command" to shellCommand,
+                        "timeout_ms" to values["shell_timeout_ms"].orEmpty(),
+                        "irreversible_flags" to values["shell_irreversible_flags"].orEmpty()))
+            } else com.battlesbudz.jarvis.v2.actions.ActionRequest(
                 "send_message",
                 mapOf(
                     "app" to values["surface"].orEmpty(),
@@ -967,9 +997,21 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 }
                 approvalStore.presentQuestion(approval.id)
                 phoneTaskCoordinator.refreshPhoneTasks()
+                val notificationTitle: String
+                val notificationBody: String
+                if (sandboxCommand != null) {
+                    notificationTitle = "Run in the sandbox"
+                    notificationBody = sandboxCommand
+                } else if (shellCommand != null) {
+                    notificationTitle = "Shell command"
+                    notificationBody = "$shellCommand\nTimeout: ${values["shell_timeout_ms"].orEmpty()} ms\n" +
+                        "Irreversible effects: ${values["shell_irreversible_flags"].orEmpty()}"
+                } else {
+                    notificationTitle = "Send message"
+                    notificationBody = "send to ${values["recipient"].orEmpty()}"
+                }
                 com.battlesbudz.jarvis.v2.display.OperatedApprovalNotifier.post(
-                    applicationContext, "Send message",
-                    "send to ${values["recipient"].orEmpty()}")
+                    applicationContext, notificationTitle, notificationBody)
                 var approved = false
                 var decided = false
                 while (!decided) {
@@ -995,6 +1037,91 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     private val recipeDedupeStore = com.battlesbudz.jarvis.v2.recipes.RecipeDedupeStore()
     private val recipeImportStore by lazy {
         com.battlesbudz.jarvis.v2.recipes.RecipeImportStore(applicationContext)
+    }
+    private val recipeScheduleStore by lazy {
+        com.battlesbudz.jarvis.v2.recipes.RecipeScheduleStore(
+            java.io.File(applicationContext.noBackupFilesDir, "recipe-schedules.json"))
+    }
+
+    internal fun scheduleRecipe(
+        recipe: String, slots: Map<String, String>, surface: String,
+        fireAtMs: Long, repeatDaily: Boolean,
+    ): com.battlesbudz.jarvis.v2.recipes.RecipeSchedule {
+        val schedule = com.battlesbudz.jarvis.v2.recipes.RecipeSchedule(
+            id = "sched-${System.currentTimeMillis().toString(36)}-${(0..9999).random()}",
+            recipe = recipe, slots = slots.toMap(), surface = surface, fireAtMs = fireAtMs,
+            repeatDaily = repeatDaily, createdAtMs = System.currentTimeMillis())
+        recipeScheduleStore.add(schedule)
+        com.battlesbudz.jarvis.v2.recipes.RecipeScheduleAlarm.arm(applicationContext, schedule)
+        diagnosticRecorder.recordImportant("Recipe schedule created id=${schedule.id} recipe=$recipe surface=$surface fire_at_ms=$fireAtMs repeat=${if (repeatDaily) "daily" else "once"}")
+        return schedule
+    }
+
+    internal fun listRecipeSchedules() = recipeScheduleStore.list()
+
+    internal fun cancelRecipeSchedule(id: String): Boolean {
+        if (!recipeScheduleStore.remove(id)) return false
+        com.battlesbudz.jarvis.v2.recipes.RecipeScheduleAlarm.cancel(applicationContext, id)
+        diagnosticRecorder.recordImportant("Recipe schedule cancelled id=$id")
+        return true
+    }
+
+    internal fun onRecipeScheduleAlarm(scheduleId: String, done: () -> Unit) {
+        runtimeScope.launch {
+            try {
+                val claimed = recipeScheduleStore.claimDue(scheduleId, System.currentTimeMillis(), java.time.ZoneId.systemDefault())
+                if (claimed == null) {
+                    diagnosticRecorder.recordImportant("Recipe schedule ignored (not due or already claimed) id=$scheduleId")
+                    rearmRecipeSchedules()
+                } else {
+                    diagnosticRecorder.recordImportant("Recipe schedule firing id=${claimed.id} recipe=${claimed.recipe}")
+                    // This is the manual/door run path, so every per-run gate, including class C approval, still applies at fire time.
+                    try {
+                        val result = runRecipeBlocking(claimed.recipe, claimed.slots, claimed.surface)
+                        diagnosticRecorder.recordImportant("Recipe schedule outcome id=${claimed.id} message=${result.outcome.message}")
+                    } finally {
+                        if (claimed.repeatDaily) rearmRecipeSchedules()
+                    }
+                }
+            } catch (e: Exception) {
+                diagnosticRecorder.recordImportant("Recipe schedule failure id=$scheduleId class=${e.javaClass.simpleName}")
+            } finally { done() }
+        }
+    }
+
+    internal fun rearmRecipeSchedules() {
+        val now = System.currentTimeMillis()
+        try {
+            recipeScheduleStore.dropStaleMissed(now).forEach { dropped ->
+                diagnosticRecorder.recordImportant("Recipe schedule missed by over 30 minutes while off; not run late id=${dropped.id} recipe=${dropped.recipe}")
+            }
+        } catch (e: Exception) {
+            diagnosticRecorder.recordImportant("Recipe schedule re-arm failure class=${e.javaClass.simpleName}")
+            return
+        }
+        val schedules = try { recipeScheduleStore.list() } catch (e: Exception) {
+            diagnosticRecorder.recordImportant("Recipe schedule re-arm failure class=${e.javaClass.simpleName}")
+            return
+        }
+        for (schedule in schedules) {
+            try {
+                var current = schedule
+                if (current.repeatDaily && current.fireAtMs <= now) {
+                    val next = current.copy(fireAtMs = com.battlesbudz.jarvis.v2.recipes.RecipeScheduleMath
+                        .nextDailyFireMs(current.fireAtMs, now, java.time.ZoneId.systemDefault()))
+                    recipeScheduleStore.remove(current.id)
+                    recipeScheduleStore.add(next)
+                    current = next
+                }
+                if (current.fireAtMs > now) {
+                    com.battlesbudz.jarvis.v2.recipes.RecipeScheduleAlarm.arm(applicationContext, current)
+                } else if (!current.repeatDaily) {
+                    onRecipeScheduleAlarm(current.id) {}
+                }
+            } catch (e: Exception) {
+                diagnosticRecorder.recordImportant("Recipe schedule re-arm failure id=${schedule.id} class=${e.javaClass.simpleName}")
+            }
+        }
     }
 
     // -- Local recipe door: Scout pushes named recipes, skipping Gemma ------
@@ -1024,6 +1151,12 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         ok = it.ok, title = it.title, text = it.text,
                         finalUrl = it.finalUrl, host = it.host, error = it.error) }
 
+            override fun scheduleRecipe(recipe: String, slots: Map<String, String>, surface: String,
+                fireAtMs: Long, repeatDaily: Boolean) = this@JarvisRuntime.scheduleRecipe(
+                recipe, slots, surface, fireAtMs, repeatDaily)
+            override fun listRecipeSchedules() = this@JarvisRuntime.listRecipeSchedules()
+            override fun cancelRecipeSchedule(id: String) = this@JarvisRuntime.cancelRecipeSchedule(id)
+
             override fun accessibilityConnected(): Boolean =
                 io.droidmcp.accessibility.AccessibilityServiceHolder.isConnected()
 
@@ -1033,6 +1166,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             handler = com.battlesbudz.jarvis.v2.recipes.RecipeDoorHandler(
                 token = settings.token(applicationContext),
                 runner = runner,
+                recoveryRootProvider = { com.battlesbudz.jarvis.v2.recipes.recoveryRoot(applicationContext) },
                 diagnostics = diagnosticRecorder::recordImportant),
             diagnostics = diagnosticRecorder::recordImportant,
         ).also { it.start() }
@@ -1064,7 +1198,19 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         com.battlesbudz.jarvis.v2.sandbox.SandboxManager(applicationContext)
     }
     private val sandboxToolRunner by lazy {
-        com.battlesbudz.jarvis.v2.sandbox.SandboxRunner(applicationContext, sandboxToolManager)
+        com.battlesbudz.jarvis.v2.sandbox.SandboxRunner(
+            applicationContext,
+            sandboxToolManager,
+            phoneBridgeHandler = object : com.battlesbudz.jarvis.v2.sandbox.SandboxPhoneBridgeHandler {
+                override fun listRecipes() =
+                    com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry(recipeImportStore.loadAll())
+
+                override fun runRecipe(
+                    name: String, slots: Map<String, String>, surface: String,
+                ) = runRecipeBlocking(name, slots, surface)
+            },
+            diagnostics = diagnosticRecorder::recordImportant
+        )
     }
 
     /**

@@ -1,0 +1,6 @@
+CI retrigger marker 2026-12-20: run 50609168084 rerun stuck queued since 06:20 EST;
+GitHub cancel returned 409 'Cannot cancel a workflow re-run that has not yet queued' and
+rerun-failed-jobs returned 403 'This workflow is already running'. Empty commit 6e8f106f
+did not trigger CI (no changed files vs paths-ignore). This file changes no app code;
+it exists only so a fresh push run builds and publishes the decision-20 safety bundle
+(code commit 8f888af5). Safe to delete once that build is published.

@@ -41,4 +41,51 @@ class ToolTaskLedgerTest {
         )
         assertEquals(ToolTaskState.UNKNOWN_OUTCOME, ledger.get(task.id)?.state)
     }
+
+    @Test fun operatedApprovalAcceptsExactShellShapeAndKeepsSendMessagePath() {
+        val ledger = ToolTaskLedger()
+        val command = "id; printf 'faraday-shell-ok\\n'"
+        val shell = ActionRequest("shell_command", mapOf(
+            "command" to command, "timeout_ms" to "5000", "irreversible_flags" to "none"))
+        val attempt = ledger.createOperatedApproval(shell, "conversation-1")
+        assertEquals(ToolTaskState.WAITING_APPROVAL, attempt.state)
+        assertEquals(shell, attempt.request)
+        val group = ledger.journal().groups.single()
+        assertEquals("shell_command", group.summary)
+
+        listOf(
+            ActionRequest("shell_command", mapOf("command" to command, "timeout_ms" to "5000")),
+            ActionRequest("shell_command", mapOf("command" to " ", "timeout_ms" to "5000", "irreversible_flags" to "none")),
+            ActionRequest("shell_command", mapOf("command" to command, "timeout_ms" to "5000", "irreversible_flags" to "none", "extra" to "x")),
+        ).forEach { invalid ->
+            try {
+                ledger.createOperatedApproval(invalid, "conversation-1")
+                fail("invalid shell approval was admitted")
+            } catch (_: IllegalArgumentException) { }
+        }
+
+        val send = ActionRequest("send_message", mapOf(
+            "app" to "com.whatsapp", "destination" to "contact", "message" to "hello"))
+        assertEquals("send_message", ledger.createOperatedApproval(send, "conversation-1").request.name)
+    }
+
+    @Test fun operatedApprovalAcceptsExactSandboxCommandShapeAndKeepsSendShape() {
+        val ledger = ToolTaskLedger()
+        val sandbox = ledger.createOperatedApproval(
+            ActionRequest("sandbox_command", mapOf("command" to "printf hello", "timeout_ms" to "5000")), "conversation")
+        assertEquals(ToolAuthority.EXACT_APPROVAL, sandbox.authority)
+        assertEquals(sandbox.groupId, ledger.journal().groups.single().id)
+        for (args in listOf(
+            mapOf("command" to "x", "timeout_ms" to "5000", "extra" to "y"),
+            mapOf("command" to " ", "timeout_ms" to "5000"),
+            mapOf("command" to "x".repeat(8001), "timeout_ms" to "5000"),
+            mapOf("command" to "x", "timeout_ms" to "999"),
+        )) assertTrue(runCatching {
+            ledger.createOperatedApproval(ActionRequest("sandbox_command", args), "conversation")
+        }.isFailure)
+        val send = ledger.createOperatedApproval(
+            ActionRequest("send_message", mapOf("app" to "com.example.chat", "destination" to "Sam", "message" to "hello")), "conversation")
+        assertEquals(ToolAuthority.EXACT_APPROVAL, send.authority)
+        assertEquals(send.groupId, ledger.journal().groups.last().id)
+    }
 }

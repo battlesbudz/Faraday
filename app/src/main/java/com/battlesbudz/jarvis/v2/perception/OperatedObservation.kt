@@ -10,7 +10,17 @@ data class ObservedNode(
     val viewId: String?,
     val text: String?,
     val stateFlags: List<String>,
+    val contentDescription: String? = null,
+    val descendantLabel: String? = null,
+    val context: String? = null,
+    val inList: Boolean = false,
+    val visibleToUser: Boolean = true,
+    val bounds: ObservedBounds? = null,
+    val windowLayer: Int? = null,
+    val visibilityReason: String? = null,
 )
+
+data class ObservedBounds(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
 /** Compact observation envelope shared by device decisions and desktop replay. */
 data class OperatedObservation(
@@ -37,6 +47,14 @@ data class OperatedObservation(
             append("{\"className\":").append(jsonString(node.className))
             append(",\"viewId\":").append(nullableJsonString(node.viewId))
             append(",\"text\":").append(nullableJsonString(node.text))
+            append(",\"contentDescription\":").append(nullableJsonString(node.contentDescription))
+            append(",\"descendantLabel\":").append(nullableJsonString(node.descendantLabel))
+            append(",\"context\":").append(nullableJsonString(node.context))
+            append(",\"inList\":").append(node.inList)
+            append(",\"visibleToUser\":").append(node.visibleToUser)
+            append(",\"bounds\":").append(node.bounds?.let { "[${it.left},${it.top},${it.right},${it.bottom}]" } ?: "null")
+            append(",\"windowLayer\":").append(node.windowLayer ?: -1)
+            append(",\"visibilityReason\":").append(nullableJsonString(node.visibilityReason))
             append(",\"stateFlags\":[")
             node.stateFlags.sorted().forEachIndexed { flagIndex, flag ->
                 if (flagIndex > 0) append(',')
@@ -58,6 +76,16 @@ data class OperatedObservation(
                     viewId = item.get("viewId").takeUnless { it.isJsonNull }?.asString,
                     text = item.get("text").takeUnless { it.isJsonNull }?.asString,
                     stateFlags = item.getAsJsonArray("stateFlags").map { it.asString }.sorted(),
+                    contentDescription = item.get("contentDescription")?.takeUnless { it.isJsonNull }?.asString,
+                    descendantLabel = item.get("descendantLabel")?.takeUnless { it.isJsonNull }?.asString,
+                    context = item.get("context")?.takeUnless { it.isJsonNull }?.asString,
+                    inList = item.get("inList")?.asBoolean ?: false,
+                    visibleToUser = item.get("visibleToUser")?.asBoolean ?: true,
+                    bounds = item.get("bounds")?.takeUnless { it.isJsonNull }?.asJsonArray?.let {
+                        ObservedBounds(it[0].asInt, it[1].asInt, it[2].asInt, it[3].asInt)
+                    },
+                    windowLayer = item.get("windowLayer")?.asInt?.takeIf { it >= 0 },
+                    visibilityReason = item.get("visibilityReason")?.takeUnless { it.isJsonNull }?.asString,
                 )
             }
             return OperatedObservation(
@@ -96,7 +124,7 @@ data class OperatedObservation(
 }
 
 /** Fixture input from one display-bound accessibility window. */
-data class TreeWindowCandidate(val displayId: Int, val foregroundPackage: String, val nodes: List<ObservedNode>)
+data class TreeWindowCandidate(val displayId: Int, val foregroundPackage: String, val nodes: List<ObservedNode>, val layer: Int? = null)
 
 /** Returns only a candidate whose platform display id equals the A2 identity. */
 fun selectOperatedWindow(displayIdentity: OperatedDisplayIdentity, windows: List<TreeWindowCandidate>): TreeWindowCandidate? =
@@ -134,14 +162,16 @@ fun isObservationStale(observed: OperatedObservation, fresh: OperatedObservation
 private fun identityLine(node: ObservedNode): String? {
     val progress = isProgressNode(node)
     val badge = isBadgeNode(node)
-    val text = if (progress || badge) null else node.text?.takeUnless(::isVolatileText)
+        val text = if (progress || badge) null else
+            (node.text ?: node.contentDescription ?: node.descendantLabel)?.takeUnless(::isVolatileText)
     val flags = node.stateFlags.sorted().joinToString(",")
     if (node.className.isBlank() && node.viewId.isNullOrBlank() && text.isNullOrBlank() && flags.isBlank()) return null
     return canonicalParts(node.className, node.viewId.orEmpty(), text.orEmpty(), flags)
 }
 
 private fun isMeaningfulNode(node: ObservedNode): Boolean =
-    !node.text.isNullOrBlank() || !node.viewId.isNullOrBlank() || node.stateFlags.isNotEmpty() || isProgressNode(node)
+    !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank() || !node.descendantLabel.isNullOrBlank() ||
+        !node.viewId.isNullOrBlank() || node.stateFlags.isNotEmpty() || isProgressNode(node)
 
 private fun isProgressNode(node: ObservedNode): Boolean =
     node.className.contains("ProgressBar", ignoreCase = true) ||

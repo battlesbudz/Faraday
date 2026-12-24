@@ -19,6 +19,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticRecorderTest {
+    @Test fun redactedTraceExportMasksSecretsAndOmitsStaticPermissionAndBackupExplanations() {
+        val recorder = DiagnosticRecorder(preferences(), "test")
+        recorder.recordImportant("recipe door_token=supersecretvalue outcome=Completed")
+        assertFalse(recorder.snapshot().contains("Permissions Faraday asks for"))
+        assertFalse(recorder.snapshot().contains("Backup and encryption posture"))
+        val export = recorder.redactedTraceExport()
+        assertFalse(export.contains("supersecretvalue"))
+        assertTrue(export.contains(com.battlesbudz.jarvis.v2.actions.CredentialBoundary.REDACTED))
+        assertFalse(export.contains("Permissions Faraday asks for"))
+        assertFalse(export.contains("Backup and encryption posture"))
+    }
+
     @Test fun exactPromptSurvivesEventChatterAndProcessRestoreAndClearsAtNewCall() {
         val prefs = preferences()
         val recorder = DiagnosticRecorder(prefs, "test")
@@ -110,6 +122,8 @@ class DiagnosticRecorderTest {
         recorder.liveSection = { "Memory embeddings: model=test dim=256 vectors=1 pending=0 engine=available" }
 
         val json = org.json.JSONObject(recorder.snapshotJson().toString())
+        assertFalse(json.has("permissions"))
+        assertFalse(json.has("backupPosture"))
         assertEquals("build-json-test", json.getString("build"))
         assertTrue(json.getLong("generatedAtMs") > 0)
         assertTrue(json.getString("session").contains("json-session"))
@@ -123,6 +137,8 @@ class DiagnosticRecorderTest {
         // The JSON export carries the same sections as the text export: every
         // recorded entry string appears in snapshot() as well.
         val text = recorder.snapshot()
+        assertFalse(text.contains("Permissions Faraday asks for"))
+        assertFalse(text.contains("Backup and encryption posture"))
         listOf("prompt-alpha", "evidence-beta", "summary-gamma", "important-delta", "audio-epsilon", "Memory embeddings:")
             .forEach { assertTrue("text export missing $it", text.contains(it)) }
     }

@@ -21,10 +21,21 @@ import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Display
+import org.json.JSONObject
+import android.view.Surface
+import com.battlesbudz.jarvis.v2.display.DisplayMechanicsPolicy
+import android.os.Handler
+import android.os.SystemClock
 import java.io.File
-import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
+import android.content.ClipboardManager
+import android.content.ComponentName
+import com.battlesbudz.jarvis.v2.recipes.SensitiveClipboard
 
 /** app_process entry point. Launched only by wireless ADB; the handoff nonce is supplied on stdin. */
 object PrivilegeHelperMain {
@@ -41,19 +52,38 @@ object PrivilegeHelperMain {
         val context = ShellContext.create()
         val backend = ShellPrivilegeBackend(context, packageName, appUid)
         val binder = object : IPrivilegeHelper.Stub() {
+            override fun runShellCommand(command: String, timeoutMs: Int): String = try {
+                val result = ShellCommandPolicy.run(command, timeoutMs)
+                org.json.JSONObject().put("exitCode", result.exitCode).put("stdout", result.stdout)
+                    .put("stderr", result.stderr).put("timedOut", result.timedOut).put("truncated", result.truncated).toString()
+            } catch (t: Throwable) {
+                org.json.JSONObject().put("exitCode", -1).put("stdout", "")
+                    .put("stderr", t.message ?: t.javaClass.simpleName).put("timedOut", false).put("truncated", false).toString()
+            }
             override fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int) = backend.createVirtualDisplay(name, width, height, densityDpi)
             override fun createVirtualDisplayWithFlags(name: String, width: Int, height: Int, densityDpi: Int, flagsVariant: Int) = backend.createVirtualDisplay(name, width, height, densityDpi, flagsVariant)
+            override fun createVirtualDisplayWithSurface(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface) = backend.createVirtualDisplayWithSurface(name, width, height, densityDpi, surface)
             override fun releaseVirtualDisplay(displayId: Int) = backend.releaseVirtualDisplay(displayId)
             override fun launchOnDisplay(component: String, displayId: Int) = backend.launchOnDisplay(component, displayId)
             override fun findTaskId(packageName: String) = backend.findTaskId(packageName)
             override fun enableAccessibilityService(component: String) = backend.enableAccessibilityService(component)
+            override fun restartAccessibilityService(component: String) = backend.restartAccessibilityService(component)
+            override fun prepareBootRestore() = backend.prepareBootRestore()
+            override fun setAppRestoreWish(enabled: Boolean) = backend.setAppRestoreWish(enabled)
             override fun grantPermission(permissionName: String) = backend.grantPermission(permissionName)
             override fun getPrivilegeState() = backend.state()
             override fun injectInput(displayId: Int, event: Bundle) = backend.injectInput(displayId, event)
             override fun moveTaskToDisplay(taskId: Int, displayId: Int) = backend.moveTaskToDisplay(taskId, displayId)
+            override fun movePackageTaskToDisplay(packageName: String, fromDisplayId: Int, toDisplayId: Int) = backend.movePackageTaskToDisplay(packageName, fromDisplayId, toDisplayId)
             override fun getClipboardText() = backend.getClipboardText()
             override fun setClipboardText(text: String) = backend.setClipboardText(text)
             override fun readFrame(displayId: Int) = backend.readFrame(displayId)
+            override fun runAppFunctionCommand(operation: String, packageName: String, functionId: String, parametersJson: String): String =
+                try { this@PrivilegeHelperMain.runAppFunctionCommand(operation, packageName, functionId, parametersJson) }
+                catch (failure: Throwable) { commandResult(-1, "", failure.message ?: failure.javaClass.simpleName) }
+            override fun forceStopPackage(packageName: String, userId: Int) = backend.forceStopPackage(packageName, userId)
+            override fun listUsers() = backend.listUsers()
+            override fun listPackages(userId: Int) = backend.listPackages(userId)
             override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean {
                 if (code in IBinder.FIRST_CALL_TRANSACTION..IBinder.LAST_CALL_TRANSACTION && Binder.getCallingUid() != appUid)
                     throw SecurityException("helper accepts calls only from its paired app uid")
@@ -62,13 +92,43 @@ object PrivilegeHelperMain {
         }
         // Attach off the main thread (Mika's shape): the provider calls back
         // into this binder during handoff, and the main Looper must be free.
-        Thread({ attach(packageName, appUid, certPin, nonce, binder) }, "faraday-helper-handoff")
+        Thread({ attach(packageName, appUid, certPin, nonce, binder, backend) }, "faraday-helper-handoff")
             .apply { isDaemon = true; start() }
         Looper.loop()
     }
 
+    /** Runs only the two allowlisted cmd app_function argument vectors. */
+    private fun runAppFunctionCommand(operation: String, packageName: String, functionId: String, parametersJson: String): String {
+        val invalid = AppFunctionCommandValidation.invalidReason(operation, packageName, functionId, parametersJson)
+        if (invalid != null) return "ERROR invalid_input: $invalid"
+        return try {
+            val command = if (operation == "list") {
+                listOf("cmd", "app_function", "list-app-functions", "--package", packageName)
+            } else {
+                listOf("cmd", "app_function", "execute-app-function", "--package", packageName,
+                    "--function", functionId, "--parameters", parametersJson)
+            }
+            val process = ProcessBuilder(command).start()
+            val stdoutFuture = java.util.concurrent.CompletableFuture.supplyAsync { process.inputStream.bufferedReader().use { it.readText() } }
+            val stderrFuture = java.util.concurrent.CompletableFuture.supplyAsync { process.errorStream.bufferedReader().use { it.readText() } }
+            val finished = process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroy()
+                if (!process.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
+                stdoutFuture.cancel(true); stderrFuture.cancel(true)
+                return commandResult(-1, "", "timed out after 30 seconds")
+            }
+            commandResult(process.exitValue(), stdoutFuture.get(2, java.util.concurrent.TimeUnit.SECONDS), stderrFuture.get(2, java.util.concurrent.TimeUnit.SECONDS))
+        } catch (failure: Throwable) {
+            commandResult(-1, "", failure.message ?: failure.javaClass.simpleName)
+        }
+    }
+
+    private fun commandResult(exitCode: Int, stdout: String, stderr: String): String = JSONObject()
+        .put("exitCode", exitCode).put("stdout", stdout).put("stderr", stderr).toString()
+
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "NewApi")
-    private fun attach(packageName: String, appUid: Int, certPin: String, nonce: String, binder: IBinder) {
+    private fun attach(packageName: String, appUid: Int, certPin: String, nonce: String, binder: IBinder, backend: ShellPrivilegeBackend) {
         try {
             val activityManager = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)!!
             val token = Binder()
@@ -106,8 +166,8 @@ object PrivilegeHelperMain {
                 // Reattach after app process death using the successor nonce.
                 appToken.linkToDeath({
                     ShellPrivilegeBackend.releaseAll()
-                    if (!isInstalled(packageName)) exitProcess(0)
-                    Thread { Thread.sleep(1_000); attach(packageName, appUid, certPin, next, binder) }.apply { isDaemon = true; start() }
+                    if (!shouldRelaunchApp(backend.appRestoreWish, isInstalled(packageName))) exitProcess(0)
+                    Thread { Thread.sleep(1_000); attach(packageName, appUid, certPin, next, binder, backend) }.apply { isDaemon = true; start() }
                 }, 0)
             } finally {
                 runCatching { activityManager.javaClass.getMethod("removeContentProviderExternalAsUser", String::class.java, IBinder::class.java, Int::class.javaPrimitiveType).invoke(activityManager, authority, token, userId) }
@@ -215,6 +275,7 @@ internal object OperatedDisplayFlags {
     const val TOUCH_FEEDBACK_DISABLED = 1 shl 13
     const val OWN_FOCUS = 1 shl 14
     const val DEVICE_DISPLAY_GROUP = 1 shl 15
+    const val STEAL_TOP_FOCUS_DISABLED = 1 shl 16
 
     fun forSdk(sdkInt: Int): Int {
         var flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
@@ -224,40 +285,81 @@ internal object OperatedDisplayFlags {
             DESTROY_CONTENT_ON_REMOVAL or SHOULD_SHOW_SYSTEM_DECORATIONS
         if (sdkInt >= 33) flags = flags or TRUSTED or OWN_DISPLAY_GROUP or
             ALWAYS_UNLOCKED or TOUCH_FEEDBACK_DISABLED
-        if (sdkInt >= 34) flags = flags or OWN_FOCUS or DEVICE_DISPLAY_GROUP
+        if (sdkInt >= 34) flags = flags or OWN_FOCUS or DEVICE_DISPLAY_GROUP or STEAL_TOP_FOCUS_DISABLED
         return flags
     }
+
+    fun untrustedFallback(sdkInt: Int): Int = forSdk(sdkInt) and
+        (TRUSTED or OWN_DISPLAY_GROUP or ALWAYS_UNLOCKED or OWN_FOCUS or DEVICE_DISPLAY_GROUP or STEAL_TOP_FOCUS_DISABLED).inv()
 }
 
 /** Shell-side enforcement duplicates the charter's closed AIDL and A7 symbolic permission set. */
 internal class ShellPrivilegeBackend(private val context: Context, private val appPackage: String, private val appUid: Int) {
+    @Volatile var appRestoreWish: Boolean = true
+        private set
     private val displays = ConcurrentHashMap<Int, android.hardware.display.VirtualDisplay>()
     private val displayReaders = ConcurrentHashMap<Int, ImageReader>()
     private val frameCache = HelperFrameCache(System::currentTimeMillis)
+    private val packageNamePattern = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+    fun forceStopPackage(packageName: String, userId: Int): Boolean {
+        if (!packageNamePattern.matches(packageName) || userId !in 0..999) return false
+        return runCommandSucceeded("am", "force-stop", "--user", userId.toString(), packageName)
+    }
+    fun listUsers(): String = runLargeCommand("pm", "list", "users")
+    fun listPackages(userId: Int): String {
+        if (userId !in 0..999) return ""
+        return runLargeCommand("pm", "list", "packages", "--user", userId.toString())
+    }
+    private val keepAwakeExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "faraday-display-keep-awake").apply { isDaemon = true }
+    }
+    private val keepAwakeFutures = ConcurrentHashMap<Int, ScheduledFuture<*>>()
+    private val keepAwakeLogged = ConcurrentHashMap.newKeySet<Int>()
+
     fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int, flagsVariant: Int = 0): Int {
         require(name.isNotBlank() && width in 1..8192 && height in 1..8192 && densityDpi in 1..1000)
-        // The display surface comes from an ImageReader retained for the display's
-        // lifetime (Mika's AgentDisplay route).
+        require(flagsVariant in 0..2) { "Unsupported operated display flags variant." }
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        return createVirtualDisplayPath(name, width, height, densityDpi, reader.surface, reader, flagsVariant)
+    }
+
+    fun createVirtualDisplayWithSurface(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface): Int {
+        require(name.isNotBlank() && width in 1..8192 && height in 1..8192 && densityDpi in 1..1000)
+        require(surface.isValid) { "The app-owned ImageReader surface is invalid." }
+        return createVirtualDisplayPath(name, width, height, densityDpi, surface, null, 0)
+    }
+
+    private fun createVirtualDisplayPath(name: String, width: Int, height: Int, densityDpi: Int, surface: Surface, reader: ImageReader?, flagsVariant: Int): Int {
+        val manager = try { shellDisplayManager() } catch (failure: Throwable) { reader?.close(); throw failure }
+        val fullFlags = OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT)
+        var usedFlags = fullFlags
         val display = try {
-            val baseFlags = OperatedDisplayFlags.forSdk(Build.VERSION.SDK_INT)
             val flags = when (flagsVariant) {
-                0 -> baseFlags
-                1 -> baseFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION.inv()
-                2 -> baseFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY.inv()
-                else -> { reader.close(); return -1 }
+                0 -> fullFlags
+                1 -> fullFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION.inv()
+                2 -> fullFlags and DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY.inv()
+                else -> error("Unsupported operated display flags variant.")
             }
-            shellDisplayManager().createVirtualDisplay(name, width, height, densityDpi, reader.surface, flags)
-        } catch (failure: Throwable) {
-            reader.close()
-            System.err.println("faraday-helper stage=create-virtual-display-failed ${failure.javaClass.name}: ${failure.message}")
-            throw failure
+            manager.createVirtualDisplay(name, width, height, densityDpi, surface, flags)
+        } catch (first: Throwable) {
+            System.err.println("faraday-helper stage=create-virtual-display-retry ${first.javaClass.name}: ${first.message}")
+            try {
+                usedFlags = if (flagsVariant == 0) OperatedDisplayFlags.untrustedFallback(Build.VERSION.SDK_INT) else flags
+                manager.createVirtualDisplay(name, width, height, densityDpi, surface, usedFlags)
+            } catch (retry: Throwable) {
+                reader?.close()
+                System.err.println("faraday-helper stage=create-virtual-display-failed ${retry.javaClass.name}: ${retry.message}")
+                throw retry
+            }
         }
-        if (display == null) { reader.close(); return -1 }
-        displays[display.display.displayId] = display
-        displayReaders[display.display.displayId] = reader
-        System.err.println("faraday-helper stage=create-virtual-display-ok displayId=${display.display.displayId}")
-        return display.display.displayId
+        if (display == null) { reader?.close(); return -1 }
+        val id = display.display.displayId
+        displays[id] = display
+        if (reader != null) displayReaders[id] = reader
+        System.err.println("faraday-helper stage=create-virtual-display-ok displayId=$id width=$width height=$height densityDpi=$densityDpi flags=$usedFlags trusted=${usedFlags and OperatedDisplayFlags.TRUSTED != 0} surface=${if (reader == null) "app" else "helper"}")
+        applyDisplayMechanics(id)
+        scheduleKeepAwake(id)
+        return id
     }
 
     /**
@@ -277,7 +379,60 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         constructor.isAccessible = true
         return constructor.newInstance(context)
     }
+    private fun applyDisplayMechanics(displayId: Int) {
+        val windowingOk = runCatching {
+            val service = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)!!
+            service.javaClass.getMethod("setDisplayWindowingMode", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(service, displayId, DisplayMechanicsPolicy.WINDOWING_MODE_FULLSCREEN)
+        }.isSuccess
+        val imeOk = runCatching {
+            val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java).invoke(null, "window")
+            val stub = Class.forName("android.view.IWindowManager\$Stub")
+            val service = stub.getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)!!
+            service.javaClass.getMethod("setDisplayImePolicy", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(service, displayId, DisplayMechanicsPolicy.IME_POLICY_LOCAL)
+        }.isSuccess
+        System.err.println("faraday-helper stage=display-mechanics displayId=$displayId windowing=${if (windowingOk) "ok" else "fail"} ime=${if (imeOk) "ok" else "fail"}")
+    }
+
+    private fun scheduleKeepAwake(displayId: Int) {
+        val future = keepAwakeExecutor.scheduleAtFixedRate({
+            if (!DisplayMechanicsPolicy.shouldKeepAwake(displayId, displays.keys)) return@scheduleAtFixedRate
+            val ok = runCatching {
+                val manager = context.getSystemService(Context.POWER_SERVICE)!!
+                runCatching {
+                    manager.javaClass.getMethod("userActivity", Long::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                        .invoke(manager, SystemClock.uptimeMillis(), 0, 0)
+                }.getOrElse {
+                    manager.javaClass.getMethod("userActivity", Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                        .invoke(manager, SystemClock.uptimeMillis(), false)
+                }
+            }.isSuccess
+            if (keepAwakeLogged.add(displayId)) System.err.println("faraday-helper stage=keep-awake displayId=$displayId result=${if (ok) "ok" else "fail"}")
+        }, DisplayMechanicsPolicy.KEEP_AWAKE_INTERVAL_MS, DisplayMechanicsPolicy.KEEP_AWAKE_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        keepAwakeFutures.put(displayId, future)?.cancel(false)
+    }
+
+    private fun registerOrientationWatch() {
+        runCatching {
+            shellDisplayManager().registerDisplayListener(object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId !in displays.keys) return
+                    runCatching {
+                        val display = shellDisplayManager().getDisplay(displayId) ?: return@runCatching
+                        val mode = display.mode
+                        System.err.println("faraday-helper stage=display-orientation displayId=$displayId rotation=${display.rotation} width=${mode.physicalWidth} height=${mode.physicalHeight}")
+                    }
+                }
+            }, Handler(Looper.getMainLooper()))
+        }
+    }
+
     fun releaseVirtualDisplay(displayId: Int) {
+        keepAwakeFutures.remove(displayId)?.cancel(false)
+        keepAwakeLogged.remove(displayId)
         frameCache.invalidate(displayId)
         displays.remove(displayId)?.release()
         displayReaders.remove(displayId)?.close()
@@ -312,6 +467,23 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         if (!runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services", merged)) return false
         return runCommandSucceeded("settings", "put", "secure", "accessibility_enabled", "1")
     }
+    fun restartAccessibilityService(component: String): Boolean {
+        require(component == ShellPrivilegePolicy.accessibilityComponent)
+        val original = shellOutput("settings", "get", "secure", "enabled_accessibility_services")
+            .trim().takeUnless { it == "null" }.orEmpty()
+        if (!runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services",
+                withoutComponent(original, component))) return false
+        runCatching { Thread.sleep(600) }
+        val restored = runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services",
+            withComponent(original, component))
+        val accessibilityOn = restored && runCommandSucceeded("settings", "put", "secure", "accessibility_enabled", "1")
+        if (!accessibilityOn) runCommandSucceeded("settings", "put", "secure", "enabled_accessibility_services", original)
+        return accessibilityOn
+    }
+    // The shell grants the app the one permission it needs to turn wireless debugging back on after reboot; the app verifies it holds it.
+    fun prepareBootRestore(): Boolean = runCommandSucceeded("pm", "grant", appPackage,
+        "android.permission.WRITE_SECURE_SETTINGS")
+    fun setAppRestoreWish(enabled: Boolean): Boolean { appRestoreWish = enabled; return true }
     fun grantPermission(name: String): Boolean {
         require(ShellPrivilegePolicy.acceptsPermission(name))
         // A7 supplies symbolic capabilities only; it defines no Android permission mapping.
@@ -447,10 +619,66 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
             true
         }.getOrDefault(false)
     }
-    // S10 has not supplied its single-task lock yet. Keep both operations fail-closed until
-    // the caller can prove that lock is held; no ambient shell clipboard access is allowed.
-    fun getClipboardText(): String? = null
-    fun setClipboardText(text: String): Boolean { require(text.length <= 100_000); return false }
+    // One recipe run at a time is the lock; clips are marked sensitive so Android hides the preview popup.
+    fun getClipboardText(): String? {
+        return try {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return null
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        } catch (_: Exception) { null }
+    }
+    fun setClipboardText(text: String): Boolean {
+        if (text.length > 100_000) return false
+        return try {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+            clipboard.setPrimaryClip(SensitiveClipboard.clip(text))
+            true
+        } catch (_: Exception) { false }
+    }
+    fun movePackageTaskToDisplay(packageName: String, fromDisplayId: Int, toDisplayId: Int): Boolean {
+        if (!Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$").matches(packageName) ||
+            !ShellPrivilegePolicy.ownsDisplay(fromDisplayId, displays.keys) ||
+            (toDisplayId != 0 && !ShellPrivilegePolicy.ownsDisplay(toDisplayId, displays.keys))) return false
+        return runCatching {
+            val service = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)
+            // getTasks(maxNum, filterOnlyVisibleRecents, keepIntentExtra, displayId),
+            // with older Android versions exposing the first three parameters only.
+            val getters = service.javaClass.methods.filter { it.name == "getTasks" }
+            val getter = getters.firstOrNull { it.parameterTypes.size == 4 }
+                ?: getters.firstOrNull { it.parameterTypes.size == 3 } ?: return false
+            fun tasksOn(displayId: Int): List<*>? {
+                var intIndex = 0
+                val args = getter.parameterTypes.map { type -> when (type) {
+                    Int::class.javaPrimitiveType, Int::class.javaObjectType ->
+                        if (intIndex++ == 0) 100 else displayId
+                    Boolean::class.javaPrimitiveType, Boolean::class.javaObjectType -> false
+                    else -> null
+                } }.toTypedArray<Any?>()
+                return getter.invoke(service, *args) as? List<*>
+            }
+            fun taskDetails(item: Any?): Pair<Int, Int>? = item?.let { runCatching {
+                val cls = it.javaClass
+                cls.getField("taskId").getInt(it) to cls.getField("displayId").getInt(it)
+            }.getOrNull() }
+            fun belongsTo(item: Any?): Boolean = item != null && runCatching {
+                listOf("baseActivity", "topActivity").any { field ->
+                    (item.javaClass.getField(field).get(item) as? ComponentName)?.packageName == packageName
+                }
+            }.getOrDefault(false)
+
+            val sourceTasks = tasksOn(fromDisplayId) ?: return false
+            val sourceTask = sourceTasks.firstNotNullOfOrNull { item ->
+                val details = taskDetails(item)
+                if (details != null && details.second == fromDisplayId && belongsTo(item)) details.first else null
+            } ?: return false
+            service.javaClass.methods.first { it.name == "moveRootTaskToDisplay" && it.parameterTypes.size == 2 }
+                .invoke(service, sourceTask, toDisplayId)
+            val destinationTasks = tasksOn(toDisplayId) ?: return false
+            destinationTasks.any { item ->
+                val details = taskDetails(item)
+                details != null && details.second == toDisplayId && (details.first == sourceTask || belongsTo(item))
+            }
+        }.getOrDefault(false)
+    }
     private fun inputFallback(type: String, displayId: Int, data: Bundle): Boolean = when (type) {
         "key" -> runCommandSucceeded("input", "-d", "$displayId", "keyevent", "${data.getInt("keyCode")}")
         "tap" -> runCommandSucceeded("input", "-d", "$displayId", "tap", "${data.getFloat("x")}", "${data.getFloat("y")}")
@@ -462,6 +690,11 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         val p = ProcessBuilder(*args).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText().take(4096)
         if (p.waitFor() == 0) out.ifBlank { "ok" } else ""
+    } catch (_: Throwable) { "" }
+    private fun runLargeCommand(vararg args: String): String = try {
+        val p = ProcessBuilder(*args).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        if (p.waitFor() == 0) out.take(262144) else ""
     } catch (_: Throwable) { "" }
     private fun runCommandSucceeded(vararg args: String): Boolean = try {
         val p = ProcessBuilder(*args).redirectErrorStream(true).start()
@@ -477,6 +710,9 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
         @Volatile private var active: ShellPrivilegeBackend? = null
         fun releaseAll() {
             val backend = active ?: return
+            backend.keepAwakeFutures.values.forEach { it.cancel(false) }
+            backend.keepAwakeFutures.clear()
+            backend.keepAwakeLogged.clear()
             backend.displays.values.toList().forEach { runCatching { it.release() } }
             backend.displays.clear()
             backend.displayReaders.values.toList().forEach { runCatching { it.close() } }
@@ -484,5 +720,5 @@ internal class ShellPrivilegeBackend(private val context: Context, private val a
             backend.frameCache.clear()
         }
     }
-    init { active = this }
+    init { active = this; registerOrientationWatch() }
 }

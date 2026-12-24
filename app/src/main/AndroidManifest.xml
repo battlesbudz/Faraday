@@ -8,6 +8,8 @@
         </intent>
     </queries>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Recipe-door battery guard button opens unrestricted battery settings. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Brightness recipe: special app access, granted by Battles in system settings; checked at runtime. -->
@@ -33,6 +35,11 @@
     <!-- M2 workflow scheduling: exact alarms are optional and checked honestly at schedule time. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Decision 4 boot auto-restore: granted by the paired helper (shell)
+         so Faraday can turn wireless debugging back on after reboot.
+         Battles approved 2026-12-19/20. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
     <application
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -153,6 +160,17 @@
         <receiver android:name=".privilege.PairingCodeInputReceiver" android:exported="false" />
         <service android:name=".assistant.JarvisInteractionSessionService" android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <receiver android:name=".recipes.RecoveryAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin_recovery" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".recipes.RecoveryBurstService"
+            android:exported="false"
+            android:foregroundServiceType="camera" />
         <!-- M4: the internal browser's WebView host. Not exported: it is only
              launched from inside the app for browse_* tool tasks. -->
         <activity android:name=".actions.BrowserActivity" android:exported="false"

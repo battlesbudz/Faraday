@@ -361,6 +361,8 @@ internal fun VoiceCallScreen(
         title = { Text("Settings") },
         confirmButton = { TextButton(onClick = { onDismissSettings() }) { Text("Done") } },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            PermissionsSettingsSection()
+            androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
             AppControlPairingSection(
                 enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting,
                 recordDiagnostic = recordDiagnostic,
@@ -396,8 +398,11 @@ internal fun VoiceCallScreen(
             enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting,
             onDoorChanged = onRecipeDoorChanged,
         )
+        RecoverySettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         CapsuleSettingsSection()
+        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        UnlockCredentialSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         Text("Code projects", style = MaterialTheme.typography.titleMedium)
         Text(
@@ -474,7 +479,7 @@ internal fun VoiceCallScreen(
         var diagnosticsOpen by remember { mutableStateOf(false) }
         var diagnosticsSaveMessage by remember { mutableStateOf("") }
         TextButton(onClick = { diagnosticsOpen = !diagnosticsOpen }) {
-            Text(if (diagnosticsOpen) "Hide development diagnostics" else "Development diagnostics")
+            Text(if (diagnosticsOpen) "Hide diagnostics" else "Diagnostics")
         }
         if (diagnosticsOpen) {
             CallEvidenceExport(actions = callEvidenceActions, enabled = !chatSending && !runtimeArmed && !turnInFlight)

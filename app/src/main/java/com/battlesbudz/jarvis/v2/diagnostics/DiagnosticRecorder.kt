@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.diagnostics
 
 import android.content.SharedPreferences
 import org.json.JSONArray
+import com.battlesbudz.jarvis.v2.actions.SecretRedactor
 
 class DiagnosticRecorder(
     private val preferences: SharedPreferences,
@@ -33,23 +34,28 @@ class DiagnosticRecorder(
 
     /** Separate retention: timing chatter cannot evict or truncate the model input. */
     fun recordInferencePrompt(entry: String) = synchronized(entries) {
-        inferencePrompts.addLast("atMs=${System.currentTimeMillis()}\n$entry")
+        val safe = SecretRedactor.scrub(entry)
+        inferencePrompts.addLast("atMs=${System.currentTimeMillis()}\n$safe")
         while (inferencePrompts.size > 48) inferencePrompts.removeFirst()
         preferences.edit().putString("diagnostics_inference_prompts",
             JSONArray().also { array -> inferencePrompts.forEach(array::put) }.toString()).apply()
     }
 
     private fun recordActionEventLocked(entry: String) {
-        if (!isActionEvent(entry)) return
-        actionEvents.add("atMs=${System.currentTimeMillis()}\n${entry.take(700)}")
+        val safe = SecretRedactor.scrub(entry)
+        if (!isActionEvent(safe)) return
+        actionEvents.add("atMs=${System.currentTimeMillis()}\n${safe.take(700)}")
         while (actionEvents.size > MAX_ACTION_EVENTS) actionEvents.removeAt(0)
         val saved = JSONArray().also { array -> actionEvents.forEach(array::put) }
         preferences.edit().putString("diagnostics_action_events", saved.toString()).apply()
     }
 
     fun recordTurnEvidence(turn: String, category: String, entry: String) = synchronized(entries) {
-        recordActionEventLocked("$category $entry")
-        turnEvidence["$turn/$category"] = "turn=$turn $category atMs=${System.currentTimeMillis()}\n${entry.take(1500)}"
+        val safeTurn = SecretRedactor.scrub(turn)
+        val safeCategory = SecretRedactor.scrub(category)
+        val safeEntry = SecretRedactor.scrub(entry)
+        recordActionEventLocked("$safeCategory $safeEntry")
+        turnEvidence["$safeTurn/$safeCategory"] = "turn=$safeTurn $safeCategory atMs=${System.currentTimeMillis()}\n${safeEntry.take(1500)}"
         while (turnEvidence.keys.map { it.substringBefore('/') }.distinct().size > 32) {
             val oldest = turnEvidence.keys.first().substringBefore('/')
             turnEvidence.keys.removeAll { it.substringBefore('/') == oldest }
@@ -112,7 +118,7 @@ class DiagnosticRecorder(
      * snapshot of its most recent completed call. Null when the conversation
      * has no recorded call — never another conversation's call.
      */
-    fun snapshotForConversation(conversationId: String?): String? {
+    internal fun snapshotForConversation(conversationId: String?): String? {
         if (conversationId == null) return null
         if (isLiveCallFor(conversationId)) return snapshot()
         return synchronized(entries) { callArchive[conversationId] }
@@ -125,7 +131,7 @@ class DiagnosticRecorder(
     }
 
     /** Copy Diagnostics body for the open conversation: its call, or the plain no-call line. */
-    fun exportForConversation(conversationId: String?): String =
+    internal fun exportForConversation(conversationId: String?): String =
         snapshotForConversation(conversationId) ?: NO_CALL_RECORDED_MESSAGE
 
     fun restore(): List<String> {
@@ -202,7 +208,7 @@ class DiagnosticRecorder(
      */
     @Volatile var liveSection: (() -> String?)? = null
 
-    fun snapshot(): String {
+    internal fun snapshot(): String {
         val body = synchronized(entries) {
             "Running build: $buildLabel\n$sessionLabel\n\nExact Gemma prompt submissions (latest 48; includes drafts and retries):\n${inferencePrompts.joinToString("\n\n")}\n\nRetained turn evidence (up to 32 turns):\n${turnEvidence.values.joinToString("\n\n")}\n\nApp-control, tool and speaker events (whole session, up to $MAX_ACTION_EVENTS):\n${actionEvents.joinToString("\n\n")}\n\nTiming and recognition summaries:\n${summaries.joinToString("\n\n")}\n\nCall actions and turns:\n${important.joinToString("\n\n")}\n\nRecent audio events:\n" + entries.takeLast(256).joinToString("\n\n")
                 .ifBlank { "No runtime events in this session yet." }
@@ -210,11 +216,14 @@ class DiagnosticRecorder(
         val backendLines = EngineBackendLog.lines().ifEmpty { listOf("none recorded") }
         val backendSection = "Engine backend creations (latest 32):\n${backendLines.joinToString("\n")}"
         val section = runCatching { liveSection?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
-        return buildString {
+        return SecretRedactor.scrub(buildString {
             append(body).append("\n\n").append(backendSection)
             if (section != null) append("\n\n").append(section)
-        }
+        })
     }
+
+    // The share-safe twin of the internal raw snapshot.
+    fun redactedTraceExport(): String = TraceExport.traceExport(snapshot(), System.currentTimeMillis())
 
     /**
      * Structured twin of [snapshot] for the Save diagnostics export: the same
@@ -223,9 +232,9 @@ class DiagnosticRecorder(
      * text. The live section rides as its own field, exactly as the text
      * export appends it.
      */
-    fun snapshotJson(): org.json.JSONObject {
+    internal fun snapshotJson(): org.json.JSONObject {
         val section = runCatching { liveSection?.invoke() }.getOrNull()?.takeIf { it.isNotBlank() }
-        return synchronized(entries) {
+        val snapshot = synchronized(entries) {
             org.json.JSONObject().apply {
                 put("build", buildLabel)
                 put("generatedAtMs", System.currentTimeMillis())
@@ -240,6 +249,7 @@ class DiagnosticRecorder(
                 put("liveSection", section ?: org.json.JSONObject.NULL)
             }
         }
+        return org.json.JSONObject(SecretRedactor.scrub(snapshot.toString()))
     }
 
     fun recordPreviousProcessExit(context: android.content.Context) {
@@ -256,10 +266,11 @@ class DiagnosticRecorder(
                 android.app.ApplicationExitInfo.REASON_ANR -> "not_responding"
                 else -> "reason_${exit.reason}"
             }
-            preferences.edit().putLong("previous_process_exit_at", exit.timestamp)
-                .putString("previous_process_exit", "Previous Android process exit (not the current call): " +
+            val exitSummary = SecretRedactor.scrub("Previous Android process exit (not the current call): " +
                     "atMs=${exit.timestamp} reason=$reason status=${exit.status} " +
                     "pssKb=${exit.pss} rssKb=${exit.rss} description=${exit.description?.take(1000)}")
+            preferences.edit().putLong("previous_process_exit_at", exit.timestamp)
+                .putString("previous_process_exit", exitSummary)
                 .apply()
         }
     }
@@ -269,9 +280,10 @@ class DiagnosticRecorder(
     fun recordImportant(entry: String) = recordBounded(important, 192, "diagnostics_important", entry)
 
     private fun recordBounded(list: MutableList<String>, cap: Int, key: String, entry: String) {
+        val safe = SecretRedactor.scrub(entry)
         synchronized(entries) {
-            recordActionEventLocked(entry)
-            list.add("atMs=${System.currentTimeMillis()}\n${entry.take(1200)}")
+            recordActionEventLocked(safe)
+            list.add("atMs=${System.currentTimeMillis()}\n${safe.take(1200)}")
             while (list.size > cap) list.removeAt(0)
             val saved = JSONArray().also { array -> list.forEach(array::put) }
             preferences.edit().putString(key, saved.toString()).apply()
@@ -279,9 +291,10 @@ class DiagnosticRecorder(
     }
 
     fun record(entry: String) {
+        val safe = SecretRedactor.scrub(entry)
         synchronized(entries) {
-            recordActionEventLocked(entry)
-            entries.add("atMs=${System.currentTimeMillis()}\n${entry.take(1_200)}")
+            recordActionEventLocked(safe)
+            entries.add("atMs=${System.currentTimeMillis()}\n${safe.take(1_200)}")
             while (entries.size > 256) entries.removeAt(0)
             val persisted = JSONArray().also { array ->
                 entries.takeLast(256).forEach(array::put)

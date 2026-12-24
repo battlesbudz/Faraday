@@ -77,6 +77,9 @@ internal interface PrivilegeHelperBackend {
     fun createVirtualDisplay(name: String, width: Int, height: Int, densityDpi: Int): Int
     fun releaseVirtualDisplay(displayId: Int)
     fun enableAccessibilityService(component: String): Boolean
+    fun restartAccessibilityService(component: String): Boolean = false
+    fun prepareBootRestore(): Boolean = false
+    fun setAppRestoreWish(enabled: Boolean): Boolean = false
     fun grantPermission(permissionName: String): Boolean
     fun state(): String
     fun injectInput(displayId: Int, event: android.os.Bundle): Boolean = false
@@ -97,6 +100,12 @@ internal class PrivilegeHelperContract(private val backend: PrivilegeHelperBacke
         require(component == "com.battlesbudz.jarvis.v2/.actions.ScreenControlService")
         return backend.enableAccessibilityService(component)
     }
+    fun restartAccessibilityService(component: String): Boolean {
+        require(component == ShellPrivilegePolicy.accessibilityComponent)
+        return backend.restartAccessibilityService(component)
+    }
+    fun prepareBootRestore(): Boolean = backend.prepareBootRestore()
+    fun setAppRestoreWish(enabled: Boolean): Boolean = backend.setAppRestoreWish(enabled)
     fun grantPermission(permissionName: String): Boolean {
         require(permissionName in ALLOWED_PERMISSION_NAMES) { "Permission is outside the A7 allowlist." }
         return backend.grantPermission(permissionName)

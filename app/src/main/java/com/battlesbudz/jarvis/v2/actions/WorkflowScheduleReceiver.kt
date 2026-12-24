@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.battlesbudz.jarvis.v2.JarvisRuntime
+import com.battlesbudz.jarvis.v2.recipes.RecipeScheduleAlarm
 
 /**
  * M2 schedule receiver (D27/D63, T13).
@@ -36,13 +37,28 @@ class WorkflowScheduleReceiver : BroadcastReceiver() {
                     pending.finish()
                 }
             }
+            RecipeScheduleAlarm.ACTION_RECIPE_SCHEDULE_DUE -> {
+                val scheduleId = intent.getStringExtra(RecipeScheduleAlarm.EXTRA_SCHEDULE_ID) ?: return
+                val pending = goAsync()
+                try {
+                    JarvisRuntime.get(context).onRecipeScheduleAlarm(scheduleId) { pending.finish() }
+                } catch (_: Exception) {
+                    pending.finish()
+                }
+            }
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIMEZONE_CHANGED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_LOCALE_CHANGED -> {
                 val pending = goAsync()
                 try {
-                    rescheduleFromLedger(context)
+                    try { rescheduleFromLedger(context) } catch (_: Exception) {
+                        // Workflow recovery is retried the next time the app runs.
+                    }
+                    // Recipe schedules re-arm on the same events.
+                    try { JarvisRuntime.get(context).rearmRecipeSchedules() } catch (_: Exception) {
+                        // Recipe recovery is retried the next time the app runs.
+                    }
                 } catch (_: Exception) {
                     // A failed reschedule must not crash the broadcast; the
                     // runtime re-evaluates on its next launch.

@@ -7906,3 +7906,16 @@ push commands skipping Gemma; Gemma picks recipe+slots later through
 the same executor. play-music follows the proven v12 flow (deep-link
 search, first result row by bounds, "Play playlist" identity click, no
 trailing media Play).
+
+### Shell import and exact approval regression coverage
+
+Imported shell recipes retain class-C per-action approval and all existing
+execution fences. Recipe import and registry reads contain device-side
+throwables; the recipe door returns a safe 500 JSON response and records the
+failure class/message in diagnostics. The shell approval journal stores the
+exact command, timeout and irreversible-effect summary, and the approval card
+shows the exact command. JVM/Robolectric coverage was added for the device
+proof recipe, malformed shell inputs, door failure handling, executor approval,
+locking, mixed-action blocking, output redaction and ledger admission. These
+tests were not run in this workspace because it has no Gradle wrapper or
+installed Gradle executable. Physical-device verification remains outstanding.

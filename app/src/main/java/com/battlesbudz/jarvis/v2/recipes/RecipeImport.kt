@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.recipes
 
 import android.content.Context
 import org.json.JSONObject
+import com.battlesbudz.jarvis.v2.privilege.ShellCommandPolicy
 import java.io.File
 
 /** Validated import boundary for portable registry JSON recipe files. */
@@ -13,16 +14,19 @@ object RecipeImport {
         "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click",
         "click_text", "torch", "volume_step", "brightness", "go_home",
         "media_control", "write_audit", "open_thread", "focus_field",
-        "type_text", "send_message", "ui_click_xy_percent", "ui_click_identity", "click_if_present", "drag_element",
+        "type_text", "send_message", "sandbox_command", "swipe", "ui_click_xy_percent", "ui_click_identity", "ui_click_fab", "click_if_present", "drag_element",
         "set_timer", "set_alarm", "toast", "notification", "media_play_from_search",
-        "open_url", "take_picture", "swipe", "screenshot", "long_press_text",
+        "open_url", "take_picture", "screenshot", "long_press_text",
         "clipboard_write", "paste_clipboard", "dismiss_overlay", "probe_state",
-        "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll",
+        "node_action", "set_wheel", "global_action", "double_tap", "clear_text", "scroll",
         "press_key", "wait_for", "read_screen", "list_apps", "share_text", "calendar_event", "repeat_until",
-        "show_alarms", "dial", "compose_email", "create_note", "reminder",
+        "app_function_list", "list_users", "list_packages", "restart_app",
+        "show_alarms", "dial", "compose_email", "create_note", "reminder", "finish_display",
         "read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set",
         "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command",
         "ask_user", "handle_obstacle", "end_not_done",
+        "find_text", "list_elements", "extract_text", "dialog_state", "diagnose_screen", "get_location",
+        "shell_command",
     )
     private val uiTargets = setOf("spotify-first-result-row", "spotify-playlist-play-button", "spotify-playlist-deeplink")
 
@@ -50,7 +54,18 @@ object RecipeImport {
         val errors = mutableListOf<String>()
         parsed.steps.forEachIndexed { index, step ->
             if (step.type !in executableSteps) errors += "step $index: '${step.type}' is not supported by the import interpreter"
+            if (RecipeCoordinateSteps.isCoordinateStep(step)) errors += "step $index: recipe coordinate actions are not supported; recipes use identities only"
             when (step.type) {
+                "ui_click_xy_percent", "swipe", "gesture" -> errors += "step $index: coordinate-based UI actions are not supported"
+                "double_tap" -> if ((step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank() || step.fields.keys.any { it.endsWith("percent") })
+                    errors += "step $index: double_tap needs an exact text target; coordinate taps are not supported"
+                "scroll" -> if (step.fields.keys.any { it.endsWith("percent") }) errors += "step $index: coordinate-based scroll fallback is not supported"
+                "ui_click_fab" -> if (step.fields.keys != setOf("surface") ||
+                    !allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                    errors += "step $index: ui_click_fab needs only a valid surface package; percent fallback is not supported"
+                "ui_click_identity" -> if (step.fields.keys != setOf("surface", "content_description") ||
+                    step.fields["content_description"].isNullOrBlank() || !allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
+                    errors += "step $index: ui_click_identity needs a valid surface and content_description"
                 "repeat_until" -> {
                     val action = RecipeValidator.parseRepeatAction(step.fields["action"])
                     if (action == null) errors += "step $index: repeat_until action must be a single step object"
@@ -59,12 +74,29 @@ object RecipeImport {
                     if (step.fields["max_attempts"]?.toIntOrNull()?.let { it in 1..20 } != true)
                         errors += "step $index: repeat_until max_attempts must be an integer from 1 to 20"
                 }
+                "get_location" -> if (step.fields["value"] != "true")
+                    errors += "step $index: get_location accepts only true"
+                "finish_display" -> step.fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.forEach { packageName ->
+                    if (!RecipeFences.validPackageName(packageName)) errors += "step $index: finish_display keep_open has invalid package syntax"
+                }
                 "ui_click" -> if (step.fields["target"] !in uiTargets)
                     errors += "step $index: ui_click target must be one of ${uiTargets.sorted()}"
                 "wait_seconds" -> {
                     val seconds = (step.fields["value"] ?: step.fields["seconds"])?.toDoubleOrNull()
                     if (seconds == null || seconds < 0 || seconds > 30)
                         errors += "step $index: wait_seconds must be between 0 and 30"
+                }
+                "shell_command" -> {
+                    val command = step.fields["command"] ?: step.fields["value"]
+                    if (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)
+                        errors += "step $index: shell_command requires class C and required per-action approval"
+                    if (command.isNullOrBlank()) errors += "step $index: shell_command needs a non-blank command"
+                    else if (!Regex("\\{[a-z][a-z0-9_]*}").containsMatchIn(command) && ShellCommandPolicy.invalidReason(command, ShellCommandPolicy.DEFAULT_TIMEOUT_MS) != null)
+                        errors += "step $index: shell_command command is outside policy bounds"
+                    val timeout = step.fields["timeout_ms"]
+                    if (timeout != null && !timeout.matches(Regex("\\{[a-z][a-z0-9_]*}")) &&
+                        timeout.toIntOrNull()?.let { it in ShellCommandPolicy.MIN_TIMEOUT_MS..ShellCommandPolicy.MAX_TIMEOUT_MS } != true)
+                        errors += "step $index: shell_command timeout_ms is outside policy bounds"
                 }
                 "set_timer" -> {
                     val raw = step.fields["value"] ?: step.fields["seconds"]
@@ -137,11 +169,21 @@ object RecipeImport {
                 }
                 "clipboard_write" -> if (step.fields["text"] == null || step.fields["text"]!!.length > 10000) errors += "step $index: clipboard_write needs text up to 10000 characters"
                 "paste_clipboard", "dismiss_overlay", "probe_state" -> step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: ${step.type} surface has invalid package syntax" }
+                "app_function_list" -> if (!allowedPackageValue(parsed, step.fields["package"].orEmpty(), emptySet()))
+                    errors += "step $index: app_function_list needs a valid package or package input"
                 "launch_app" -> {
                     val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
                     if (!allowedPackageValue(parsed, value, emptySet(), friendlyNames = true))
                         errors += "step $index: launch_app value must be a friendly app name or valid package"
+                    step.fields["user"]?.let { if (!validIntegerSlotOrLiteral(parsed, it, 0, 999)) errors += "step $index: launch_app user must be an integer from 0 to 999" }
                 }
+                "restart_app" -> {
+                    val value = step.fields["value"] ?: step.fields["app"] ?: step.fields["package"].orEmpty()
+                    if (!allowedPackageValue(parsed, value, emptySet(), friendlyNames = true)) errors += "step $index: restart_app package must be a friendly app name or valid package"
+                    step.fields["user"]?.let { if (!validIntegerSlotOrLiteral(parsed, it, 0, 999)) errors += "step $index: restart_app user must be an integer from 0 to 999" }
+                }
+                "list_packages" -> step.fields["user"]?.let { if (!validIntegerSlotOrLiteral(parsed, it, 0, 999)) errors += "step $index: list_packages user must be an integer from 0 to 999" }
+                "list_users" -> Unit
                 "press_back" -> if (!allowedSurfaceValue(parsed, step.fields["surface"], emptySet()))
                     errors += "step $index: press_back surface has invalid package syntax"
                 "click_text" -> {
@@ -158,7 +200,7 @@ object RecipeImport {
                     val text = step.fields["text"]
                     if ((description.isNullOrBlank() && text.isNullOrBlank()) ||
                         (description != null && text != null) ||
-                        step.fields.keys.any { it !in setOf("surface", "content_description", "text") })
+                        step.fields.keys.any { it !in setOf("surface", "content_description", "text", "verify_text") })
                         errors += "step $index: click_if_present needs exactly one non-blank content_description or text"
                 }
                 "drag_element" -> {
@@ -183,6 +225,7 @@ object RecipeImport {
                     val action = step.fields["action"]
                     if (action !in actions) errors += "step $index: node_action unknown action '$action'"
                     if ((step.fields["text"] ?: step.fields["target_text"] ?: step.fields["view_id"]).isNullOrBlank()) errors += "step $index: node_action needs text, target_text, or view_id"
+                    if (step.fields["surface"].isNullOrBlank()) errors += "step $index: node_action needs a surface package"
                     if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed, it, emptySet()) } == true) errors += "step $index: node_action surface has invalid package syntax"
                     val numeric = when(action) { "set_progress" -> listOf("progress_value"); "move_window" -> listOf("x","y"); "set_selection" -> listOf("selection_start","selection_end"); else -> emptyList() }
                     numeric.forEach { k ->
@@ -193,8 +236,6 @@ object RecipeImport {
                     if (action == "set_text" && step.fields["text_value"] == null) errors += "step $index: node_action set_text needs text_value"
                 }
                 "set_wheel" -> {
-                    if (listOf("text", "target_text", "view_id").none { !step.fields[it].isNullOrBlank() })
-                        errors += "step $index: set_wheel needs text, target_text, or view_id"
                     step.fields["surface"]?.let { if (!allowedSurfaceValue(parsed, it, emptySet())) errors += "step $index: set_wheel surface has invalid package syntax" }
                     val raw = step.fields["value"]
                     val valid = if (raw != null && Regex("\\{[a-z][a-z0-9_]*}").matches(raw))
@@ -212,8 +253,25 @@ object RecipeImport {
                 }
                 "double_tap" -> if ((step.fields["text"] ?: step.fields["target_text"]).isNullOrBlank() && (step.fields["x_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true || step.fields["y_percent"]?.toDoubleOrNull()?.let { it in 0.0..100.0 } != true)) errors += "step $index: double_tap needs text or valid x_percent/y_percent"
                 "clear_text", "read_screen" -> if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: ${step.type} surface has invalid package syntax"
+                "find_text" -> {
+                    if (step.fields["text"].isNullOrBlank()) errors += "step $index: find_text needs non-blank text"
+                    if (step.fields["match"] != null && step.fields["match"] !in setOf("exact", "contains")) errors += "step $index: find_text match must be exact or contains"
+                    if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: find_text surface has invalid package syntax"
+                }
+                "list_elements" -> {
+                    val flags = setOf("clickable", "editable", "password", "focused", "checked", "selected", "scrollable", "long_clickable")
+                    if (step.fields["filter"] != null && step.fields["filter"] !in flags) errors += "step $index: list_elements filter is unsupported"
+                    if (step.fields["contains"] != null && step.fields["contains"].isNullOrBlank()) errors += "step $index: list_elements contains must be non-blank"
+                    if (step.fields["limit"] != null && !validIntegerSlotOrLiteral(parsed, step.fields["limit"], 1, 200)) errors += "step $index: list_elements limit must be an integer from 1 to 200"
+                    if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: list_elements surface has invalid package syntax"
+                }
+                "extract_text" -> {
+                    if (listOf("contains", "view_id_contains").any { step.fields[it] != null && step.fields[it].isNullOrBlank() }) errors += "step $index: extract_text filters must be non-blank"
+                    if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: extract_text surface has invalid package syntax"
+                }
+                "dialog_state", "diagnose_screen" -> if (step.fields["surface"]?.let { !allowedSurfaceValue(parsed,it,emptySet()) } == true) errors += "step $index: ${step.type} surface has invalid package syntax"
                 "scroll" -> if (step.fields["direction"] !in setOf("up","down","left","right")) errors += "step $index: scroll direction must be up/down/left/right"
-                "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous")) errors += "step $index: press_key key is unsupported"
+                "press_key" -> if (step.fields["key"] !in setOf("enter","backspace","delete","tab","escape","space","dpad_up","dpad_down","dpad_left","dpad_right","dpad_center","volume_up","volume_down","mute","media_play_pause","media_next","media_previous","ctrl_a","ctrl_c","ctrl_v","ctrl_x","ctrl_z")) errors += "step $index: press_key key is unsupported"
                 "wait_for" -> { val t=step.fields["text"]; val ms=step.fields["timeout_ms"]?.toLongOrNull(); if(t.isNullOrBlank() || ms==null || ms !in 0..30000) errors += "step $index: wait_for needs text and timeout_ms 0..30000" }
                 "share_text" -> { if(step.fields["text"].isNullOrBlank()) errors += "step $index: share_text needs non-blank text"; step.fields["package"]?.let { if(!allowedPackageValue(parsed,it,emptySet())) errors += "step $index: share_text package invalid"; if(it in RecipeFences.SEND_SURFACES && (parsed.recipeClass!=RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)) errors += "step $index: sharing to a messaging surface requires class C per-action approval" } }
                 "read_file", "write_file", "share_file" -> {
@@ -262,6 +320,19 @@ object RecipeImport {
                 "end_not_done" -> ControlVerbs.validateEndNotDone(step.fields["reason"])
                     .forEach { errors += "step $index: $it" }
                 "calendar_event" -> if(step.fields["title"].isNullOrBlank() || step.fields["begin_ms"]?.toLongOrNull()==null) errors += "step $index: calendar_event needs title and begin_ms"
+                "sandbox_command" -> {
+                    val command = step.fields["command"]
+                    if (command.isNullOrBlank() || command.length > 8000 || command.any { it == '\u0000' || (it.isISOControl() && it !in "\n\t") })
+                        errors += "step $index: sandbox_command needs a command of 1-8000 characters without control characters"
+                    if (step.fields.keys.any { it !in setOf("command", "timeout_ms") })
+                        errors += "step $index: sandbox_command has unknown fields"
+                    step.fields["timeout_ms"]?.let { raw ->
+                        if (!validIntegerSlotOrLiteral(parsed, raw, 1000, 600000))
+                            errors += "step $index: sandbox_command timeout_ms must be an integer from 1000 to 600000"
+                    }
+                    if (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)
+                        errors += "step $index: sandbox_command requires class C and required per-action approval"
+                }
                 "dial" -> if(step.fields["number"].isNullOrBlank() || !step.fields["number"].orEmpty().matches(Regex("[0-9+*#]+"))) errors += "step $index: dial number accepts only 0-9+*#"
                 "compose_email" -> if(listOf("to","subject","body").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: compose_email needs to, subject, or body"
                 "create_note" -> if(listOf("text","title").none { !step.fields[it].isNullOrBlank() }) errors += "step $index: create_note needs text or title"
@@ -288,6 +359,9 @@ object RecipeImport {
             val missing = requiredSendInputs - parsed.inputs.map { it.name }.toSet()
             if (missing.isNotEmpty()) errors += "send_message recipe is missing required inputs: ${missing.sorted()}"
         }
+        // A sandbox command and a phone message cannot share one approval boundary.
+        if (parsed.steps.any { it.type == "sandbox_command" } && parsed.steps.any { it.type == "send_message" })
+            errors += "sandbox_command and send_message cannot be mixed in one recipe"
         return if (errors.isEmpty()) Validation.Accepted(parsed) else Validation.Rejected(errors.distinct())
     }
 
@@ -353,9 +427,7 @@ class RecipeImportStore(context: Context) {
 
     @Synchronized fun importRecipe(jsonText: String): RecipeImportResult = try {
         importRecipeChecked(jsonText)
-    } catch (failure: Throwable) {
-        RecipeImportResult(errors = listOf("recipe import failed: ${failure.javaClass.simpleName}"))
-    }
+    } catch (_: Throwable) { RecipeImportResult(errors = listOf("could not import recipe")) }
 
     private fun importRecipeChecked(jsonText: String): RecipeImportResult {
         if (MacroDroidMacro.isMacroText(jsonText)) {
@@ -363,13 +435,14 @@ class RecipeImportStore(context: Context) {
                 is MacroDroidMacro.Result.Accepted -> result.recipe
                 is MacroDroidMacro.Result.Rejected -> return RecipeImportResult(errors = result.errors)
             }
-            return storeText(parsed, jsonText, "macro")
+            storeText(parsed, jsonText, "macro")
+        } else {
+            val recipe = when (val result = RecipeImport.validate(jsonText)) {
+                is RecipeImport.Validation.Accepted -> result.recipe
+                is RecipeImport.Validation.Rejected -> return RecipeImportResult(errors = result.errors)
+            }
+            storeText(recipe, jsonText, "json")
         }
-        val recipe = when (val result = RecipeImport.validate(jsonText)) {
-            is RecipeImport.Validation.Accepted -> result.recipe
-            is RecipeImport.Validation.Rejected -> return RecipeImportResult(errors = result.errors)
-        }
-        return storeText(recipe, jsonText, "json")
     }
 
     private fun storeText(recipe: Recipe, text: String, extension: String): RecipeImportResult {

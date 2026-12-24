@@ -27,7 +27,9 @@ import java.util.concurrent.TimeUnit
  */
 class SandboxRunner(
     private val context: Context,
-    private val manager: SandboxManager
+    private val manager: SandboxManager,
+    private val phoneBridgeHandler: SandboxPhoneBridgeHandler? = null,
+    private val diagnostics: (String) -> Unit = {}
 ) {
 
     data class RunResult(
@@ -59,6 +61,17 @@ class SandboxRunner(
                 error = "Sandbox is not installed. Install it from the sandbox settings first."
             )
         }
+        var bridge: SandboxPhoneBridgeSession? = null
+        try {
+            val handler = phoneBridgeHandler
+            if (handler != null && SandboxSettings.phoneBridgeEnabled(context)) {
+                bridge = runCatching {
+                    SandboxPhoneBridgeSession.start(store.workspaceDir, handler, diagnostics)
+                }.getOrNull()
+            }
+            val runScript = bridge?.let {
+                "export PATH=${it.guestBinDir}:\$PATH\n$script"
+            } ?: script
         val timeout = timeoutMs.coerceIn(1L, MAX_TIMEOUT_MS)
         val ring = SandboxRingBuffer()
         val exited = CountDownLatch(1)
@@ -75,7 +88,7 @@ class SandboxRunner(
                 .withNetworkDisabled(!SandboxSettings.networkEnabled(context))
             val command = UserlandRootfs.commandExec(
                 context, opts,
-                listOf("/bin/sh", "-c", script),
+                listOf("/bin/sh", "-c", runScript),
                 listOf("${store.workspaceDir.absolutePath}:/workspace"),
                 "/workspace",
                 "sandbox-run"
@@ -141,6 +154,9 @@ class SandboxRunner(
         )
         store.recordRun(result.exitCode, result.timedOut, result.durationMs)
         return result
+        } finally {
+            runCatching { bridge?.stop() }
+        }
     }
 
     companion object {
