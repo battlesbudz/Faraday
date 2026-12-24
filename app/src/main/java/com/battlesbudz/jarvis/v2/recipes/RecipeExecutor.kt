@@ -980,6 +980,7 @@ class RecipeExecutor(
                         ClipboardWriteResult.FAILED -> RecipeOutcome.Failed("Clipboard write failed.")
                     }
                 }
+                else -> error("Unexpected imported step type: ${step.type}")
     })
     private suspend fun dispatchImportedGroup2(
         recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
@@ -1339,6 +1340,7 @@ class RecipeExecutor(
                 "torch" -> flashlight(mapOf("state" to (fields["state"] ?: fields["value"]).orEmpty()))
                 "volume_step" -> volumeStep(mapOf("direction" to (fields["direction"] ?: fields["value"]).orEmpty()))
                 "brightness" -> brightness(mapOf("level" to (fields["level"] ?: fields["value"]).orEmpty()))
+                else -> error("Unexpected imported step type: ${step.type}")
     })
     private suspend fun dispatchImportedGroup3(
         recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
@@ -1676,6 +1678,7 @@ class RecipeExecutor(
                 "compose_email" -> { val address=java.net.URLEncoder.encode(fields["to"].orEmpty(), "UTF-8").replace("+", "%20"); val uri="mailto:$address"; val extras=mapOf("android.intent.extra.SUBJECT" to fields["subject"].orEmpty(),"android.intent.extra.TEXT" to fields["body"].orEmpty()); if(device.sendIntent("android.intent.action.SENDTO",uri,null,extras,0)) RecipeOutcome.DispatchedUnverified("Email composer opened; message not sent.") else RecipeOutcome.Failed("Email compose intent rejected.") }
                 "create_note" -> { val pkg=fields["package"]; if(pkg!=null && !RecipeFences.validPackageName(pkg)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("create_note package has invalid package syntax.")); val text=listOfNotNull(fields["title"],fields["text"]).joinToString("\n"); val native=android.os.Build.VERSION.SDK_INT>=34 && device.sendIntent("android.intent.action.CREATE_NOTE",null,pkg,mapOf("android.intent.extra.TEXT" to text),0); val ok=native || (pkg!=null && device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0)); if(ok) RecipeOutcome.DispatchedUnverified("Note intent dispatched.") else RecipeOutcome.Failed("No supported note intent route; ACTION_CREATE_NOTE requires API 34 or a pinned notes package fallback.") }
                 "reminder" -> { val due=fields["due_ms"]?.toLongOrNull() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("No reminder scheduler/receiver substrate exists in this directory; due_ms is required for calendar fallback.")); val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,mapOf("title" to fields["text"].orEmpty(),"beginTime" to "\u00014:$due"),0); if(ok) RecipeOutcome.DispatchedUnverified("Reminder represented as a calendar event because no reminder substrate exists.") else RecipeOutcome.Failed("Calendar fallback for reminder was rejected.") }
+                else -> error("Unexpected imported step type: ${step.type}")
     })
 
     private fun finish(outcome: RecipeOutcome): RecipeRunResult {
