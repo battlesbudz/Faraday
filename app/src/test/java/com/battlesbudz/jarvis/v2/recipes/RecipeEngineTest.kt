@@ -970,7 +970,7 @@ class RecipeEngineTest {
         val mixedResult = RecipeExecutor(FakeDevice(), gate, sleeper = {}, registry = listOf(mixed))
             .run(mixed.name, mapOf("dedupe_key" to "mixed-test"))
         assertTrue(mixedResult.outcome is RecipeOutcome.Blocked)
-        assertTrue((mixedResult.outcome as RecipeOutcome.Blocked).message.contains("combining"))
+        assertTrue((mixedResult.outcome as RecipeOutcome.Blocked).message.contains("cannot be mixed"))
     }
 
     @Test fun setWheelTwoUnlabeledWheelsFailAmbiguous() = runBlocking {

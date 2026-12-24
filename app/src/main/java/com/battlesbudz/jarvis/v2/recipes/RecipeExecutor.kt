@@ -346,7 +346,10 @@ class RecipeExecutor(
                 return false
             }
             val after = device.observe()
-            val expectedSeen = expectedText?.let { expected -> after?.nodes?.any { RecipeIdentity.name(it)?.contains(expected, true) == true } } == true
+            val expectedSeen = expectedText?.let { expected -> after?.nodes?.any { observed ->
+                ranked.none { candidate -> RecipeIdentity.same(candidate.node, observed) } &&
+                    RecipeIdentity.name(observed)?.contains(expected, true) == true
+            } } == true
             val changed = after != null && after.foregroundPackage == surface && after.fingerprint != before.fingerprint
             val verified = after?.foregroundPackage == surface && (if (expectedText != null) expectedSeen else changed)
             log("imported_step=$index selector_trial trial=${position + 1} verification=${if (verified) "passed" else "failed"} fingerprint_changed=$changed expected_text=${expectedText?.take(48) ?: "none"}")
@@ -1760,6 +1763,34 @@ class RecipeExecutor(
                 }
             }
             val irreversible = IrreversibleActionDetector.irreversibleReason(step.type, fields)
+            // Report identity failures before the irreversible-action gate. This is read-only;
+            // a unique destructive target still reaches the gate and requires class-C approval.
+            if (irreversible != null && step.type == "ui_click_identity") {
+                val surface = fields["surface"].orEmpty()
+                val desc = fields["content_description"].orEmpty()
+                val observation = device.observe()
+                if (observation?.foregroundPackage != surface)
+                    return RecipeOutcome.Failed("The selected app is not in the foreground.")
+                val matches = observation.nodes.filter {
+                    it.contentDescription == desc || (it.contentDescription == null && it.text == desc)
+                }
+                if (matches.count { it.visibleToUser && it.visibilityReason == null } > 1)
+                    return RecipeOutcome.Failed("The control could not be identified uniquely.")
+            }
+            if (irreversible != null && step.type == "node_action") {
+                val surface = fields["surface"].orEmpty()
+                val target = fields["text"] ?: fields["target_text"]
+                val view = fields["view_id"]
+                val observation = device.observe()
+                if (observation?.foregroundPackage != surface)
+                    return RecipeOutcome.Failed("node_action surface is not foreground.")
+                val matches = observation.nodes.filter {
+                    (target == null || it.text == target || it.contentDescription == target || it.descendantLabel == target) &&
+                        (view == null || it.viewId == view) && it.visibleToUser && it.visibilityReason == null
+                }
+                if (matches.size > 1)
+                    return RecipeOutcome.Failed("The selected control could not be identified uniquely.")
+            }
             if (irreversible != null && !(recipe.recipeClass == RecipeClass.C && recipe.approvalRequired && recipe.approvalPerAction))
                 return RecipeOutcome.Blocked("This step could be irreversible (${irreversible}); it needs your exact per-action approval. Nothing ran.")
             val outcome = try {
