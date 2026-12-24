@@ -655,94 +655,30 @@ class RecipeExecutor(
         return "Could not reach the required ${start.expected} screen after $tries verified recovery attempt(s)."
     }
 
-    private fun finish(outcome: RecipeOutcome): RecipeRunResult {
-        if (contentOutcome) log("outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
-        else log("outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
-        return RecipeRunResult(outcome, evidence.toList())
-    }
-
-    /** Imported recipes are data interpreted through the same narrow device API.
-     * A class-C send delegates the complete proven composite so approval,
-     * dedupe and post-approval re-verification stay one indivisible path. */
-    private suspend fun executeImported(
-        recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
-    ): RecipeOutcome {
-        if (recipe.steps.any { it.type in setOf("sandbox_command", "shell_command") } && recipe.steps.any { it.type == "send_message" })
-            return RecipeOutcome.Blocked("Command steps and send_message cannot be mixed in one recipe; nothing ran.")
-        if (recipe.steps.any { it.type == "send_message" } &&
-            recipe.steps.none { it.type in setOf("ask_user", "handle_obstacle", "end_not_done") })
-            return sendMessage(recipe, values + derived)
+    private class ImportedDispatchState(val slots: MutableMap<String, String>) {
         val sandboxSummaries = mutableListOf<String>()
         var readbackVerified = false
         var terminalFileOutcome: RecipeOutcome? = null
         var finishDisplayVerifiedMessage: String? = null
         var expectedClipboardText: String? = null
-        val slots = (values + derived).toMutableMap()
         var lastVerifiedMessage: String? = null
         fun expand(value: String): String = Regex("\\{([a-z][a-z0-9_]*)\\}")
             .replace(value) { slots[it.groupValues[1]] ?: "" }
-        for ((index, step) in recipe.steps.withIndex()) {
-            val fields = step.fields.mapValues { expand(it.value) }
-            when (step.type) {
-                "ask_user" -> {
-                    val question = fields["question"].orEmpty()
-                    val options = fields["options"]
-                    if (!ControlVerbs.validText(question))
-                        return RecipeOutcome.Blocked("ask_user question must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
-                    if (options != null && !ControlVerbs.validText(options))
-                        return RecipeOutcome.Blocked("ask_user options must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
-                    log("imported_step=$index ask_user question_length=${question.length}")
-                    val handler = producerHandler ?: return RecipeOutcome.Blocked(ControlVerbs.askUserMessage(question, options))
-                    val answer = handler.ask(producerRunKey, conversationId(), question, ControlVerbs.optionButtons(options))
-                        ?: return RecipeOutcome.Declined("You stopped this recipe while it was waiting for an answer.")
-                    slots["answer"] = answer
-                    sensitiveEvidenceValues += answer
-                    log("imported_step=$index ask_user resumed answer_length=${answer.length}")
-                    continue
-                }
-                "handle_obstacle" -> {
-                    val obstacle = fields["obstacle"].orEmpty()
-                    val strategy = fields["strategy"].orEmpty()
-                    if (!ControlVerbs.validText(obstacle))
-                        return RecipeOutcome.Blocked("handle_obstacle obstacle must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
-                    if (!ControlVerbs.validStrategy(strategy))
-                        return RecipeOutcome.Blocked("handle_obstacle strategy must be ask_user, hand_to_user, or end_not_done.")
-                    log("imported_step=$index handle_obstacle strategy=$strategy obstacle_length=${obstacle.length}")
-                    if (strategy == "end_not_done") return RecipeOutcome.Failed(ControlVerbs.handleObstacleMessage(obstacle, strategy))
-                    if (producerHandler == null) return RecipeOutcome.Blocked(ControlVerbs.handleObstacleMessage(obstacle, strategy))
-                    if (strategy == "ask_user") {
-                        val answer = producerHandler.ask(producerRunKey, conversationId(),
-                            ControlVerbs.handleObstacleMessage(obstacle, strategy), emptyList())
-                            ?: return RecipeOutcome.Declined("You stopped this recipe while it was waiting for an answer.")
-                        slots["answer"] = answer
-                        sensitiveEvidenceValues += answer
-                        log("imported_step=$index handle_obstacle resumed answer_length=${answer.length}")
-                    } else {
-                        val outcome = producerHandler.handOver(producerRunKey, conversationId(),
-                            com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Decision,
-                            ControlVerbs.handleObstacleMessage(obstacle, strategy))
-                        if (outcome == com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Cancelled)
-                            return RecipeOutcome.Declined("You stopped this recipe while it was handed over.")
-                        log("imported_step=$index handle_obstacle handed_back")
-                    }
-                    continue
-                }
-                "end_not_done" -> {
-                    val reason = fields["reason"].orEmpty()
-                    if (!ControlVerbs.validText(reason))
-                        return RecipeOutcome.Blocked("end_not_done reason must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
-                    log("imported_step=$index end_not_done reason_length=${reason.length}")
-                    return RecipeOutcome.Failed(ControlVerbs.endNotDoneMessage(reason))
-                }
-            }
-            val irreversible = IrreversibleActionDetector.irreversibleReason(step.type, fields)
-            if (irreversible != null && !(recipe.recipeClass == RecipeClass.C && recipe.approvalRequired && recipe.approvalPerAction))
-                return RecipeOutcome.Blocked("This step could be irreversible (${irreversible}); it needs your exact per-action approval. Nothing ran.")
-            val outcome = try { when (step.type) {
+    }
+
+    private sealed interface ImportedStepDispatch {
+        data class Terminal(val outcome: RecipeOutcome) : ImportedStepDispatch
+        data class Outcome(val outcome: RecipeOutcome) : ImportedStepDispatch
+    }
+
+    private suspend fun dispatchImportedGroup1(
+        recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
+        step: RecipeStep, fields: Map<String, String>, index: Int, state: ImportedDispatchState,
+    ): ImportedStepDispatch = ImportedStepDispatch.Outcome(when (step.type) {
                 "web_capture" -> {
                     val errors = WebVerbs.validateCapture(fields)
                     val url = fields["url"].orEmpty()
-                    if (errors.isNotEmpty() || WebVerbs.hostOf(url) == null) return RecipeOutcome.Blocked("web_capture ${errors.joinToString().ifBlank { "url is invalid" }}")
+                    if (errors.isNotEmpty() || WebVerbs.hostOf(url) == null) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_capture ${errors.joinToString().ifBlank { "url is invalid" }}"))
                     val result = device.webCapture(url)
                     log("imported_step=$index web_capture host=${WebVerbs.hostOf(url)} ok=${result.ok} message_length=${result.message.length}")
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
@@ -750,26 +686,26 @@ class RecipeExecutor(
                 "web_evaluate_js" -> {
                     val errors = WebVerbs.validateEvaluate(fields)
                     val url = fields["url"].orEmpty(); val script = fields["script"].orEmpty()
-                    if (errors.isNotEmpty() || WebVerbs.hostOf(url) == null) return RecipeOutcome.Blocked("web_evaluate_js ${errors.joinToString().ifBlank { "url is invalid" }}")
+                    if (errors.isNotEmpty() || WebVerbs.hostOf(url) == null) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_evaluate_js ${errors.joinToString().ifBlank { "url is invalid" }}"))
                     if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
-                        return RecipeOutcome.Blocked("web_evaluate_js requires class C per-action approval.")
-                    val gate = approvals ?: return RecipeOutcome.Blocked("web_evaluate_js needs an exact approval gate.")
-                    if (!gate.awaitApproval(recipe, slots + mapOf("web_url" to url, "web_script" to script)))
-                        return RecipeOutcome.Declined("You declined web_evaluate_js.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_evaluate_js requires class C per-action approval."))
+                    val gate = approvals ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_evaluate_js needs an exact approval gate."))
+                    if (!gate.awaitApproval(recipe, state.slots + mapOf("web_url" to url, "web_script" to script)))
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined web_evaluate_js."))
                     val result = device.webEvaluateJs(url, script)
                     log("imported_step=$index web_evaluate_js host=${WebVerbs.hostOf(url)} script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                 }
                 "web_site_mode" -> {
                     val errors = WebVerbs.validateSiteMode(fields)
-                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_site_mode ${errors.joinToString()}")
+                    if (errors.isNotEmpty()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_mode ${errors.joinToString()}"))
                     val action = fields["action"].orEmpty(); val host = fields["host"].orEmpty().lowercase()
                     if (action == "set") {
                         if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
-                            return RecipeOutcome.Blocked("web_site_mode requires class C per-action approval.")
-                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_mode needs an exact approval gate.")
-                        if (!gate.awaitApproval(recipe, slots + mapOf("site_host" to host, "site_mode" to fields["mode"].orEmpty())))
-                            return RecipeOutcome.Declined("You declined web_site_mode.")
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_mode requires class C per-action approval."))
+                        val gate = approvals ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_mode needs an exact approval gate."))
+                        if (!gate.awaitApproval(recipe, state.slots + mapOf("site_host" to host, "site_mode" to fields["mode"].orEmpty())))
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined web_site_mode."))
                     }
                     val result = device.webSiteMode(fields)
                     log("imported_step=$index web_site_mode action=$action host=$host${if (action == "set") " mode=${fields["mode"]}" else ""} ok=${result.ok}")
@@ -777,7 +713,7 @@ class RecipeExecutor(
                 }
                 "web_script" -> {
                     val errors = WebScripts.validateScript(fields)
-                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_script ${errors.joinToString()}")
+                    if (errors.isNotEmpty()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_script ${errors.joinToString()}"))
                     val action = fields["action"].orEmpty(); val name = fields["name"].orEmpty()
                     if (action == "list") {
                         val result = device.webScript(fields)
@@ -785,41 +721,41 @@ class RecipeExecutor(
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                     } else {
                         if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
-                            return RecipeOutcome.Blocked("web_script requires class C per-action approval.")
-                        val gate = approvals ?: return RecipeOutcome.Blocked("web_script needs an exact approval gate.")
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_script requires class C per-action approval."))
+                        val gate = approvals ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_script needs an exact approval gate."))
                         when (action) {
                             "save" -> {
                                 val script = fields["script"].orEmpty()
-                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_script" to script)))
-                                    return RecipeOutcome.Declined("You declined web_script.")
+                                if (!gate.awaitApproval(recipe, state.slots + mapOf("script_name" to name, "web_script" to script)))
+                                    return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined web_script."))
                                 val result = device.webScript(fields)
                                 log("imported_step=$index web_script action=save name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
                                 if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                             }
                             "delete" -> {
-                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name))) return RecipeOutcome.Declined("You declined web_script.")
+                                if (!gate.awaitApproval(recipe, state.slots + mapOf("script_name" to name))) return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined web_script."))
                                 val result = device.webScript(fields)
                                 log("imported_step=$index web_script action=delete name=$name ok=${result.ok} message_length=${result.message.length}")
                                 if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                             }
                             "run" -> {
                                 val url = fields["url"].orEmpty()
-                                val script = device.webScriptLoad(name) ?: return RecipeOutcome.Failed("No saved script named $name.")
+                                val script = device.webScriptLoad(name) ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("No saved script named $name."))
                                 val refusal = device.webModeRefusal(url)
-                                if (refusal != null) return RecipeOutcome.Failed(refusal)
-                                if (!gate.awaitApproval(recipe, slots + mapOf("script_name" to name, "web_url" to url, "web_script" to script)))
-                                    return RecipeOutcome.Declined("You declined web_script.")
+                                if (refusal != null) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(refusal))
+                                if (!gate.awaitApproval(recipe, state.slots + mapOf("script_name" to name, "web_url" to url, "web_script" to script)))
+                                    return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined web_script."))
                                 val result = device.webEvaluateJs(url, script)
                                 log("imported_step=$index web_script action=run name=$name script_length=${script.length} ok=${result.ok} message_length=${result.message.length}")
                                 if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                             }
-                            else -> return RecipeOutcome.Blocked("web_script action is invalid.")
+                            else -> return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_script action is invalid."))
                         }
                     }
                 }
                 "web_site_command" -> {
                     val errors = WebScripts.validateSiteCommand(fields)
-                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("web_site_command ${errors.joinToString()}")
+                    if (errors.isNotEmpty()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_command ${errors.joinToString()}"))
                     val action = fields["action"].orEmpty(); val host = fields["host"].orEmpty().lowercase(); val name = fields["name"].orEmpty()
                     if (action == "list") {
                         val result = device.webSiteCommand(fields)
@@ -827,44 +763,44 @@ class RecipeExecutor(
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                     } else if (action == "add" || action == "remove") {
                         if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
-                            return RecipeOutcome.Blocked("web_site_command requires class C per-action approval.")
-                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_command needs an exact approval gate.")
-                        val approvalValues = if (action == "add") slots + mapOf("site_host" to host, "site_command" to name,
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_command requires class C per-action approval."))
+                        val gate = approvals ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_command needs an exact approval gate."))
+                        val approvalValues = if (action == "add") state.slots + mapOf("site_host" to host, "site_command" to name,
                             "site_command_kind" to fields["kind"].orEmpty(), "site_command_target" to fields["target"].orEmpty())
-                            else slots + mapOf("site_host" to host, "site_command" to name)
-                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("You declined web_site_command.")
+                            else state.slots + mapOf("site_host" to host, "site_command" to name)
+                        if (!gate.awaitApproval(recipe, approvalValues)) return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined web_site_command."))
                         val result = device.webSiteCommand(fields)
                         log("imported_step=$index web_site_command action=$action host=$host name=$name kind=${fields["kind"] ?: "-"} ok=${result.ok} message_length=${result.message.length}")
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                     } else if (action == "run") {
-                        val command = device.webSiteCommandLookup(host, name) ?: return RecipeOutcome.Failed("No site command $name for $host.")
+                        val command = device.webSiteCommandLookup(host, name) ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("No site command $name for $host."))
                         val url: String
                         val script: String?
                         if (command.kind == "script") {
                             url = fields["url"].orEmpty()
-                            if (url.isBlank() || WebVerbs.hostOf(url) != host) return RecipeOutcome.Blocked("web_site_command script run URL host must match $host.")
-                            script = device.webScriptLoad(command.target) ?: return RecipeOutcome.Failed("No saved script named ${command.target}.")
-                            device.webModeRefusal(url)?.let { return RecipeOutcome.Failed(it) }
+                            if (url.isBlank() || WebVerbs.hostOf(url) != host) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_command script run URL host must match $host."))
+                            script = device.webScriptLoad(command.target) ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("No saved script named ${command.target}."))
+                            device.webModeRefusal(url)?.let { return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(it)) }
                         } else {
                             url = command.target
                             script = null
-                            device.webModeRefusal(url)?.let { return RecipeOutcome.Failed(it) }
+                            device.webModeRefusal(url)?.let { return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(it)) }
                         }
                         if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
-                            return RecipeOutcome.Blocked("web_site_command requires class C per-action approval.")
-                        val gate = approvals ?: return RecipeOutcome.Blocked("web_site_command needs an exact approval gate.")
-                        val approvalValues = slots + mapOf("site_host" to host, "site_command" to name,
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_command requires class C per-action approval."))
+                        val gate = approvals ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_command needs an exact approval gate."))
+                        val approvalValues = state.slots + mapOf("site_host" to host, "site_command" to name,
                             "site_command_kind" to command.kind, "site_command_target" to command.target) +
                             (if (script == null) emptyMap() else mapOf("web_url" to url, "web_script" to script))
-                        if (!gate.awaitApproval(recipe, approvalValues)) return RecipeOutcome.Declined("You declined web_site_command.")
+                        if (!gate.awaitApproval(recipe, approvalValues)) return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined web_site_command."))
                         val result = if (script == null) device.webCapture(url) else device.webEvaluateJs(url, script)
                         log("imported_step=$index web_site_command action=run host=$host name=$name kind=${command.kind} ok=${result.ok} message_length=${result.message.length}${if (script == null) "" else " script_length=${script.length}"}")
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
-                    } else return RecipeOutcome.Blocked("web_site_command action is invalid.")
+                    } else return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("web_site_command action is invalid."))
                 }
                 "read_file" -> {
                     val path = fields["path"].orEmpty()
-                    if (path.isBlank()) return RecipeOutcome.Blocked("read_file needs a path.")
+                    if (path.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("read_file needs a path."))
                     val result = device.readWorkspaceFile(path)
                     contentOutcome = true
                     log("imported_step=$index read_file path=$path ok=${result.ok} message_length=${result.message.length}")
@@ -872,7 +808,7 @@ class RecipeExecutor(
                 }
                 "search_files" -> {
                     val query = fields["query"].orEmpty()
-                    if (query.isBlank()) return RecipeOutcome.Blocked("search_files needs a query.")
+                    if (query.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("search_files needs a query."))
                     val result = device.searchWorkspaceFiles(query, fields["path"])
                     contentOutcome = true
                     log("imported_step=$index search_files query_length=${query.length} ok=${result.ok}")
@@ -882,7 +818,7 @@ class RecipeExecutor(
                     val script = fields["script"].orEmpty()
                     val input = fields["input"]
                     val errors = BundledScripts.validate(script, input)
-                    if (errors.isNotEmpty()) return RecipeOutcome.Blocked("run_bundled_script ${errors.joinToString()}")
+                    if (errors.isNotEmpty()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("run_bundled_script ${errors.joinToString()}"))
                     val result = BundledScripts.run(script, input)
                     log("imported_step=$index run_bundled_script script=$script input_length=${input.orEmpty().length} ok=${result.ok}")
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
@@ -896,9 +832,9 @@ class RecipeExecutor(
                 }
                 "write_file", "share_file", "settings_set", "profile_edit", "spawn_agent" -> {
                     if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction)
-                        return RecipeOutcome.Blocked("${step.type} requires class C per-action approval.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("${step.type} requires class C per-action approval."))
                     val spawnParsed = if (step.type == "spawn_agent") SpawnAgentVerb.parse(fields) ?:
-                        return RecipeOutcome.Blocked("spawn_agent fields are invalid.") else null
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("spawn_agent fields are invalid.")) else null
                     val approvalValues = when (step.type) {
                         "write_file" -> mapOf("write_path" to fields["path"].orEmpty(), "write_text" to fields["text"].orEmpty(), "write_append" to ((fields["append"]?.toBooleanStrictOrNull() ?: false).toString()))
                         "share_file" -> mapOf("share_path" to fields["path"].orEmpty(), "share_package" to fields["package"].orEmpty())
@@ -915,44 +851,44 @@ class RecipeExecutor(
                     if (step.type == "profile_edit") {
                         val field = fields["field"].orEmpty(); val value = fields["value"]
                         if (value == null || ProfileStore.validate(field, value).isNotEmpty() || field !in ProfileStore.FIELDS)
-                            return RecipeOutcome.Blocked("profile_edit field or value is invalid.")
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("profile_edit field or value is invalid."))
                     }
-                    val gate = approvals ?: return RecipeOutcome.Blocked("${step.type} needs an exact approval gate.")
-                    if (!gate.awaitApproval(recipe, slots + approvalValues)) return RecipeOutcome.Declined("You declined ${step.type}.")
+                    val gate = approvals ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("${step.type} needs an exact approval gate."))
+                    if (!gate.awaitApproval(recipe, state.slots + approvalValues)) return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined ${step.type}."))
                     if (step.type == "spawn_agent") {
                         val result = device.spawnAgent(fields)
                         log("imported_step=$index spawn_agent title_length=${spawnParsed!!.title.length} task_length=${spawnParsed.task.length} max_tool_calls=${spawnParsed.maxToolCalls} max_wall_minutes=${spawnParsed.maxWallMs / 60_000L} tool_groups=${spawnParsed.toolGroups.size} ok=${result.ok}")
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                     } else if (step.type == "profile_edit") {
-                        val field = fields["field"].orEmpty(); val value = fields["value"] ?: return RecipeOutcome.Blocked("profile_edit needs a value.")
+                        val field = fields["field"].orEmpty(); val value = fields["value"] ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("profile_edit needs a value."))
                         val result = device.editProfile(field, value)
                         log("imported_step=$index profile_edit field=$field value_length=${value.length} ok=${result.ok}")
                         if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                     } else {
                     when (step.type) {
                         "write_file" -> {
-                            val path = fields["path"].orEmpty(); val text = fields["text"] ?: return RecipeOutcome.Blocked("write_file needs text.")
+                            val path = fields["path"].orEmpty(); val text = fields["text"] ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("write_file needs text."))
                             val result = device.writeWorkspaceFile(path, text, fields["append"]?.toBooleanStrictOrNull() ?: false)
                             log("imported_step=$index write_file path=$path ok=${result.ok}")
                             if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                         }
                         "share_file" -> {
                             val path = fields["path"].orEmpty(); val pkg = fields["package"]?.takeIf { it.isNotBlank() }
-                            if (pkg != null && !RecipeFences.validPackageName(pkg)) return RecipeOutcome.Blocked("share_file package is invalid.")
+                            if (pkg != null && !RecipeFences.validPackageName(pkg)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("share_file package is invalid."))
                             val ok = device.shareWorkspaceFile(path, pkg)
                             log("imported_step=$index share_file path=$path ok=$ok")
                             if (ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Workspace file could not be shared.")
                         }
                         "settings_set" -> {
                             val name = fields["setting"].orEmpty(); val value = fields["value"].orEmpty()
-                            if (name !in FaradaySettings.NAMES || !FaradaySettings.validValue(name, value)) return RecipeOutcome.Blocked("settings_set accepts only allowlisted settings and valid values.")
+                            if (name !in FaradaySettings.NAMES || !FaradaySettings.validValue(name, value)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("settings_set accepts only allowlisted settings and valid values."))
                             when (name) {
                                 "torch" -> flashlight(mapOf("state" to value))
                                 "brightness" -> brightness(mapOf("level" to value))
                                 else -> {
                                     val target = value.toInt()
                                     val max = device.volumeMax()
-                                    if (max == null || target > max) return RecipeOutcome.Blocked("Volume level must not exceed the device maximum ${max ?: "unknown"}.")
+                                    if (max == null || target > max) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Volume level must not exceed the device maximum ${max ?: "unknown"}."))
                                     if (!device.setVolumeLevel(target)) RecipeOutcome.Failed("Volume level was not accepted.")
                                     else {
                                         val after = device.volumeLevel()
@@ -969,12 +905,12 @@ class RecipeExecutor(
                     contentOutcome = true
                     val ping = device.locationPing()
                     if (ping == null || !ping.permissionGranted)
-                        return RecipeOutcome.Blocked("Location permission is not granted or no location is available; nothing was sent anywhere.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Location permission is not granted or no location is available; nothing was sent anywhere."))
                     fun state(value: Boolean?) = value?.toString() ?: "unknown"
                     val stateFields = "battery_percent=${ping.batteryPercent ?: "unknown"} charging=${state(ping.charging)} " +
                         "screen_on=${state(ping.screenOn)} locked=${state(ping.locked)}"
                     if (ping.latitude == null || ping.longitude == null)
-                        return RecipeOutcome.Failed("No location fix is available; $stateFields")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("No location fix is available; $stateFields"))
                     val fieldsLine = String.format(Locale.US,
                         "location lat=%.6f lon=%.6f accuracy_m=%s provider=%s fix_time_ms=%s battery_percent=%s charging=%s screen_on=%s locked=%s",
                         ping.latitude, ping.longitude,
@@ -986,19 +922,19 @@ class RecipeExecutor(
                 }
                 "toast" -> {
                     val message = fields["toast"] ?: fields["message"] ?: fields["text"] ?: fields["value"].orEmpty()
-                    if (message.isBlank() || message.length > 500) return RecipeOutcome.Blocked("toast needs non-blank text up to 500 characters.")
+                    if (message.isBlank() || message.length > 500) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("toast needs non-blank text up to 500 characters."))
                     if (device.toast(message)) RecipeOutcome.DispatchedUnverified("Toast shown.") else RecipeOutcome.Failed("Toast was not accepted.")
                 }
                 "notification" -> {
                     val title = fields["title"].orEmpty(); val text = fields["text"] ?: fields["message"].orEmpty()
-                    if (title.isBlank() && text.isBlank()) return RecipeOutcome.Blocked("notification needs a title or text.")
-                    if (listOf(title, text).any { it.length > 500 }) return RecipeOutcome.Blocked("notification fields must be at most 500 characters.")
+                    if (title.isBlank() && text.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("notification needs a title or text."))
+                    if (listOf(title, text).any { it.length > 500 }) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("notification fields must be at most 500 characters."))
                     if (device.notification(title.ifBlank { "Faraday" }, text)) RecipeOutcome.DispatchedUnverified("Notification posted.")
                     else RecipeOutcome.Failed("Notification could not be posted; check POST_NOTIFICATIONS permission.")
                 }
                 "media_play_from_search" -> {
                     val pkg=fields["package"].orEmpty(); val query=fields["query"].orEmpty()
-                    if (!RecipeFences.validPackageName(pkg) || query.isBlank() || query.length > 500) return RecipeOutcome.Blocked("media_play_from_search needs a valid package and non-blank query.")
+                    if (!RecipeFences.validPackageName(pkg) || query.isBlank() || query.length > 500) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("media_play_from_search needs a valid package and non-blank query."))
                     val accepted=device.sendIntent("android.media.action.MEDIA_PLAY_FROM_SEARCH", null, pkg, mapOf("query" to query), 0)
                     log("imported_step=$index media_play_from_search package=$pkg accepted=$accepted")
                     if (accepted) RecipeOutcome.DispatchedUnverified("Media search intent dispatched.") else RecipeOutcome.Failed("Media search intent was rejected.")
@@ -1007,104 +943,109 @@ class RecipeExecutor(
                     val raw=fields["url"] ?: fields["value"].orEmpty()
                     val uri=runCatching { java.net.URI(raw) }.getOrNull()
                     val pkg=fields["package"]
-                    if (uri == null || uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank() || (pkg != null && !RecipeFences.validPackageName(pkg))) return RecipeOutcome.Blocked("open_url needs an http(s) URL and an optional valid package.")
+                    if (uri == null || uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank() || (pkg != null && !RecipeFences.validPackageName(pkg))) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("open_url needs an http(s) URL and an optional valid package."))
                     val accepted=device.sendIntent("android.intent.action.VIEW", raw, pkg, emptyMap(), 0)
                     if (accepted) RecipeOutcome.DispatchedUnverified("URL open intent dispatched.") else RecipeOutcome.Failed("URL open intent was rejected.")
                 }
                 "take_picture" -> {
                     val raw=fields["value"]
-                    if (raw != null && raw.lowercase() !in setOf("true", "1")) return RecipeOutcome.Blocked("take_picture accepts only true or an empty object.")
+                    if (raw != null && raw.lowercase() !in setOf("true", "1")) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("take_picture accepts only true or an empty object."))
                     // ACTION_IMAGE_CAPTURE hands control to the camera; capture completion is user/camera controlled.
                     if (device.sendIntent("android.media.action.IMAGE_CAPTURE", null, null, emptyMap(), 0)) RecipeOutcome.DispatchedUnverified("Camera capture intent dispatched; capture completion is unverified.") else RecipeOutcome.Failed("Camera capture intent was rejected.")
                 }
                 "swipe" -> RecipeOutcome.Blocked("Coordinate-based swipes are not supported.")
                 "screenshot" -> {
-                    val raw=fields["value"]; if(raw!=null&&raw.lowercase() !in setOf("true","1")) return RecipeOutcome.Blocked("screenshot accepts only true or an empty object.")
+                    val raw=fields["value"]; if(raw!=null&&raw.lowercase() !in setOf("true","1")) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("screenshot accepts only true or an empty object."))
                     if(device.screenshot()) RecipeOutcome.Verified("Screenshot capture completed and was saved.") else RecipeOutcome.Failed("Screenshot unavailable; enable the accessibility service and use Android 11 or newer.")
                 }
                 "long_press_text" -> {
                     val surface=fields["surface"]; val text=fields["target_text"] ?: fields["text"].orEmpty()
-                    if(text.isBlank()) return RecipeOutcome.Blocked("long_press_text needs non-blank text.")
-                    if(surface!=null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("long_press_text surface is not a valid package name.")
-                    if(surface!=null && device.observe()?.foregroundPackage!=surface) return RecipeOutcome.Failed("long_press_text surface is not foreground.")
+                    if(text.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("long_press_text needs non-blank text."))
+                    if(surface!=null && !RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("long_press_text surface is not a valid package name."))
+                    if(surface!=null && device.observe()?.foregroundPackage!=surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("long_press_text surface is not foreground."))
                     if(device.longPressText(text)) RecipeOutcome.DispatchedUnverified("Long press dispatched.") else RecipeOutcome.Failed("Long press target was not found or could not be pressed.")
                 }
                 "clipboard_write" -> {
-                    val text=fields["text"] ?: return RecipeOutcome.Blocked("clipboard_write needs a text field.")
-                    if(text.length>10000) return RecipeOutcome.Blocked("clipboard_write text exceeds 10000 characters.")
+                    val text=fields["text"] ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("clipboard_write needs a text field."))
+                    if(text.length>10000) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("clipboard_write text exceeds 10000 characters."))
                     when (device.clipboardWrite(text)) {
                         ClipboardWriteResult.VERIFIED -> {
-                            expectedClipboardText = text
+                            state.expectedClipboardText = text
                             RecipeOutcome.Verified("Clipboard updated and read back.")
                         }
                         ClipboardWriteResult.SET_READBACK_UNAVAILABLE -> {
-                            expectedClipboardText = text
+                            state.expectedClipboardText = text
                             RecipeOutcome.DispatchedUnverified("Clipboard set; readback unavailable, so contents are unverified.")
                         }
                         ClipboardWriteResult.FAILED -> RecipeOutcome.Failed("Clipboard write failed.")
                     }
                 }
+    })
+    private suspend fun dispatchImportedGroup2(
+        recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
+        step: RecipeStep, fields: Map<String, String>, index: Int, state: ImportedDispatchState,
+    ): ImportedStepDispatch = ImportedStepDispatch.Outcome(when (step.type) {
                 "paste_clipboard" -> {
-                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("paste_clipboard surface is not a valid package name.")
+                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("paste_clipboard surface is not a valid package name."))
                     val beforeObservation = device.observe()
-                    if(surface!=null&&beforeObservation?.foregroundPackage!=surface) return RecipeOutcome.Failed("paste_clipboard surface is not foreground.")
+                    if(surface!=null&&beforeObservation?.foregroundPackage!=surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("paste_clipboard surface is not foreground."))
                     val beforeEditor = beforeObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }
-                        ?: return RecipeOutcome.Failed("Clipboard paste needs a focused editable field; none was focused, so nothing was pasted.")
+                        ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Clipboard paste needs a focused editable field; none was focused, so nothing was pasted."))
                     val beforeText = beforeEditor.text.orEmpty()
-                    if (!device.pasteFromClipboard()) return RecipeOutcome.Failed("Clipboard paste failed.")
+                    if (!device.pasteFromClipboard()) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Clipboard paste failed."))
                     val afterObservation = observeUntil(5) { observation ->
                         (surface == null || observation.foregroundPackage == surface) &&
                             observation.nodes.any { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }
                     }
                     val afterText = afterObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text
                     when {
-                        afterText != null && afterText != beforeText && expectedClipboardText?.let { it.isNotEmpty() && it in afterText } == true -> {
-                            readbackVerified = true
+                        afterText != null && afterText != beforeText && state.expectedClipboardText?.let { it.isNotEmpty() && it in afterText } == true -> {
+                            state.readbackVerified = true
                             RecipeOutcome.Verified("Clipboard paste read back in the editor.")
                         }
                         afterText != null && afterText != beforeText -> {
-                            readbackVerified = true
+                            state.readbackVerified = true
                             RecipeOutcome.Verified("Clipboard paste read back in the editor.")
                         }
                         else -> RecipeOutcome.Failed("Clipboard paste was dispatched but the editor text did not change, so paste is not proven.")
                     }
                 }
                 "dismiss_overlay" -> {
-                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("dismiss_overlay surface is not a valid package name.")
-                    val observation=device.observe() ?: return RecipeOutcome.Failed("Could not observe the current overlay.")
-                    if(surface!=null&&observation.foregroundPackage!=surface) return RecipeOutcome.Failed("dismiss_overlay surface is not foreground.")
+                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("dismiss_overlay surface is not a valid package name."))
+                    val observation=device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Could not observe the current overlay."))
+                    if(surface!=null&&observation.foregroundPackage!=surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("dismiss_overlay surface is not foreground."))
                     val labels=setOf("Dismiss","Close","Not now","No thanks","Skip","Cancel","Got it","OK")
                     val allMatches=observation.nodes.filter { (RecipeIdentity.name(it) in labels) && "clickable" in it.flags }
                     logVisibility(index, "dismiss_overlay", allMatches, observation)
                     val matches=allMatches.filter(observation::selectable)
                     if (matches.size > 1) {
                         log("imported_step=$index dismiss_overlay result=ambiguous candidates=${matches.joinToString(";") { fabSummary(it) }}")
-                        return RecipeOutcome.Failed("The overlay control could not be identified uniquely.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The overlay control could not be identified uniquely."))
                     }
                     val target=matches.singleOrNull()
                     val label=target?.let(RecipeIdentity::name)
                     val tapped=target != null && device.tapNodeIdentity(target)
                     if(tapped) log("imported_step=$index dismiss_overlay route=tap label=$label") else {
                         val backed=device.key(RecipeKey.BACK); log("imported_step=$index dismiss_overlay route=back accepted=$backed")
-                        if(!backed) return RecipeOutcome.Failed("Overlay dismissal failed: no matching button and BACK was rejected.")
+                        if(!backed) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Overlay dismissal failed: no matching button and BACK was rejected."))
                     }
                     RecipeOutcome.DispatchedUnverified("Overlay dismissal dispatched.")
                 }
                 "probe_state" -> {
-                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("probe_state surface is not a valid package name.")
-                    val observation=device.observe() ?: return RecipeOutcome.Failed("Could not observe device state.")
+                    val surface=fields["surface"]; if(surface!=null&&!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("probe_state surface is not a valid package name."))
+                    val observation=device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Could not observe device state."))
                     val matches=surface==null || observation.foregroundPackage==surface
                     log("imported_step=$index probe_state foreground=${observation.foregroundPackage} nodes=${observation.nodes.size} surface_match=$matches")
                     if(matches) RecipeOutcome.Verified("Observed ${observation.foregroundPackage} with ${observation.nodes.size} nodes.") else RecipeOutcome.Failed("Foreground ${observation.foregroundPackage} did not match $surface.")
                 }
                 "app_function_list" -> {
                     val packageName = fields["package"]
-                        ?: return RecipeOutcome.Failed("app_function_list needs a package.")
+                        ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("app_function_list needs a package."))
                     if (!RecipeFences.validPackageName(packageName))
-                        return RecipeOutcome.Blocked("app_function_list package is not a valid package name.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("app_function_list package is not a valid package name."))
                     val response = try { org.json.JSONObject(device.listAppFunctions(packageName)) }
                     catch (failure: Exception) {
-                        return RecipeOutcome.Failed("app_function_list returned an invalid helper response: ${failure.message ?: failure.javaClass.simpleName}")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("app_function_list returned an invalid helper response: ${failure.message ?: failure.javaClass.simpleName}"))
                     }
                     val exitCode = response.optInt("exitCode", -1)
                     val stdout = response.optString("stdout", "")
@@ -1126,13 +1067,13 @@ class RecipeExecutor(
                     val label = RecipeFences.APP_LABELS[raw.lowercase()] ?: raw
                     val user = fields["user"]?.toIntOrNull()
                     if (fields["user"] != null && (user == null || user !in 0..999))
-                        return RecipeOutcome.Blocked("launch_app user must be an integer from 0 to 999.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("launch_app user must be an integer from 0 to 999."))
                     if (user == null) {
                         val failure = launchVerifiedWithRetries(packageName, label)
-                        if (failure == null) { readbackVerified = true; RecipeOutcome.Verified("Opened $label and verified it in the foreground.") }
+                        if (failure == null) { state.readbackVerified = true; RecipeOutcome.Verified("Opened $label and verified it in the foreground.") }
                         else failure
                     } else {
-                        if (!RecipeFences.validPackageName(packageName)) return RecipeOutcome.Blocked("Package '$packageName' has invalid Android package syntax; nothing ran.")
+                        if (!RecipeFences.validPackageName(packageName)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Package '$packageName' has invalid Android package syntax; nothing ran."))
                         var launchedAndObserved = false
                         var seen: String? = null
                         for (attempt in 1..30) {
@@ -1141,24 +1082,24 @@ class RecipeExecutor(
                             if (launched && seen == packageName) { launchedAndObserved = true; break }
                             if (attempt < 30) sleeper(1000)
                         }
-                        if (launchedAndObserved) { readbackVerified = true; RecipeOutcome.Verified("Opened $label (user $user) and verified it in the foreground.") }
+                        if (launchedAndObserved) { state.readbackVerified = true; RecipeOutcome.Verified("Opened $label (user $user) and verified it in the foreground.") }
                         else RecipeOutcome.Failed("The operated display showed ${seen ?: "no focused app"}, not $label for user $user after 30 launch attempts.")
                     }
                 }
                 "wait_seconds" -> {
                     val seconds = (fields["value"] ?: fields["seconds"])?.toDoubleOrNull()
-                        ?: return RecipeOutcome.Failed("Imported step $index has invalid wait_seconds.")
-                    if (seconds !in 0.0..30.0) return RecipeOutcome.Failed("Imported step $index wait_seconds is outside 0..30.")
+                        ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Imported step $index has invalid wait_seconds."))
+                    if (seconds !in 0.0..30.0) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Imported step $index wait_seconds is outside 0..30."))
                     sleeper((seconds * 1000).toLong())
                     RecipeOutcome.DispatchedUnverified("Waited ${seconds}s.")
                 }
                 "press_back" -> {
                     val surface = fields["surface"].orEmpty()
                     if (!RecipeFences.validPackageName(surface))
-                        return RecipeOutcome.Blocked("Imported press_back surface is not a valid package name.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Imported press_back surface is not a valid package name."))
                     val foreground = device.observe()?.foregroundPackage
                     if (foreground != surface && foreground != device.launcherPackage())
-                        return RecipeOutcome.Failed("Press-back surface changed to $foreground; stopped.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Press-back surface changed to $foreground; stopped."))
                     val sent = device.key(RecipeKey.BACK)
                     val normalizedExit = foreground == device.launcherPackage() ||
                         (!sent && device.observe()?.foregroundPackage == device.launcherPackage())
@@ -1169,28 +1110,28 @@ class RecipeExecutor(
                 "intent_view" -> {
                     val pkg = fields["package"].orEmpty()
                     if (!RecipeFences.validPackageName(pkg))
-                        return RecipeOutcome.Blocked("Imported intent package is not a valid package name.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Imported intent package is not a valid package name."))
                     val uri = fields["uri"].orEmpty()
                     if (uri.isBlank() || !device.intentView(pkg, uri)) RecipeOutcome.Failed("VIEW intent was not accepted.")
-                    else if (observeUntil(5) { it.foregroundPackage == pkg } != null) { readbackVerified = true; RecipeOutcome.Verified("Intent target foreground verified.") }
+                    else if (observeUntil(5) { it.foregroundPackage == pkg } != null) { state.readbackVerified = true; RecipeOutcome.Verified("Intent target foreground verified.") }
                     else { val seen=device.observe()?.foregroundPackage; log("imported_verify intent_view expected=$pkg foreground=${seen ?: "none"}"); RecipeOutcome.Failed("Intent target did not reach the foreground; saw ${seen ?: "no focused app"}.") }
                 }
                 "ui_click" -> {
                     val expected = "com.spotify.music"
                     if (fields["target"] == "spotify-playlist-deeplink") {
                         val playlistId = fields["playlist"]?.let(SpotifyPlaylistLink::parsePlaylistId)
-                            ?: return RecipeOutcome.Blocked("Spotify playlist link is missing or invalid; nothing was opened.")
+                            ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Spotify playlist link is missing or invalid; nothing was opened."))
                         val uri = SpotifyPlaylistLink.playlistUri(playlistId)
-                        if (!device.intentView(expected, uri)) return RecipeOutcome.Failed("Spotify did not accept the playlist link.")
+                        if (!device.intentView(expected, uri)) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Spotify did not accept the playlist link."))
                         val verified = observeUntil(5) {
                             it.foregroundPackage == expected && playlistPlayButton(it) != null
                         }
                         log("imported_verify ui_click target=spotify-playlist-deeplink playlist_id=$playlistId result=${if (verified != null) "verified" else "failed"}")
-                        return if (verified != null) RecipeOutcome.Verified("Spotify playlist screen verified.")
-                        else RecipeOutcome.Failed("Spotify playlist screen was not verified after opening the link.")
+                        return ImportedStepDispatch.Terminal(if (verified != null) RecipeOutcome.Verified("Spotify playlist screen verified.")
+                        else RecipeOutcome.Failed("Spotify playlist screen was not verified after opening the link."))
                     }
                     val observation = observeUntil(5) { it.foregroundPackage == expected }
-                    if (observation == null) { val seen=device.observe()?.foregroundPackage; log("imported_verify ui_click expected=$expected foreground=${seen ?: "none"}"); return RecipeOutcome.Failed("Spotify is not foreground for imported UI selection; saw ${seen ?: "no focused app"}.") }
+                    if (observation == null) { val seen=device.observe()?.foregroundPackage; log("imported_verify ui_click expected=$expected foreground=${seen ?: "none"}"); return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Spotify is not foreground for imported UI selection; saw ${seen ?: "no focused app"}.")) }
                     val target = fields["target"]
                     val node = when (target) {
                         "spotify-first-result-row" -> firstResultRow(
@@ -1201,10 +1142,10 @@ class RecipeExecutor(
                             logCandidates = true,
                         )
                         "spotify-playlist-play-button" -> playlistPlayButton(observation)
-                        else -> return RecipeOutcome.Blocked("Imported ui_click target is not allowlisted.")
-                    } ?: return RecipeOutcome.Failed(if (target == "spotify-first-result-row")
+                        else -> return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Imported ui_click target is not allowlisted."))
+                    } ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(if (target == "spotify-first-result-row")
                         "Spotify's first result could not be identified uniquely; no row was tapped."
-                    else "The Spotify Play control could not be identified uniquely; nothing was tapped.")
+                    else "The Spotify Play control could not be identified uniquely; nothing was tapped."))
                     val ok = tapSelectedNode(node)
                     log("imported_step=$index ui_click target=$target text=${node.text} bounds_top=${node.bounds?.top} tapped=$ok")
                     if (!ok) RecipeOutcome.Failed("Imported UI target tap failed.")
@@ -1251,9 +1192,9 @@ class RecipeExecutor(
                 "ui_click_fab" -> {
                     val surface = fields["surface"].orEmpty()
                     if (!RecipeFences.validPackageName(surface) || fields.keys.any { it !in setOf("surface") })
-                        return RecipeOutcome.Blocked("ui_click_fab needs only a valid surface package.")
-                    val observation = device.observe() ?: return RecipeOutcome.Failed("The current screen could not be read.")
-                    if (observation.foregroundPackage != surface) return RecipeOutcome.Failed("The selected app is not in the foreground.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("ui_click_fab needs only a valid surface package."))
+                    val observation = device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The current screen could not be read."))
+                    if (observation.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The selected app is not in the foreground."))
                     val decision = selectFab(observation.nodes)
                     val node = decision.node ?: run {
                         val semantic = observation.nodes.filter { candidate ->
@@ -1268,10 +1209,10 @@ class RecipeExecutor(
                         if (semantic.size > 1) {
                             val candidateLabel = semantic.firstNotNullOfOrNull(RecipeIdentity::name) ?: "Create"
                             if (tapRanked(index, "ui_click_fab", surface, candidateLabel, semantic, observation))
-                                return RecipeOutcome.DispatchedUnverified("Opened the selected create control.")
+                                return ImportedStepDispatch.Terminal(RecipeOutcome.DispatchedUnverified("Opened the selected create control."))
                         }
                         log("imported_step=$index ui_click_fab result=${decision.reason} candidates=${decision.summary}")
-                        return RecipeOutcome.Failed("A unique create control could not be identified.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("A unique create control could not be identified."))
                     }
                     val label = RecipeIdentity.name(node).orEmpty().take(64)
                     log("imported_step=$index selector=fab_selector label=$label resource_id=${node.viewId} role=${node.className} bounds=${node.bounds} route=fab_selector semantic=${decision.semanticCount} unlabeled=${decision.unlabeledCount}")
@@ -1282,14 +1223,14 @@ class RecipeExecutor(
                     val surface = fields["surface"].orEmpty()
                     val description = fields["content_description"]
                     val text = fields["text"]
-                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("click_if_present surface is not a valid package name.")
+                    if (!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("click_if_present surface is not a valid package name."))
                     if ((description.isNullOrBlank() && text.isNullOrBlank()) ||
                         (description != null && text != null) ||
                         fields.keys.any { it !in setOf("surface", "content_description", "text", "verify_text") })
-                        return RecipeOutcome.Blocked("click_if_present needs exactly one non-blank content_description or text.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("click_if_present needs exactly one non-blank content_description or text."))
                     val observation = device.observe()
                     if (observation?.foregroundPackage != surface)
-                        return RecipeOutcome.Failed("click_if_present surface is not foreground.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("click_if_present surface is not foreground."))
                     val target = description ?: text!!
                     val matches = observation.nodes.filter { (it.contentDescription == target || it.text == target) && "clickable" in it.flags }
                     logVisibility(index, "click_if_present", matches, observation)
@@ -1298,10 +1239,10 @@ class RecipeExecutor(
                         log("imported_step=$index click_if_present=absent_or_ambiguous candidates=${matches.size}")
                         if (matches.size > 1) {
                             if (tapRanked(index, "click_if_present", surface, target, matches, observation, fields["verify_text"]))
-                                return RecipeOutcome.DispatchedUnverified("Opened the selected optional control.")
-                            return RecipeOutcome.Failed("The optional control could not be identified uniquely or safely verified.")
+                                return ImportedStepDispatch.Terminal(RecipeOutcome.DispatchedUnverified("Opened the selected optional control."))
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The optional control could not be identified uniquely or safely verified."))
                         }
-                        if (matches.isNotEmpty()) return RecipeOutcome.Failed("The optional control could not be identified uniquely.")
+                        if (matches.isNotEmpty()) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The optional control could not be identified uniquely."))
                         log("imported_step=$index click_if_present=absent")
                         RecipeOutcome.DispatchedUnverified("Optional target was absent; continued.")
                     } else {
@@ -1324,17 +1265,17 @@ class RecipeExecutor(
                         (description.isNullOrBlank() && text.isNullOrBlank()) ||
                         (description != null && text != null) || direction !in setOf("up", "down") ||
                         fields.keys.any { it !in setOf("surface", "content_description", "text", "direction") })
-                        return RecipeOutcome.Blocked("drag_element fields are invalid.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("drag_element fields are invalid."))
                     val observation = device.observe()
                     if (observation?.foregroundPackage != surface)
-                        return RecipeOutcome.Failed("drag_element surface is not foreground.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("drag_element surface is not foreground."))
                     val matches = observation.nodes.filter {
                         (if (description != null) it.text == description || it.contentDescription == description || it.descendantLabel == description
                         else it.text == text || it.contentDescription == text || it.descendantLabel == text) && it.bounds != null
                     }
                     val target = RecipeIdentity.unique(matches) { true } ?: run {
                         log("imported_step=$index drag_element ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
-                        return RecipeOutcome.Failed(if (matches.isEmpty()) "The drag handle could not be found with bounds." else "The drag handle could not be identified uniquely.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(if (matches.isEmpty()) "The drag handle could not be found with bounds." else "The drag handle could not be identified uniquely."))
                     }
                     log("imported_step=$index selector=drag_element label=${RecipeIdentity.name(target)?.take(64)} resource_id=${target.viewId} role=${target.className} bounds=${target.bounds} route=element_bounds")
                     if (device.dragElement(target.bounds!!, direction))
@@ -1343,17 +1284,17 @@ class RecipeExecutor(
                 }
                 "click_text" -> {
                     val surface = fields["surface"].orEmpty(); val text = fields["text"].orEmpty()
-                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("click_text surface is not a valid package name.")
-                    if (text.isBlank()) return RecipeOutcome.Blocked("click_text needs exact text.")
+                    if (!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("click_text surface is not a valid package name."))
+                    if (text.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("click_text needs exact text."))
                     val observation = device.observe()
-                    if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("click_text surface is not foreground.")
+                    if (observation?.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("click_text surface is not foreground."))
                     val matches = observation.nodes.filter { (it.text == text || it.viewId == text || it.contentDescription == text) && "clickable" in it.flags }
                     logVisibility(index, "click_text", matches, observation)
                     val selected = RecipeIdentity.unique(matches) { true } ?: run {
                         if (matches.size > 1 && tapRanked(index, "click_text", surface, text, matches, observation, fields["verify_text"]))
-                            return RecipeOutcome.DispatchedUnverified("Opened the selected control.")
+                            return ImportedStepDispatch.Terminal(RecipeOutcome.DispatchedUnverified("Opened the selected control."))
                         log("imported_step=$index click_text ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
-                        return RecipeOutcome.Failed("The control could not be identified uniquely.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The control could not be identified uniquely."))
                     }
                     if (device.tapNodeIdentity(selected)) {
                         log("imported_step=$index selector=click_text label=${RecipeIdentity.name(selected)?.take(64)} resource_id=${selected.viewId} role=${selected.className} bounds=${selected.bounds} route=identity")
@@ -1364,7 +1305,7 @@ class RecipeExecutor(
                     val raw = fields["value"] ?: fields["seconds"] ?: ""
                     val seconds = raw.toIntOrNull()
                     if (seconds == null || seconds !in 1..86400)
-                        return RecipeOutcome.Blocked("set_timer seconds must be an integer from 1 to 86400.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("set_timer seconds must be an integer from 1 to 86400."))
                     val label = fields["label"].orEmpty().takeIf { it.isNotBlank() }
                     val extras = linkedMapOf(
                         "android.intent.extra.alarm.LENGTH" to "\u00013:$seconds",
@@ -1382,7 +1323,7 @@ class RecipeExecutor(
                     val hour = (parts.getOrNull(0) ?: fields["hour"]).orEmpty().toIntOrNull()
                     val minute = (parts.getOrNull(1) ?: fields["minute"]).orEmpty().toIntOrNull()
                     if (hour == null || hour !in 0..23 || minute == null || minute !in 0..59)
-                        return RecipeOutcome.Blocked("set_alarm requires hour 0..23 and minute 0..59.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("set_alarm requires hour 0..23 and minute 0..59."))
                     val label = fields["label"].orEmpty().takeIf { it.isNotBlank() }
                     val extras = linkedMapOf(
                         "android.intent.extra.alarm.HOUR" to "\u00013:$hour",
@@ -1398,37 +1339,42 @@ class RecipeExecutor(
                 "torch" -> flashlight(mapOf("state" to (fields["state"] ?: fields["value"]).orEmpty()))
                 "volume_step" -> volumeStep(mapOf("direction" to (fields["direction"] ?: fields["value"]).orEmpty()))
                 "brightness" -> brightness(mapOf("level" to (fields["level"] ?: fields["value"]).orEmpty()))
+    })
+    private suspend fun dispatchImportedGroup3(
+        recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
+        step: RecipeStep, fields: Map<String, String>, index: Int, state: ImportedDispatchState,
+    ): ImportedStepDispatch = ImportedStepDispatch.Outcome(when (step.type) {
                 "media_control" -> mediaControl(mapOf("command" to fields["command"].orEmpty().ifBlank { fields["value"].orEmpty() }))
                 "go_home" -> goHome()
                 "write_audit" -> { log("imported_step=$index audit=${fields["value"].orEmpty()}"); RecipeOutcome.DispatchedUnverified("Recorded audit evidence.") }
                 "open_thread" -> {
                     val surface = fields["surface"].orEmpty(); val recipient = fields["recipient"].orEmpty()
-                    if (surface !in RecipeFences.SEND_SURFACES) return RecipeOutcome.Blocked("open_thread surface is not allowlisted.")
+                    if (surface !in RecipeFences.SEND_SURFACES) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("open_thread surface is not allowlisted."))
                     val observation = device.observe()
-                    if (observation?.foregroundPackage != surface) return RecipeOutcome.Failed("Messaging surface is not foreground.")
+                    if (observation?.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Messaging surface is not foreground."))
                     if (observation.nodes.none { it.text == recipient && "clickable" in it.flags && "editable" !in it.flags })
-                        return RecipeOutcome.Failed("Exact clickable recipient '$recipient' was not readable.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Exact clickable recipient '$recipient' was not readable."))
                     val matches = observation.nodes.filter { it.text == recipient && "clickable" in it.flags }
-                    val target = RecipeIdentity.unique(matches) { true } ?: return RecipeOutcome.Failed("The recipient could not be identified uniquely.")
+                    val target = RecipeIdentity.unique(matches) { true } ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("The recipient could not be identified uniquely."))
                     if (device.tapNodeIdentity(target)) RecipeOutcome.DispatchedUnverified("Tapped the selected recipient once.") else RecipeOutcome.Failed("Recipient tap failed.")
                 }
                 "focus_field" -> {
                     val surface = fields["surface"].orEmpty()
-                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("focus_field surface is not a valid package name.")
-                    if (device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("focus_field surface is not foreground.")
+                    if (!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("focus_field surface is not a valid package name."))
+                    if (device.observe()?.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("focus_field surface is not foreground."))
                     if (!device.tapEditor("message")) RecipeOutcome.Failed("Field could not be focused.")
                     else RecipeOutcome.DispatchedUnverified("Focused field.")
                 }
                 "type_text" -> {
                     val surface = fields["surface"].orEmpty()
-                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("type_text surface is not a valid package name.")
-                    if (device.observe()?.foregroundPackage != surface) return RecipeOutcome.Failed("type_text surface is not foreground.")
+                    if (!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("type_text surface is not a valid package name."))
+                    if (device.observe()?.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("type_text surface is not foreground."))
                     val text = fields["value"] ?: fields["text"].orEmpty()
-                    if (!device.prepareForTyping()) return RecipeOutcome.Failed("Main-display IME could not be hidden before operated typing.")
+                    if (!device.prepareForTyping()) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Main-display IME could not be hidden before operated typing."))
                     if (!device.type(text)) RecipeOutcome.Failed("Text was not accepted.") else {
                         val observed = device.observe()
                         val editor = observed?.editor(fields["field"] ?: "message")
-                        if (editor != null && editor.text == text) { readbackVerified = true; RecipeOutcome.Verified("Typed text read back exactly.") }
+                        if (editor != null && editor.text == text) { state.readbackVerified = true; RecipeOutcome.Verified("Typed text read back exactly.") }
                         else RecipeOutcome.DispatchedUnverified("Typed text; exact editor readback was unavailable.")
                     }
                 }
@@ -1451,35 +1397,35 @@ class RecipeExecutor(
                     }
                     if (recipe.recipeClass != RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) {
                         audit(-1, false, false, "blocked_class_or_approval")
-                        return RecipeOutcome.Blocked("shell_command requires class C and per-action approval.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("shell_command requires class C and per-action approval."))
                     }
                     if (timeout < 0) {
                         audit(-1, false, false, "blocked_invalid_timeout", err = "timeout_ms must be an integer")
-                        return RecipeOutcome.Blocked("shell_command timeout_ms must be an integer.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("shell_command timeout_ms must be an integer."))
                     }
                     ShellCommandPolicy.invalidReason(command, timeout)?.let {
                         audit(-1, false, false, "blocked_invalid_input", err = it)
-                        return RecipeOutcome.Blocked("shell_command invalid input: $it")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("shell_command invalid input: $it"))
                     }
                     if (device.isLocked() == true) {
                         audit(-1, false, false, "blocked_locked", err = "device locked")
-                        return RecipeOutcome.Blocked("Shell commands are blocked while the device is locked.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Shell commands are blocked while the device is locked."))
                     }
                     val gate = approvals
                     if (gate == null) {
                         audit(-1, false, false, "blocked_no_approval_gate")
-                        return RecipeOutcome.Blocked("shell_command requires exact approval; no approval gate is installed.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("shell_command requires exact approval; no approval gate is installed."))
                     }
                     val approvalValues = values + derived + mapOf(
                         "shell_command" to command, "shell_timeout_ms" to timeout.toString(),
                         "shell_irreversible_flags" to flags.joinToString(", ").ifBlank { "none" })
                     if (!gate.awaitApproval(recipe, approvalValues)) {
                         audit(-1, false, false, "declined")
-                        return RecipeOutcome.Declined("The shell command was declined.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("The shell command was declined."))
                     }
                     if (device.isLocked() == true) {
                         audit(-1, false, false, "blocked_locked_after_approval", err = "device locked")
-                        return RecipeOutcome.Blocked("Shell commands are blocked while the device is locked.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Shell commands are blocked while the device is locked."))
                     }
                     val result = try { device.runShellCommand(command, timeout) }
                     catch (t: Throwable) { ShellCommandResult(-1, "", t.message ?: "helper unavailable") }
@@ -1492,16 +1438,16 @@ class RecipeExecutor(
                 "sandbox_command" -> {
                     val command = fields["command"].orEmpty()
                     if (command.isBlank() || command.length > 8000 || command.any { it == '\u0000' || (it.isISOControl() && it !in "\n\t") })
-                        return RecipeOutcome.Blocked("sandbox_command needs a command of 1-8000 characters without control characters.")
-                    if (deviceLocked() || device.isLocked() == true) return RecipeOutcome.Blocked("The device is locked; sandbox command did not run.")
-                    val runner = sandboxRunner ?: return RecipeOutcome.Blocked("No sandbox runner installed; sandbox command did not run.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("sandbox_command needs a command of 1-8000 characters without control characters."))
+                    if (deviceLocked() || device.isLocked() == true) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("The device is locked; sandbox command did not run."))
+                    val runner = sandboxRunner ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("No sandbox runner installed; sandbox command did not run."))
                     val timeoutText = fields["timeout_ms"] ?: "120000"
                     val timeout = timeoutText.toLongOrNull()?.takeIf { it in 1000L..600000L }
-                        ?: return RecipeOutcome.Blocked("sandbox_command timeout_ms must be an integer from 1000 to 600000.")
+                        ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("sandbox_command timeout_ms must be an integer from 1000 to 600000."))
                     val approvalValues = values + derived + mapOf(
                         "sandbox_command" to command, "sandbox_timeout_ms" to timeout.toString())
                     if (approvals?.awaitApproval(recipe, approvalValues) != true)
-                        return RecipeOutcome.Declined("Sandbox command approval was declined.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("Sandbox command approval was declined."))
                     val started = System.nanoTime()
                     val result = try {
                         runner(command, timeout)
@@ -1510,7 +1456,7 @@ class RecipeExecutor(
                         SandboxStepResult(null, "", false, failure.message ?: failure.javaClass.simpleName)
                     }
                     val durationMs = (System.nanoTime() - started) / 1_000_000
-                    val hiddenValues = slots.values + command + recipe.inputs.filter { it.sensitive }.mapNotNull { slots[it.name] }
+                    val hiddenValues = state.slots.values + command + recipe.inputs.filter { it.sensitive }.mapNotNull { state.slots[it.name] }
                     val output = redactSandboxOutput(result.output, hiddenValues).take(2000)
                     val summary = "exit=${result.exitCode ?: "unknown"} timedOut=${result.timedOut}" +
                         (result.error?.let { " error=${redactSandboxOutput(it, hiddenValues).take(300)}" } ?: "") +
@@ -1519,24 +1465,24 @@ class RecipeExecutor(
                     if (result.error != null || result.timedOut || result.exitCode != 0)
                         RecipeOutcome.Failed("Sandbox command failed: $summary")
                     else {
-                        sandboxSummaries += summary
+                        state.sandboxSummaries += summary
                         RecipeOutcome.DispatchedUnverified("Sandbox command dispatched; device effect was not read back: $summary")
                     }
                 }
                 "node_action" -> {
                     val action=fields["action"].orEmpty(); val target=fields["text"] ?: fields["target_text"]
                     val view=fields["view_id"]; val surface=fields["surface"].orEmpty()
-                    if (action !in NODE_ACTIONS) return RecipeOutcome.Blocked("Unknown node_action '$action'.")
-                    if (!RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("node_action needs a valid surface package.")
-                    val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable for node_action.")
-                    if (obs.foregroundPackage != surface) return RecipeOutcome.Failed("node_action surface is not foreground.")
-                    if (target.isNullOrBlank() && view.isNullOrBlank()) return RecipeOutcome.Blocked("node_action needs an exact text or resource ID target.")
+                    if (action !in NODE_ACTIONS) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Unknown node_action '$action'."))
+                    if (!RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("node_action needs a valid surface package."))
+                    val obs=device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable for node_action."))
+                    if (obs.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("node_action surface is not foreground."))
+                    if (target.isNullOrBlank() && view.isNullOrBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("node_action needs an exact text or resource ID target."))
                     val matches=obs.nodes.filter { (target == null || it.text==target || it.contentDescription==target || it.descendantLabel==target) && (view==null || it.viewId==view) }
                     val match=RecipeIdentity.unique(matches) { true } ?: run {
                         log("imported_step=$index node_action ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
-                        return RecipeOutcome.Failed(if (matches.isEmpty()) "The selected control could not be found." else "The selected control could not be identified uniquely.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(if (matches.isEmpty()) "The selected control could not be found." else "The selected control could not be identified uniquely."))
                     }
-                    if (action !in match.actions) return RecipeOutcome.Failed("Node does not expose accessibility action '$action'.")
+                    if (action !in match.actions) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Node does not expose accessibility action '$action'."))
                     log("imported_step=$index selector=node_action label=${RecipeIdentity.name(match)?.take(64)} resource_id=${match.viewId} role=${match.className} bounds=${match.bounds} route=exact_node action=$action")
                     if (device.nodeAction(match,action,fields)) RecipeOutcome.DispatchedUnverified("Accessibility action '$action' used the selected control.") else RecipeOutcome.Failed("The selected control did not accept action '$action'.")
                 }
@@ -1546,10 +1492,10 @@ class RecipeExecutor(
                     val context = fields["context"]?.takeIf { it.isNotBlank() }
                     val surface = fields["surface"]
                     val value = fields["value"]?.toIntOrNull()
-                        ?: return RecipeOutcome.Blocked("set_wheel value must be an integer.")
-                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable for set_wheel.")
+                        ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("set_wheel value must be an integer."))
+                    val obs = device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable for set_wheel."))
                     if (surface != null && obs.foregroundPackage != surface)
-                        return RecipeOutcome.Failed("set_wheel surface is not foreground.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("set_wheel surface is not foreground."))
                     val matches = obs.nodes.filter {
                         SetWheelVerb.isWheelClass(it.className) &&
                             (target == null || it.text == target || it.contentDescription == target || it.descendantLabel == target) &&
@@ -1558,13 +1504,13 @@ class RecipeExecutor(
                     val identified = matches.filter { !RecipeIdentity.name(it).isNullOrBlank() || !it.viewId.isNullOrBlank() }
                     val match = RecipeIdentity.unique(identified) { true } ?: run {
                         log("imported_step=$index set_wheel ambiguous candidates=${matches.size} identities=${matches.joinToString(";") { fabSummary(it) }}")
-                        return RecipeOutcome.Failed(if (matches.isEmpty()) "The picker wheel could not be found." else "The picker wheel could not be identified uniquely.")
+                        return ImportedStepDispatch.Terminal(RecipeOutcome.Failed(if (matches.isEmpty()) "The picker wheel could not be found." else "The picker wheel could not be identified uniquely."))
                     }
                     log("imported_step=$index selector=set_wheel label=${RecipeIdentity.name(match)?.take(64)} resource_id=${match.viewId} role=${match.className} bounds=${match.bounds} route=exact_node")
                     val result = device.setWheel(match, value)
                     if (result.ok) RecipeOutcome.Verified(result.message) else RecipeOutcome.Failed(result.message)
                 }
-                "global_action" -> { val a=fields["action"].orEmpty(); if(a !in GLOBAL_ACTIONS) return RecipeOutcome.Blocked("Unknown global_action '$a'."); if(device.globalAction(a)) RecipeOutcome.DispatchedUnverified("Global action '$a' dispatched.") else RecipeOutcome.Failed("Global action '$a' was rejected or unavailable.") }
+                "global_action" -> { val a=fields["action"].orEmpty(); if(a !in GLOBAL_ACTIONS) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Unknown global_action '$a'.")); if(device.globalAction(a)) RecipeOutcome.DispatchedUnverified("Global action '$a' dispatched.") else RecipeOutcome.Failed("Global action '$a' was rejected or unavailable.") }
                 "gesture" -> RecipeOutcome.Blocked("Coordinate-based gestures are not supported.")
                 "double_tap" -> {
                     val text = fields["text"] ?: fields["target_text"]
@@ -1572,13 +1518,13 @@ class RecipeExecutor(
                     else if (device.tapText(text) && device.tapText(text)) RecipeOutcome.DispatchedUnverified("Double tap dispatched to the selected text control.")
                     else RecipeOutcome.Failed("The selected text control could not be double tapped.")
                 }
-                "clear_text" -> { val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("clear_text surface is not foreground."); if(device.clearFocusedText()) RecipeOutcome.DispatchedUnverified("Focused editor cleared.") else RecipeOutcome.Failed("No focused editable field accepted empty text.") }
-                "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("scroll surface is not foreground."); val candidate=obs?.nodes?.singleOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction(candidate,"scroll_$direction",fields); if(nodeOk) RecipeOutcome.DispatchedUnverified("Scroll dispatched through the selected scroll control.") else RecipeOutcome.Failed("A unique scroll control could not be identified.") }
+                "clear_text" -> { val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("clear_text surface is not foreground.")); if(device.clearFocusedText()) RecipeOutcome.DispatchedUnverified("Focused editor cleared.") else RecipeOutcome.Failed("No focused editable field accepted empty text.") }
+                "scroll" -> { val direction=fields["direction"].orEmpty(); val obs=device.observe(); if(fields["surface"]!=null && obs?.foregroundPackage!=fields["surface"]) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("scroll surface is not foreground.")); val candidate=obs?.nodes?.singleOrNull{"scrollable" in it.flags && "scroll_$direction" in it.actions}; val nodeOk=candidate!=null && device.nodeAction(candidate,"scroll_$direction",fields); if(nodeOk) RecipeOutcome.DispatchedUnverified("Scroll dispatched through the selected scroll control.") else RecipeOutcome.Failed("A unique scroll control could not be identified.") }
                 "finish_display" -> {
                     val keepOpen = fields["keep_open"].orEmpty().split(',').map { it.trim() }.filter { it.isNotBlank() }.toSet()
-                    if (keepOpen.any { !RecipeFences.validPackageName(it) }) return RecipeOutcome.Blocked("finish_display keep_open has invalid package syntax.")
+                    if (keepOpen.any { !RecipeFences.validPackageName(it) }) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("finish_display keep_open has invalid package syntax."))
                     val report = device.finishDisplay(keepOpen)
-                        ?: return RecipeOutcome.Failed("finish_display needs an operated display; this route has none to finish.")
+                        ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("finish_display needs an operated display; this route has none to finish."))
                     log("imported_step=$index $report")
                     fun reportList(name: String): Set<String> = Regex("(?:^|\\s)$name=\\[([^]]*)]")
                         .find(report)?.groupValues?.get(1)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
@@ -1595,13 +1541,13 @@ class RecipeExecutor(
                 }
                 "press_key" -> {
                     val k=fields["key"].orEmpty()
-                    if(k !in PRESS_KEYS) return RecipeOutcome.Blocked("Unknown press_key '$k'.")
+                    if(k !in PRESS_KEYS) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Unknown press_key '$k'."))
                     if (!k.startsWith("ctrl_")) {
                         if(device.pressKey(k)) RecipeOutcome.DispatchedUnverified("Key '$k' dispatched.") else RecipeOutcome.Failed("Key '$k' injection is unsupported by this device route.")
                     } else {
                         val beforeObservation = device.observe()
                         val beforeEditor = beforeObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }
-                            ?: return RecipeOutcome.Failed("$k needs a focused non-password editable field; none was focused, so no key was dispatched.")
+                            ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("$k needs a focused non-password editable field; none was focused, so no key was dispatched."))
                         val beforeText = beforeEditor.text.orEmpty()
                         val keyAccepted = device.pressKey(k)
                         if (!keyAccepted) {
@@ -1624,12 +1570,12 @@ class RecipeExecutor(
                                 }
                                 "ctrl_v" -> {
                                     val changedOrExpected = afterEditor != null &&
-                                        (afterText != beforeText || expectedClipboardText?.let { it.isNotEmpty() && it in afterText } == true)
+                                        (afterText != beforeText || state.expectedClipboardText?.let { it.isNotEmpty() && it in afterText } == true)
                                     if (changedOrExpected) RecipeOutcome.Verified("Ctrl+V paste read back in the editor.")
                                     else if (device.nodeAction(beforeEditor, "paste", emptyMap())) {
                                         val pasteObservation = device.observe()
                                         val pastedText = pasteObservation?.nodes?.firstOrNull { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags }?.text.orEmpty()
-                                        if (pastedText != beforeText || expectedClipboardText?.let { it.isNotEmpty() && it in pastedText } == true) RecipeOutcome.Verified("Ctrl+V paste read back in the editor (route=accessibility_paste).")
+                                        if (pastedText != beforeText || state.expectedClipboardText?.let { it.isNotEmpty() && it in pastedText } == true) RecipeOutcome.Verified("Ctrl+V paste read back in the editor (route=accessibility_paste).")
                                         else RecipeOutcome.Failed("Ctrl+V was dispatched but editor text did not prove a paste.")
                                     } else RecipeOutcome.Failed("Ctrl+V was dispatched but editor text did not prove a paste.")
                                 }
@@ -1647,16 +1593,23 @@ class RecipeExecutor(
                     }
                 }
                 "wait_for" -> { val text=fields["text"].orEmpty(); val timeout=fields["timeout_ms"]!!.toLong(); var elapsed=0L; var found=false; while(elapsed<=timeout){ val obs=device.observe(); if((fields["surface"]==null || obs?.foregroundPackage==fields["surface"]) && obs?.nodes?.any{it.text==text}==true){found=true;break}; if(elapsed==timeout) break; sleeper(minOf(250,timeout-elapsed)); elapsed+=minOf(250,timeout-elapsed) }; if(found) RecipeOutcome.Verified("Exact text appeared.") else RecipeOutcome.Failed("Timed out waiting for exact text '$text'.") }
-                "read_screen" -> { val obs=device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable."); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return RecipeOutcome.Failed("read_screen surface is not foreground."); val hidden=obs.nodes.filterNot(obs::selectable); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} visible=${obs.nodes.size-hidden.size} hidden=${hidden.size} texts=${obs.nodes.mapNotNull{node -> node.text?.let { text -> text.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120) + (if(obs.selectable(node)) "" else "[hidden:${node.visibilityReason ?: obs.screenBounds?.let { screen -> RecipeIdentity.visibilityReason(node,obs.topWindowLayer,screen) } ?: "unknown"}]") }}.take(100).joinToString("|")}"); RecipeOutcome.Verified("Screen text read.") }
+
+                else -> error("Unexpected imported step type: ${step.type}")
+    })
+    private suspend fun dispatchImportedGroup4(
+        recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
+        step: RecipeStep, fields: Map<String, String>, index: Int, state: ImportedDispatchState,
+    ): ImportedStepDispatch = ImportedStepDispatch.Outcome(when (step.type) {
+                "read_screen" -> { val obs=device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable.")); if(fields["surface"]!=null && obs.foregroundPackage!=fields["surface"]) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("read_screen surface is not foreground.")); val hidden=obs.nodes.filterNot(obs::selectable); log("read_screen package=${obs.foregroundPackage} nodes=${obs.nodes.size} visible=${obs.nodes.size-hidden.size} hidden=${hidden.size} texts=${obs.nodes.mapNotNull{node -> node.text?.let { text -> text.replace(Regex("[\\r\\n\\u0000-\\u001f]")," ").take(120) + (if(obs.selectable(node)) "" else "[hidden:${node.visibilityReason ?: obs.screenBounds?.let { screen -> RecipeIdentity.visibilityReason(node,obs.topWindowLayer,screen) } ?: "unknown"}]") }}.take(100).joinToString("|")}"); RecipeOutcome.Verified("Screen text read.") }
                 "find_text" -> {
                     val query = fields["text"]
-                    if (query.isNullOrBlank()) return RecipeOutcome.Blocked("find_text needs non-blank text.")
+                    if (query.isNullOrBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("find_text needs non-blank text."))
                     val mode = fields["match"] ?: "contains"
-                    if (mode !in setOf("exact", "contains")) return RecipeOutcome.Blocked("find_text match must be exact or contains.")
+                    if (mode !in setOf("exact", "contains")) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("find_text match must be exact or contains."))
                     val surface = fields["surface"]
-                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("find_text surface is not a valid package name.")
-                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
-                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("find_text surface is not foreground.")
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("find_text surface is not a valid package name."))
+                    val obs = device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable."))
+                    if (surface != null && obs.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("find_text surface is not foreground."))
                     val result = PerceptionVerbs.findText(obs, query, mode == "exact").matches
                     log("find_text query=${PerceptionVerbs.sanitize(query)} match=$mode count=${result.size}")
                     if (result.isNotEmpty()) log("find_text matches=${result.take(20).joinToString(" | ") { PerceptionVerbs.describeNode(it) }}")
@@ -1666,15 +1619,15 @@ class RecipeExecutor(
                 "list_elements" -> {
                     val filter = fields["filter"]
                     val allowed = setOf("clickable", "editable", "password", "focused", "checked", "selected", "scrollable", "long_clickable")
-                    if (filter != null && filter !in allowed) return RecipeOutcome.Blocked("list_elements filter is unsupported.")
+                    if (filter != null && filter !in allowed) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("list_elements filter is unsupported."))
                     val contains = fields["contains"]
-                    if (contains != null && contains.isBlank()) return RecipeOutcome.Blocked("list_elements contains must be non-blank.")
-                    val limit = fields["limit"]?.toIntOrNull() ?: if (fields["limit"] == null) 100 else return RecipeOutcome.Blocked("list_elements limit must be an integer from 1 to 200.")
-                    if (limit !in 1..200) return RecipeOutcome.Blocked("list_elements limit must be an integer from 1 to 200.")
+                    if (contains != null && contains.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("list_elements contains must be non-blank."))
+                    val limit = fields["limit"]?.toIntOrNull() ?: if (fields["limit"] == null) 100 else return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("list_elements limit must be an integer from 1 to 200."))
+                    if (limit !in 1..200) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("list_elements limit must be an integer from 1 to 200."))
                     val surface = fields["surface"]
-                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("list_elements surface is not a valid package name.")
-                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
-                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("list_elements surface is not foreground.")
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("list_elements surface is not a valid package name."))
+                    val obs = device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable."))
+                    if (surface != null && obs.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("list_elements surface is not foreground."))
                     val nodes = PerceptionVerbs.listElements(obs, filter, contains, limit)
                     log("list_elements count=${nodes.size} filter=${filter ?: "none"}")
                     if (nodes.isNotEmpty()) log("list_elements elements=${nodes.joinToString(" | ") { PerceptionVerbs.describeNode(it) }}")
@@ -1683,21 +1636,21 @@ class RecipeExecutor(
                 "extract_text" -> {
                     val contains = fields["contains"]
                     val viewId = fields["view_id_contains"]
-                    if (contains != null && contains.isBlank()) return RecipeOutcome.Blocked("extract_text contains must be non-blank.")
-                    if (viewId != null && viewId.isBlank()) return RecipeOutcome.Blocked("extract_text view_id_contains must be non-blank.")
+                    if (contains != null && contains.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("extract_text contains must be non-blank."))
+                    if (viewId != null && viewId.isBlank()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("extract_text view_id_contains must be non-blank."))
                     val surface = fields["surface"]
-                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("extract_text surface is not a valid package name.")
-                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
-                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("extract_text surface is not foreground.")
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("extract_text surface is not a valid package name."))
+                    val obs = device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable."))
+                    if (surface != null && obs.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("extract_text surface is not foreground."))
                     val texts = PerceptionVerbs.extractTexts(obs, contains, viewId)
                     log("extract_text count=${texts.size} texts=${texts.joinToString(" | ")}")
                     RecipeOutcome.Verified("Extracted ${texts.size} text item(s).")
                 }
                 "dialog_state" -> {
                     val surface = fields["surface"]
-                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("dialog_state surface is not a valid package name.")
-                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
-                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("dialog_state surface is not foreground.")
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("dialog_state surface is not a valid package name."))
+                    val obs = device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable."))
+                    if (surface != null && obs.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("dialog_state surface is not foreground."))
                     val state = PerceptionVerbs.dialogState(obs)
                     log("dialog_state present=${state.present} reason=${state.reason} title=${state.title ?: "none"} buttons=${state.buttons.joinToString(",").ifBlank { "none" }}")
                     if (state.present) RecipeOutcome.Verified("A dialog is showing.${if (state.buttons.isEmpty()) "" else " Buttons: ${state.buttons.joinToString(", ")}."}")
@@ -1705,55 +1658,142 @@ class RecipeExecutor(
                 }
                 "diagnose_screen" -> {
                     val surface = fields["surface"]
-                    if (surface != null && !RecipeFences.validPackageName(surface)) return RecipeOutcome.Blocked("diagnose_screen surface is not a valid package name.")
-                    val obs = device.observe() ?: return RecipeOutcome.Failed("Accessibility tree unavailable.")
-                    if (surface != null && obs.foregroundPackage != surface) return RecipeOutcome.Failed("diagnose_screen surface is not foreground.")
+                    if (surface != null && !RecipeFences.validPackageName(surface)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("diagnose_screen surface is not a valid package name."))
+                    val obs = device.observe() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("Accessibility tree unavailable."))
+                    if (surface != null && obs.foregroundPackage != surface) return ImportedStepDispatch.Terminal(RecipeOutcome.Failed("diagnose_screen surface is not foreground."))
                     val d = PerceptionVerbs.diagnose(obs)
                     log("diagnose_screen package=${d.foregroundPackage} nodes=${d.nodeCount} clickable=${d.clickable} editable=${d.editable} password_fields=${d.passwordFields} title=${d.title ?: "none"} fingerprint=${d.fingerprint} empty_tree=${d.emptyTree}")
                     RecipeOutcome.Verified("Diagnosed ${d.foregroundPackage}: ${d.nodeCount} nodes, ${d.clickable} clickable, ${d.editable} editable.")
                 }
                 "list_apps" -> { val apps=device.listApps().take(200); log("list_apps count=${apps.size} items=${apps.joinToString("|"){(label,pkg)->"${label.take(100)}:$pkg"}}"); RecipeOutcome.Verified("Listed ${apps.size} launchable apps.") }
                 "list_users" -> { val users=device.listUsers(); if(users.isEmpty()) RecipeOutcome.Failed("Could not list users; the shell helper may not be running.") else { log("list_users count=${users.size} items=${users.joinToString("|"){"${it.id}:${it.name}:${if(it.running) "running" else "stopped"}"}}"); RecipeOutcome.Verified("Listed ${users.size} user profile(s): ${users.joinToString(", "){"${it.id} ${it.name} (${if(it.running) "running" else "stopped"})"}}.") } }
-                "list_packages" -> { val user=fields["user"]?.toIntOrNull() ?: if(fields["user"]==null) 0 else return RecipeOutcome.Blocked("list_packages user must be an integer from 0 to 999."); if(user !in 0..999) return RecipeOutcome.Blocked("list_packages user must be an integer from 0 to 999."); val pkgs=device.listPackages(user); if(pkgs.isEmpty()) RecipeOutcome.Failed("Could not list packages; the shell helper may not be running, or user $user has no packages.") else { log("list_packages user=$user count=${pkgs.size} items=${pkgs.take(500).joinToString("|")}"); RecipeOutcome.Verified("Listed ${pkgs.size} packages for user $user.") } }
-                "restart_app" -> { val raw=fields["value"] ?: fields["app"] ?: fields["package"].orEmpty(); val packageName=RecipeFences.APP_PACKAGES[raw.lowercase()] ?: raw; val label=RecipeFences.APP_LABELS[raw.lowercase()] ?: raw; val user=fields["user"]?.toIntOrNull() ?: if(fields["user"]==null) 0 else return RecipeOutcome.Blocked("restart_app user must be an integer from 0 to 999."); if(user !in 0..999) return RecipeOutcome.Blocked("restart_app user must be an integer from 0 to 999."); if(!RecipeFences.validPackageName(packageName)) return RecipeOutcome.Blocked("restart_app package has invalid Android package syntax."); if(!device.restartApp(packageName,user)) RecipeOutcome.Failed("Could not restart $label (user $user); the shell helper may not be running.") else { val observation=observeUntil(12){it.foregroundPackage==packageName}; if(observation!=null){readbackVerified=true;RecipeOutcome.Verified("Restarted $label (user $user) and verified it in the foreground.")} else {val seen=device.observe()?.foregroundPackage;RecipeOutcome.Failed("The operated display showed ${seen ?: "no focused app"}, not $label after restart (user $user), so I stopped.")} } }
-                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); val subject=fields["subject"]?.takeIf{it.isNotBlank()}; if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval."); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text,"share_subject" to subject.orEmpty()))!=true) return RecipeOutcome.Declined("You declined sharing to the messaging surface."); val wait=outwardPacer?.tryClaim() ?: 0; if(wait>0) return RecipeOutcome.Blocked("Outward writes are spaced out. Wait about ${((wait+999)/1000)} seconds; nothing was sent.") }; if(lockScreenWriteGate.isLockedNow()) return RecipeOutcome.Blocked("Your phone is locked, so nothing was sent. Unlock it and try again."); val extras=linkedMapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"); subject?.let{extras["android.intent.extra.SUBJECT"]=it}; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
+                "list_packages" -> { val user=fields["user"]?.toIntOrNull() ?: if(fields["user"]==null) 0 else return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("list_packages user must be an integer from 0 to 999.")); if(user !in 0..999) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("list_packages user must be an integer from 0 to 999.")); val pkgs=device.listPackages(user); if(pkgs.isEmpty()) RecipeOutcome.Failed("Could not list packages; the shell helper may not be running, or user $user has no packages.") else { log("list_packages user=$user count=${pkgs.size} items=${pkgs.take(500).joinToString("|")}"); RecipeOutcome.Verified("Listed ${pkgs.size} packages for user $user.") } }
+                "restart_app" -> { val raw=fields["value"] ?: fields["app"] ?: fields["package"].orEmpty(); val packageName=RecipeFences.APP_PACKAGES[raw.lowercase()] ?: raw; val label=RecipeFences.APP_LABELS[raw.lowercase()] ?: raw; val user=fields["user"]?.toIntOrNull() ?: if(fields["user"]==null) 0 else return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("restart_app user must be an integer from 0 to 999.")); if(user !in 0..999) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("restart_app user must be an integer from 0 to 999.")); if(!RecipeFences.validPackageName(packageName)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("restart_app package has invalid Android package syntax.")); if(!device.restartApp(packageName,user)) RecipeOutcome.Failed("Could not restart $label (user $user); the shell helper may not be running.") else { val observation=observeUntil(12){it.foregroundPackage==packageName}; if(observation!=null){state.readbackVerified=true;RecipeOutcome.Verified("Restarted $label (user $user) and verified it in the foreground.")} else {val seen=device.observe()?.foregroundPackage;RecipeOutcome.Failed("The operated display showed ${seen ?: "no focused app"}, not $label after restart (user $user), so I stopped.")} } }
+                "share_text" -> { val pkg=fields["package"]; val text=fields["text"].orEmpty(); val subject=fields["subject"]?.takeIf{it.isNotBlank()}; if(pkg in RecipeFences.SEND_SURFACES) { if(recipe.recipeClass!=RecipeClass.C || !recipe.approvalRequired || !recipe.approvalPerAction) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Sharing to a messaging surface requires class C per-action approval.")); if(approvals?.awaitApproval(recipe, values + derived + mapOf("share_package" to pkg.orEmpty(),"share_text" to text,"share_subject" to subject.orEmpty()))!=true) return ImportedStepDispatch.Terminal(RecipeOutcome.Declined("You declined sharing to the messaging surface.")); val wait=outwardPacer?.tryClaim() ?: 0; if(wait>0) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Outward writes are spaced out. Wait about ${((wait+999)/1000)} seconds; nothing was sent.")) }; if(lockScreenWriteGate.isLockedNow()) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("Your phone is locked, so nothing was sent. Unlock it and try again.")); val extras=linkedMapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"); subject?.let{extras["android.intent.extra.SUBJECT"]=it}; val ok=device.sendIntent("android.intent.action.SEND",null,pkg,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Share chooser dispatched.") else RecipeOutcome.Failed("Share intent was rejected.") }
                 "calendar_event" -> { val extras=linkedMapOf("title" to fields["title"].orEmpty(),"beginTime" to "\u00014:${fields["begin_ms"]}"); listOf("end_ms" to "endTime","location" to "eventLocation","description" to "description").forEach{(k,v)->fields[k]?.let{extras[v]=if(k=="end_ms")"\u00014:$it" else it}}; fields["all_day"]?.let{extras["allDay"]="\u00012:${it.toBoolean()}"}; val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,extras,0); if(ok) RecipeOutcome.DispatchedUnverified("Calendar event editor opened.") else RecipeOutcome.Failed("Calendar insert intent was rejected.") }
                 "show_alarms" -> if(device.sendIntent("android.intent.action.SHOW_ALARMS",null,null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Alarm list opened.") else RecipeOutcome.Failed("Show alarms intent rejected.")
                 "dial" -> if(device.sendIntent("android.intent.action.DIAL","tel:${fields["number"]}",null,emptyMap(),0)) RecipeOutcome.DispatchedUnverified("Dialer opened with number; no call placed.") else RecipeOutcome.Failed("Dial intent rejected.")
                 "compose_email" -> { val address=java.net.URLEncoder.encode(fields["to"].orEmpty(), "UTF-8").replace("+", "%20"); val uri="mailto:$address"; val extras=mapOf("android.intent.extra.SUBJECT" to fields["subject"].orEmpty(),"android.intent.extra.TEXT" to fields["body"].orEmpty()); if(device.sendIntent("android.intent.action.SENDTO",uri,null,extras,0)) RecipeOutcome.DispatchedUnverified("Email composer opened; message not sent.") else RecipeOutcome.Failed("Email compose intent rejected.") }
-                "create_note" -> { val pkg=fields["package"]; if(pkg!=null && !RecipeFences.validPackageName(pkg)) return RecipeOutcome.Blocked("create_note package has invalid package syntax."); val text=listOfNotNull(fields["title"],fields["text"]).joinToString("\n"); val native=android.os.Build.VERSION.SDK_INT>=34 && device.sendIntent("android.intent.action.CREATE_NOTE",null,pkg,mapOf("android.intent.extra.TEXT" to text),0); val ok=native || (pkg!=null && device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0)); if(ok) RecipeOutcome.DispatchedUnverified("Note intent dispatched.") else RecipeOutcome.Failed("No supported note intent route; ACTION_CREATE_NOTE requires API 34 or a pinned notes package fallback.") }
-                "reminder" -> { val due=fields["due_ms"]?.toLongOrNull() ?: return RecipeOutcome.Blocked("No reminder scheduler/receiver substrate exists in this directory; due_ms is required for calendar fallback."); val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,mapOf("title" to fields["text"].orEmpty(),"beginTime" to "\u00014:$due"),0); if(ok) RecipeOutcome.DispatchedUnverified("Reminder represented as a calendar event because no reminder substrate exists.") else RecipeOutcome.Failed("Calendar fallback for reminder was rejected.") }
-                else -> RecipeOutcome.Failed("Unsupported imported step '${step.type}'.")
-            } } catch (failure: Throwable) {
+                "create_note" -> { val pkg=fields["package"]; if(pkg!=null && !RecipeFences.validPackageName(pkg)) return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("create_note package has invalid package syntax.")); val text=listOfNotNull(fields["title"],fields["text"]).joinToString("\n"); val native=android.os.Build.VERSION.SDK_INT>=34 && device.sendIntent("android.intent.action.CREATE_NOTE",null,pkg,mapOf("android.intent.extra.TEXT" to text),0); val ok=native || (pkg!=null && device.sendIntent("android.intent.action.SEND",null,pkg,mapOf("android.intent.extra.TEXT" to text,"android.intent.extra.MIME_TYPE" to "text/plain"),0)); if(ok) RecipeOutcome.DispatchedUnverified("Note intent dispatched.") else RecipeOutcome.Failed("No supported note intent route; ACTION_CREATE_NOTE requires API 34 or a pinned notes package fallback.") }
+                "reminder" -> { val due=fields["due_ms"]?.toLongOrNull() ?: return ImportedStepDispatch.Terminal(RecipeOutcome.Blocked("No reminder scheduler/receiver substrate exists in this directory; due_ms is required for calendar fallback.")); val ok=device.sendIntent("android.intent.action.INSERT","content://com.android.calendar/events",null,mapOf("title" to fields["text"].orEmpty(),"beginTime" to "\u00014:$due"),0); if(ok) RecipeOutcome.DispatchedUnverified("Reminder represented as a calendar event because no reminder substrate exists.") else RecipeOutcome.Failed("Calendar fallback for reminder was rejected.") }
+    })
+
+    private fun finish(outcome: RecipeOutcome): RecipeRunResult {
+        if (contentOutcome) log("outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
+        else log("outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
+        return RecipeRunResult(outcome, evidence.toList())
+    }
+
+    /** Imported recipes are data interpreted through the same narrow device API.
+     * A class-C send delegates the complete proven composite so approval,
+     * dedupe and post-approval re-verification stay one indivisible path. */
+    private suspend fun executeImported(
+        recipe: Recipe, values: Map<String, String>, derived: Map<String, String>,
+    ): RecipeOutcome {
+        if (recipe.steps.any { it.type in setOf("sandbox_command", "shell_command") } && recipe.steps.any { it.type == "send_message" })
+            return RecipeOutcome.Blocked("Command steps and send_message cannot be mixed in one recipe; nothing ran.")
+        if (recipe.steps.any { it.type == "send_message" } &&
+            recipe.steps.none { it.type in setOf("ask_user", "handle_obstacle", "end_not_done") })
+            return sendMessage(recipe, values + derived)
+        val state = ImportedDispatchState((values + derived).toMutableMap())
+        for ((index, step) in recipe.steps.withIndex()) {
+            val fields = step.fields.mapValues { state.expand(it.value) }
+            when (step.type) {
+                "ask_user" -> {
+                    val question = fields["question"].orEmpty()
+                    val options = fields["options"]
+                    if (!ControlVerbs.validText(question))
+                        return RecipeOutcome.Blocked("ask_user question must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    if (options != null && !ControlVerbs.validText(options))
+                        return RecipeOutcome.Blocked("ask_user options must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    log("imported_step=$index ask_user question_length=${question.length}")
+                    val handler = producerHandler ?: return RecipeOutcome.Blocked(ControlVerbs.askUserMessage(question, options))
+                    val answer = handler.ask(producerRunKey, conversationId(), question, ControlVerbs.optionButtons(options))
+                        ?: return RecipeOutcome.Declined("You stopped this recipe while it was waiting for an answer.")
+                    state.slots["answer"] = answer
+                    sensitiveEvidenceValues += answer
+                    log("imported_step=$index ask_user resumed answer_length=${answer.length}")
+                    continue
+                }
+                "handle_obstacle" -> {
+                    val obstacle = fields["obstacle"].orEmpty()
+                    val strategy = fields["strategy"].orEmpty()
+                    if (!ControlVerbs.validText(obstacle))
+                        return RecipeOutcome.Blocked("handle_obstacle obstacle must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    if (!ControlVerbs.validStrategy(strategy))
+                        return RecipeOutcome.Blocked("handle_obstacle strategy must be ask_user, hand_to_user, or end_not_done.")
+                    log("imported_step=$index handle_obstacle strategy=$strategy obstacle_length=${obstacle.length}")
+                    if (strategy == "end_not_done") return RecipeOutcome.Failed(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                    if (producerHandler == null) return RecipeOutcome.Blocked(ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                    if (strategy == "ask_user") {
+                        val answer = producerHandler.ask(producerRunKey, conversationId(),
+                            ControlVerbs.handleObstacleMessage(obstacle, strategy), emptyList())
+                            ?: return RecipeOutcome.Declined("You stopped this recipe while it was waiting for an answer.")
+                        state.slots["answer"] = answer
+                        sensitiveEvidenceValues += answer
+                        log("imported_step=$index handle_obstacle resumed answer_length=${answer.length}")
+                    } else {
+                        val outcome = producerHandler.handOver(producerRunKey, conversationId(),
+                            com.battlesbudz.jarvis.v2.capsule.TakeoverReason.Decision,
+                            ControlVerbs.handleObstacleMessage(obstacle, strategy))
+                        if (outcome == com.battlesbudz.jarvis.v2.capsule.ProducerWaitOutcome.Cancelled)
+                            return RecipeOutcome.Declined("You stopped this recipe while it was handed over.")
+                        log("imported_step=$index handle_obstacle handed_back")
+                    }
+                    continue
+                }
+                "end_not_done" -> {
+                    val reason = fields["reason"].orEmpty()
+                    if (!ControlVerbs.validText(reason))
+                        return RecipeOutcome.Blocked("end_not_done reason must be non-blank and at most ${ControlVerbs.MAX_LENGTH} characters.")
+                    log("imported_step=$index end_not_done reason_length=${reason.length}")
+                    return RecipeOutcome.Failed(ControlVerbs.endNotDoneMessage(reason))
+                }
+            }
+            val irreversible = IrreversibleActionDetector.irreversibleReason(step.type, fields)
+            if (irreversible != null && !(recipe.recipeClass == RecipeClass.C && recipe.approvalRequired && recipe.approvalPerAction))
+                return RecipeOutcome.Blocked("This step could be irreversible (${irreversible}); it needs your exact per-action approval. Nothing ran.")
+            val outcome = try {
+                when (val dispatched = when (step.type) {
+                "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command", "read_file", "search_files", "run_bundled_script", "settings_list", "write_file", "share_file", "settings_set", "profile_edit", "spawn_agent", "get_location", "toast", "notification", "media_play_from_search", "open_url", "take_picture", "swipe", "screenshot", "long_press_text", "clipboard_write" -> dispatchImportedGroup1(recipe, values, derived, step, fields, index, state)
+                "paste_clipboard", "dismiss_overlay", "probe_state", "app_function_list", "launch_app", "wait_seconds", "press_back", "intent_view", "ui_click", "ui_click_xy_percent", "ui_click_identity", "ui_click_fab", "click_if_present", "drag_element", "click_text", "set_timer", "set_alarm", "torch", "volume_step", "brightness" -> dispatchImportedGroup2(recipe, values, derived, step, fields, index, state)
+                "media_control", "go_home", "write_audit", "open_thread", "focus_field", "type_text", "repeat_until", "send_message", "shell_command", "sandbox_command", "node_action", "set_wheel", "global_action", "gesture", "double_tap", "clear_text", "scroll", "finish_display", "press_key", "wait_for" -> dispatchImportedGroup3(recipe, values, derived, step, fields, index, state)
+                "read_screen", "find_text", "list_elements", "extract_text", "dialog_state", "diagnose_screen", "list_apps", "list_users", "list_packages", "restart_app", "share_text", "calendar_event", "show_alarms", "dial", "compose_email", "create_note", "reminder" -> dispatchImportedGroup4(recipe, values, derived, step, fields, index, state)
+                    else -> dispatchImportedGroup4(recipe, values, derived, step, fields, index, state)
+                }) {
+                    is ImportedStepDispatch.Terminal -> return dispatched.outcome
+                    is ImportedStepDispatch.Outcome -> dispatched.outcome
+                }
+            } catch (failure: Throwable) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 val stopped = RecipeOutcome.Failed("Imported step $index (${step.type}) threw ${failure.javaClass.simpleName}; nothing further ran.")
                 log("imported_step=$index type=${step.type} exception=${failure.javaClass.simpleName} stopped=true")
                 return stopped
             }
-            if (step.type == "press_key" && step.fields["key"] == "ctrl_c") readbackVerified = false
+            if (step.type == "press_key" && step.fields["key"] == "ctrl_c") state.readbackVerified = false
             if (step.type == "finish_display" && outcome is RecipeOutcome.Verified)
-                finishDisplayVerifiedMessage = outcome.message
-            if (outcome is RecipeOutcome.Verified) readbackVerified = true
-            if (outcome is RecipeOutcome.Verified) lastVerifiedMessage = outcome.message
-            terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command") }
+                state.finishDisplayVerifiedMessage = outcome.message
+            if (outcome is RecipeOutcome.Verified) state.readbackVerified = true
+            if (outcome is RecipeOutcome.Verified) state.lastVerifiedMessage = outcome.message
+            state.terminalFileOutcome = outcome.takeIf { step.type in setOf("read_file", "write_file", "search_files", "share_file", "settings_list", "settings_set", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command") }
             if (step.type in setOf("read_file", "search_files", "profile_edit", "run_bundled_script", "spawn_agent", "web_capture", "web_evaluate_js", "web_site_mode", "web_script", "web_site_command", "get_location"))
                 log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message_length=${outcome.message.length}")
             else log("imported_step=$index type=${step.type} outcome=${outcome.javaClass.simpleName} message=${outcome.message}")
             if (outcome !is RecipeOutcome.Verified && outcome !is RecipeOutcome.DispatchedUnverified) return outcome
         }
-        terminalFileOutcome?.let { return it }
+        state.terminalFileOutcome?.let { return it }
         val foregroundCheck = recipe.verify.firstOrNull { it.type == "foreground_package" }
-        if (foregroundCheck != null && device.observe()?.foregroundPackage == expand(foregroundCheck.value)) {
+        if (foregroundCheck != null && device.observe()?.foregroundPackage == state.expand(foregroundCheck.value)) {
             log("imported_verify foreground_package=passed")
-            return RecipeOutcome.Verified(finishDisplayVerifiedMessage ?: lastVerifiedMessage
+            return RecipeOutcome.Verified(state.finishDisplayVerifiedMessage ?: state.lastVerifiedMessage
                 ?: "Imported recipe ${recipe.name} completed and foreground verification passed.")
         }
-        return if (readbackVerified) RecipeOutcome.Verified(
-            finishDisplayVerifiedMessage ?: lastVerifiedMessage
+        return if (state.readbackVerified) RecipeOutcome.Verified(
+            state.finishDisplayVerifiedMessage ?: state.lastVerifiedMessage
                 ?: "Imported recipe ${recipe.name} completed with device readback.")
         else RecipeOutcome.DispatchedUnverified(
             "Imported recipe ${recipe.name} steps were dispatched; no final device readback proves the requested result." +
-                sandboxSummaries.takeIf { it.isNotEmpty() }?.joinToString(prefix = " Sandbox result: ", separator = "; ").orEmpty())
+                state.sandboxSummaries.takeIf { it.isNotEmpty() }?.joinToString(prefix = " Sandbox result: ", separator = "; ").orEmpty())
     }
 
     private fun redactSandboxOutput(value: String, hiddenValues: Collection<String>): String {
