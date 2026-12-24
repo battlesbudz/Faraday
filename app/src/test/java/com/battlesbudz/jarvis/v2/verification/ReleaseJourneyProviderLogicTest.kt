@@ -160,7 +160,8 @@ class ReleaseJourneyProviderLogicTest {
             val dispatcher = ProviderDispatcher(ToolTaskLedger(), ProviderRegistry(), registry,
                 mapOf(provider to McpInvoker(registry, http, credentials)))
             // A free tool call dispatches through the real transport.
-            val ok = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x")))
+            // Approve this exact call so the test reaches the real transport.
+            val ok = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x"), userApproved = true))
             assertTrue(ok is ProviderCallResult.Success)
             assertEquals("stub-result", (ok as ProviderCallResult.Success).data["text"])
             // Paid-service default: disabled until explicitly enabled, and
@@ -177,7 +178,8 @@ class ReleaseJourneyProviderLogicTest {
             stub.toolNames = listOf("free_lookup", "paid_export_changed")
             val changed = registry.refresh(serverId)
             assertEquals(McpServerState.SCHEMA_CHANGED, changed.state)
-            val blocked = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x")))
+            // Pass the approval gate so the schema availability check is reached.
+            val blocked = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x"), userApproved = true))
             assertTrue(blocked is ProviderCallResult.TypedError)
             assertEquals(ProviderErrorCode.PROVIDER_UNAVAILABLE,
                 (blocked as ProviderCallResult.TypedError).code)
@@ -193,7 +195,8 @@ class ReleaseJourneyProviderLogicTest {
             stub.requireToken = "good-token"
             assertTrue(registry.disconnect(serverId))
             assertEquals(McpServerState.DISABLED, registry.status(serverId)!!.state)
-            val gone = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x")))
+            // Pass the approval gate so the disconnected availability check is reached.
+            val gone = dispatcher.dispatch(ProviderCall(provider, "free_lookup", mapOf("q" to "x"), userApproved = true))
             assertTrue(gone is ProviderCallResult.TypedError)
             val goneError = gone as ProviderCallResult.TypedError
             assertEquals(ProviderErrorCode.PROVIDER_UNAVAILABLE, goneError.code)

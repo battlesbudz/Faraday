@@ -1,6 +1,9 @@
 package com.battlesbudz.jarvis.v2.actions
 
 import java.util.UUID
+import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * M3 MCP server management (D07, T17): guided setup, custom URLs, secure
@@ -73,7 +76,7 @@ data class McpServerStatus(
 
 /**
  * Per-tool review fingerprint: covers the full review surface (input
- * schema, description, scopes and pricing), not just the schema document.
+ * schema, description, scopes, pricing and safety annotations), not just the schema document.
  * A scope-only change lands in [McpServerStatus.changedToolNames] and must
  * be re-enabled explicitly, exactly like a schema change.
  */
@@ -83,9 +86,129 @@ private fun toolReviewFingerprint(tool: McpTool): String = McpProtocol.schemaHas
         tool.description,
         McpProtocol.canonicalSchema(tool.inputSchemaJson),
         tool.scopes.sorted().joinToString(","),
-        tool.pricing.toString()
+        tool.pricing.toString(),
+        tool.annotations.toString()
     ).joinToString("\n")
 )
+
+/** Store reviewed server metadata only. Credentials and live sessions stay elsewhere. */
+fun encodeMcpServers(statuses: List<McpServerStatus>): String = JSONObject()
+    .put("version", 1)
+    .put("servers", JSONArray().apply {
+        statuses.forEach { status ->
+            put(JSONObject()
+                .put("config", JSONObject()
+                    .put("id", status.config.id)
+                    .put("name", status.config.name)
+                    .put("url", status.config.url)
+                    .put("authRef", status.config.authRef ?: JSONObject.NULL)
+                    .put("enabled", status.config.enabled))
+                .put("state", status.state.name)
+                .put("explanation", status.explanation)
+                .put("tools", JSONArray().apply {
+                    status.tools.forEach { tool -> put(JSONObject()
+                        .put("name", tool.name)
+                        .put("description", tool.description)
+                        .put("inputSchemaJson", tool.inputSchemaJson)
+                        .put("scopes", JSONArray(tool.scopes.toList()))
+                        .put("pricing", tool.pricing.name)
+                        .put("annotations", JSONObject()
+                            .put("title", tool.annotations.title ?: JSONObject.NULL)
+                            .put("readOnlyHint", tool.annotations.readOnlyHint)
+                            .put("destructiveHint", tool.annotations.destructiveHint)
+                            .put("idempotentHint", tool.annotations.idempotentHint)
+                            .put("openWorldHint", tool.annotations.openWorldHint))) }
+                })
+                .put("enabledTools", JSONArray(status.enabledTools.toList()))
+                .put("schemaHash", status.schemaHash ?: JSONObject.NULL)
+                .put("toolSchemaHashes", JSONObject().apply {
+                    status.toolSchemaHashes.forEach { (name, hash) -> put(name, hash) }
+                })
+                .put("changedToolNames", JSONArray(status.changedToolNames.toList()))
+                .put("pendingSchemaHash", status.pendingSchemaHash ?: JSONObject.NULL)
+                .put("protocolVersion", status.protocolVersion ?: JSONObject.NULL))
+        }
+    }).toString()
+
+/** Bad files are ignored, and individual invalid server configs are skipped. */
+fun decodeMcpServers(text: String): List<McpServerStatus> {
+    if (text.isBlank()) return emptyList()
+    return try {
+        val entries = JSONObject(text).optJSONArray("servers") ?: return emptyList()
+        buildList {
+            for (index in 0 until entries.length()) {
+                val entry = entries.optJSONObject(index) ?: continue
+                val configJson = entry.optJSONObject("config") ?: continue
+                val config = try {
+                    McpServerConfig(
+                        id = configJson.optString("id", ""),
+                        name = configJson.optString("name", ""),
+                        url = configJson.optString("url", ""),
+                        authRef = if (configJson.isNull("authRef")) null else configJson.optString("authRef", ""),
+                        enabled = configJson.optBoolean("enabled", true)
+                    )
+                } catch (_: Exception) { continue }
+                val stateName = entry.optString("state", "")
+                val storedState = try { McpServerState.valueOf(stateName) }
+                    catch (_: Exception) { McpServerState.UNAVAILABLE }
+                val restoredState = if (storedState == McpServerState.CONNECTED)
+                    McpServerState.UNAVAILABLE else storedState
+                val tools = entry.optJSONArray("tools")?.let { array ->
+                    (0 until array.length()).mapNotNull { i ->
+                        val item = array.optJSONObject(i) ?: return@mapNotNull null
+                        val pricing = try { ProviderPricing.valueOf(item.optString("pricing", "UNKNOWN")) }
+                            catch (_: Exception) { ProviderPricing.UNKNOWN }
+                        val scopes = item.optJSONArray("scopes")?.let { values ->
+                            (0 until values.length()).mapNotNull { values.optString(it, null) }.toSet()
+                        } ?: emptySet()
+                        val raw = item.optJSONObject("annotations")
+                        fun hint(name: String, default: Boolean) = (raw?.opt(name) as? Boolean) ?: default
+                        val title = raw?.optString("title", "")?.trim()?.takeIf { it.isNotBlank() }?.take(128)
+                        McpTool(item.optString("name", ""), item.optString("description", ""),
+                            item.optString("inputSchemaJson", "{}"), scopes, pricing,
+                            McpToolAnnotations(title, hint("readOnlyHint", false),
+                                hint("destructiveHint", true), hint("idempotentHint", false),
+                                hint("openWorldHint", true)))
+                    }
+                } ?: emptyList()
+                val hashes = entry.optJSONObject("toolSchemaHashes")?.let { obj ->
+                    obj.keys().asSequence().associateWith { obj.optString(it, "") }
+                } ?: emptyMap()
+                val explanation = if (storedState == McpServerState.CONNECTED)
+                    "Restored after restart. Refresh to reconnect before calls run."
+                else entry.optString("explanation", "")
+                add(McpServerStatus(config, restoredState, explanation, tools,
+                    entry.optJSONArray("enabledTools")?.stringsSet() ?: emptySet(),
+                    entry.optStringOrNull("schemaHash"), hashes,
+                    entry.optJSONArray("changedToolNames")?.stringsSet() ?: emptySet(),
+                    entry.optStringOrNull("pendingSchemaHash"), entry.optStringOrNull("protocolVersion"),
+                    sessionId = null))
+            }
+        }
+    } catch (_: Exception) { emptyList() }
+}
+
+private fun JSONArray.stringsSet(): Set<String> =
+    (0 until length()).mapNotNull { optString(it, null) }.toSet()
+
+private fun JSONObject.optStringOrNull(name: String): String? =
+    if (!has(name) || isNull(name)) null else optString(name, "").ifBlank { null }
+
+class McpServerStore(private val file: File) {
+    @Synchronized fun load(): List<McpServerStatus> = try {
+        if (!file.isFile) emptyList() else decodeMcpServers(file.readText())
+    } catch (_: Exception) { emptyList() }
+
+    @Synchronized fun save(statuses: List<McpServerStatus>) {
+        file.parentFile?.mkdirs()
+        val temp = File(file.parentFile ?: File("."), "${file.name}.tmp")
+        temp.writeText(encodeMcpServers(statuses))
+        if (!temp.renameTo(file)) {
+            temp.delete()
+            throw IllegalStateException("Could not save MCP server settings.")
+        }
+    }
+}
 
 /** Per-tool review fingerprints, for change detection finer than the whole-list hash. */
 private fun toolSchemaHashes(tools: List<McpTool>): Map<String, String> =
@@ -240,7 +363,8 @@ class McpSetupFlow(
  */
 class McpRegistry(
     private val http: McpHttpClient,
-    private val credentials: McpCredentialStore
+    private val credentials: McpCredentialStore,
+    private val onChanged: (List<McpServerStatus>) -> Unit = {}
 ) {
     private val servers = linkedMapOf<String, McpServerStatus>()
     private var requestId = 1000
@@ -254,12 +378,14 @@ class McpRegistry(
         val placed = if (id == status.config.id) status
             else status.copy(config = status.config.copy(id = id))
         servers[id] = placed
+        onChanged(all())
         return placed
     }
 
     fun remove(id: String): Boolean {
         val status = servers.remove(id) ?: return false
         status.config.authRef?.let { credentials.deleteSecret(it) }
+        onChanged(all())
         return true
     }
 
@@ -279,6 +405,7 @@ class McpRegistry(
         if (status.tools.none { it.name == toolName }) return false
         servers[serverId] = status.copy(
             enabledTools = if (enabled) status.enabledTools + toolName else status.enabledTools - toolName)
+        onChanged(all())
         return true
     }
 
@@ -287,6 +414,7 @@ class McpRegistry(
         val status = servers[serverId] ?: return false
         servers[serverId] = status.copy(state = McpServerState.DISABLED,
             explanation = "Disconnected. Calls to this server are unavailable until you reconnect.")
+        onChanged(all())
         return true
     }
 
@@ -416,6 +544,11 @@ class McpRegistry(
         return true
     }
 
+    /** Startup restoration does not write the same data back to disk. */
+    fun restore(statuses: List<McpServerStatus>) {
+        statuses.forEach { servers[it.config.id] = it }
+    }
+
     /**
      * Acknowledge a schema change after review: previously enabled tools
      * that are unchanged stay enabled; changed or new tools stay disabled
@@ -441,11 +574,13 @@ class McpRegistry(
             toolSchemaHashes = toolSchemaHashes(status.tools),
             pendingSchemaHash = null,
             changedToolNames = emptySet())
+        onChanged(all())
         return true
     }
 
     private fun put(id: String, status: McpServerStatus): McpServerStatus {
         servers[id] = status
+        onChanged(all())
         return status
     }
 }
@@ -473,6 +608,11 @@ class McpInvoker(
             return ProviderCallResult.TypedError(ProviderErrorCode.NOT_ENABLED,
                 "'${tool.name}' is not enabled on '${status.config.name}'. " +
                     "(${ProviderWireNames.describePricing(tool.pricing)})")
+        }
+        if (tool.approvalClass() == McpApprovalClass.NEEDS_APPROVAL && !call.userApproved) {
+            return ProviderCallResult.NeedsUserInteraction(
+                "'${tool.name}' on '${status.config.name}' can change, send, or delete data and needs approval.",
+                "Approve")
         }
         val headers = authenticationHeaders(credentials, status.config.authRef)
         status.sessionId?.let { headers[McpProtocol.SESSION_HEADER] = it }

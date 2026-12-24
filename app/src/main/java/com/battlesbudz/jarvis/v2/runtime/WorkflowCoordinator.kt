@@ -113,8 +113,14 @@ internal class WorkflowCoordinator(
     private val mcpHttpClient = UrlConnectionMcpHttpClient()
     private val mcpCredentialStore =
         com.battlesbudz.jarvis.v2.actions.AndroidKeystoreMcpCredentialStore(appContext)
+    private val mcpServerStore = com.battlesbudz.jarvis.v2.actions.McpServerStore(
+        java.io.File(appContext.filesDir, "mcp-servers.json"))
     /** Connected MCP servers: guided setup, refresh, enablement, disconnect. */
-    internal val mcpRegistry = McpRegistry(mcpHttpClient, mcpCredentialStore)
+    internal val mcpRegistry = McpRegistry(mcpHttpClient, mcpCredentialStore,
+        onChanged = { statuses -> runCatching { mcpServerStore.save(statuses) } })
+        .also { registry ->
+            registry.restore(runCatching { mcpServerStore.load() }.getOrDefault(emptyList()))
+        }
     private val mcpSetupFlow = McpSetupFlow(mcpHttpClient, mcpCredentialStore)
     /** Honest AppFunctions platform state (ordinary-app probe); null until the probe runs. */
     internal var appFunctionPlatformStatus: AppFunctionPlatformStatus? = null

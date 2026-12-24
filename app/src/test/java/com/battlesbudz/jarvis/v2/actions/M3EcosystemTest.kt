@@ -981,8 +981,9 @@ class M3EcosystemTest {
         val invoker = McpInvoker(registry, http, credentials)
         val providerA = ProviderId.mcp(placedA.config.id)
         val providerB = ProviderId.mcp(placedB.config.id)
-        assertTrue(invoker.invoke(ProviderCall(providerA, "search")) is ProviderCallResult.Success)
-        assertTrue(invoker.invoke(ProviderCall(providerB, "search")) is ProviderCallResult.Success)
+        // Approve these exact calls so the test exercises per-server secret handling.
+        assertTrue(invoker.invoke(ProviderCall(providerA, "search", userApproved = true)) is ProviderCallResult.Success)
+        assertTrue(invoker.invoke(ProviderCall(providerB, "search", userApproved = true)) is ProviderCallResult.Success)
         assertEquals("Bearer token-a", lastAuthFor(http.requests, urlA, "tools/call"))
         assertEquals("Bearer token-b", lastAuthFor(http.requests, urlB, "tools/call"))
 
@@ -995,7 +996,7 @@ class M3EcosystemTest {
         assertTrue(credentials.hasSecret(refB))
         assertEquals(McpServerState.CONNECTED, registry.refresh(placedB.config.id).state)
         assertEquals("Bearer token-b", lastAuthFor(http.requests, urlB, "tools/list"))
-        assertTrue(invoker.invoke(ProviderCall(providerB, "search")) is ProviderCallResult.Success)
+        assertTrue(invoker.invoke(ProviderCall(providerB, "search", userApproved = true)) is ProviderCallResult.Success)
         assertEquals("Bearer token-b", lastAuthFor(http.requests, urlB, "tools/call"))
     }
 
@@ -1048,7 +1049,8 @@ class M3EcosystemTest {
         val args = mapOf(
             "q" to "x",
             "filter" to mapOf("a" to 1, "b" to listOf("x", "y")))
-        val result = dispatcher.dispatch(ProviderCall(provider, "search", args))
+        // Approve this exact call so the test reaches JSON-RPC serialization.
+        val result = dispatcher.dispatch(ProviderCall(provider, "search", args, userApproved = true))
         assertTrue("the parameter-bearing call must succeed: $result",
             result is ProviderCallResult.Success)
         // The real ProviderDispatcher -> McpInvoker ->
