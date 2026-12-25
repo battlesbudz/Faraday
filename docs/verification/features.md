@@ -6732,14 +6732,15 @@ when the request that arms the intent marker carries a literal span
 between the run/execute verb and the "in the sandbox" anchor,
 `ActionRequestText.sandboxLiteralCommand` returns that span verbatim
 (case and internal punctuation preserved, surrounding whitespace trimmed,
-one layer of user-typed quotes stripped), and `ActionTurnRunner`
-substitutes it for the model's recomposition before the proposal parks —
-one dictated command parks once per batch. Description-style requests
+one layer of user-typed quotes stripped). The production path now parks the
+span directly through the exact-approval callback without model inference;
+the batch validator retains defensive substitution for direct callers.
+Description-style requests
 ("use the sandbox to add these numbers", "run something that lists the
 files") and mere mentions dictate no span and keep the model-composition
 path unchanged, under the same exact-approval gate; the marker, the
 eligibility ladder, the counters and the Phase 1 runner are untouched.
-Routing diagnostics record the extracted span when one is found.
+Routing and action diagnostics record only the redacted command length.
 
 `SandboxPhase2ToolTest` additionally pins verbatim extraction (including
 the two build 1668 proof commands), one-layer quote stripping, fallback
@@ -6748,12 +6749,12 @@ dictated command for the mangled composed one, runNative parking of the
 dictated command, and unchanged composed parking when nothing was
 dictated.
 
-Not established by this entry: on-device behavior of the substitution.
-That requires Battles's Fold 6 proof on the published build — dictate
-"Run echo phase2-ok in the sandbox" and confirm the approval card shows
-exactly `echo phase2-ok`, then approve and hear exit 0 with output
-`phase2-ok`. The direct-audio path is unchanged: it has no pre-model
-text, so nothing is extracted there.
+Not established by this entry: on-device behavior of deterministic
+parking and approval execution. That requires Battles's Fold 6 proof on
+the published build — dictate "Run echo phase2-ok in the sandbox" and
+confirm the approval card shows exactly `echo phase2-ok`, then approve
+and hear exit 0 with output `phase2-ok`. The direct-audio path is
+unchanged: it has no pre-model text, so nothing is extracted there.
 
 ## Silence admission for follow-up turns — November 2, 2026
 
@@ -6844,9 +6845,12 @@ Not established by this entry: on-device behavior (Battles's proof is the check,
 
 `run_in_sandbox` joins the native catalog as a fifteenth tool (after
 post_notification). Gemma proposes one shell command per call in voice
-(direct-audio guard) and chat/Whisper turns (explicit sandbox-request
-intent arms the channel; the plan step is an empty-command marker that can
-never dispatch). Every proposal parks in the durable task ledger and runs
+(direct-audio guard) and description-style chat/Whisper turns (explicit
+sandbox-request intent arms the channel; the plan step is an empty-command
+marker that can never dispatch). An explicit dictated literal command skips
+Gemma inference and parks its exact span once through the same approval
+callback, even when model output is absent or malformed. Every proposal parks
+in the durable task ledger and runs
 only after the user's exact approval of the verbatim command text in the
 phone tasks panel; denial cancels the attempt with nothing executed. The
 tool is never routine-eligible, is dispatch-eligible only under an exact

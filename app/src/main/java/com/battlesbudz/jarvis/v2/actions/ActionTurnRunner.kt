@@ -46,16 +46,12 @@ class ActionTurnRunner(
         // Policy-kernel classification owns the explicit approval boundary.
         // Screen text cannot add a user request or grant authority here.
         val rawProposed = requests.filter(ActionControlPolicy::requiresExactApproval)
-        // Sandbox command fidelity: when this turn's intent marker was armed
-        // by a request that dictates the command literally ("run <command>
-        // in the sandbox"), the parked proposal carries the user's span
-        // verbatim — never the model's recomposition of it (build 1668
-        // proposed `echo "phase-ok" > phase2ok` for a dictated
-        // "echo phase2-ok"). One dictated command parks once, however many
-        // times the model re-emits the call inside a single batch.
+        // Defensive fidelity for direct batch validation: production
+        // runNative short-circuits dictated literals before model calls, but
+        // if a caller validates one here, the exact user span still wins.
         // Description-style requests dictate no span and keep the composed
         // proposal unchanged.
-        val dictated = dictatedSandboxCommand(plan)
+        val dictated = com.battlesbudz.jarvis.v2.actions.dictatedSandboxCommand(plan)
         val proposed = if (dictated == null) rawProposed else {
             var substituted = false
             rawProposed.mapNotNull { request ->
@@ -82,17 +78,6 @@ class ActionTurnRunner(
         return if (proposed.isNotEmpty()) Batch.NeedsApproval(proposed, accepted)
         else accepted ?: Batch.Rejected()
     }
-
-    /**
-     * The verbatim command dictated by the request that armed this plan's
-     * sandbox intent marker, or null when the plan carries no marker or the
-     * request dictated no literal command. Only the marker can put a
-     * run_in_sandbox step in a plan (the deterministic parser never emits
-     * one), and the marker step's source clause is the user's own text.
-     */
-    private fun dictatedSandboxCommand(plan: ActionTurnPlan.Ready): String? =
-        plan.steps.firstOrNull { it.request.name in SANDBOX_APPROVAL_TOOLS }
-            ?.let { ActionRequestText.sandboxLiteralCommand(it.sourceClause) }
 
     private fun validateRest(remaining: List<ActionTurnPlan.Step>, completed: List<Receipt>, requests: List<ActionRequest>): Batch {
         val accepted = mutableListOf<ActionRequest>()
@@ -168,6 +153,15 @@ class ActionTurnRunner(
         NativeActionDecoder.decodeOpenAppDroppingPackage(call)
             ?.takeIf { candidate -> remaining.any { step -> same(candidate, step.request) } }
 }
+
+/**
+ * Verbatim command carried by an explicit sandbox intent marker, or null
+ * when the marker has no literal command. Only routing creates that marker;
+ * the source clause is the user's own request text.
+ */
+internal fun dictatedSandboxCommand(plan: ActionTurnPlan.Ready): String? =
+    plan.steps.firstOrNull { it.request.name in SANDBOX_APPROVAL_TOOLS }
+        ?.let { ActionRequestText.sandboxLiteralCommand(it.sourceClause) }
 
 /** Complete explicit phone plans already have exact authority; no model acknowledgements are needed. */
 suspend fun ActionTurnRunner.runValidated(
@@ -259,6 +253,25 @@ suspend fun ActionTurnRunner.runNative(
     val ready = plan as? ActionTurnPlan.Ready
         ?: return ActionTurnRunner.Outcome(emptyList(), false, true, (plan as? ActionTurnPlan.Rejected)?.reason.orEmpty())
     val receipts = mutableListOf<ActionTurnRunner.Receipt>()
+    // An explicit literal command is already the complete proposal. Park it
+    // through the same approval callback without asking the model to emit a
+    // decodable tool call. This path can never reach dispatch directly.
+    val dictated = dictatedSandboxCommand(ready)
+    if (dictated != null) {
+        currentCoroutineContext().ensureActive()
+        val proposal = ActionRequest("run_in_sandbox", mapOf("command" to dictated))
+        val validation = MobileActionValidator().validate(proposal)
+        if (validation !is ActionValidation.Valid) {
+            val message = (validation as ActionValidation.Rejected).reason + " Nothing was started."
+            return ActionTurnRunner.Outcome(emptyList(), false, true, message)
+        }
+        val park = onNeedsApproval ?: return ActionTurnRunner.Outcome(emptyList(), false, true,
+            "This action needs its own exact approval. Nothing was started.")
+        val result = park(proposal)
+        currentCoroutineContext().ensureActive()
+        val receipt = ActionTurnRunner.Receipt(proposal, result)
+        return ActionTurnRunner.Outcome(listOf(receipt), false, true, result.message)
+    }
     var calls = initialCalls
     suspend fun dispatchAccepted(requests: List<ActionRequest>): ActionTurnRunner.Outcome? {
         for (request in requests) {

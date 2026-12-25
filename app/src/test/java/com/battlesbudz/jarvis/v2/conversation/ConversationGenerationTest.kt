@@ -206,6 +206,7 @@ class ConversationGenerationTest {
                                               callVisualContext: (Boolean) -> CallVisualContext.Decision =
                                                   { CallVisualContext.INACTIVE },
                                               summaryLog: MutableList<String>? = null,
+                                              importantLog: MutableList<String>? = null,
                                               directAudio: Boolean = true,
                                               onNeedsApproval: (suspend (ActionRequest) -> com.battlesbudz.jarvis.v2.actions.ExecutionResult)? = null,
                                               frontDoor: FrontDoorVerdict? = null,
@@ -214,7 +215,8 @@ class ConversationGenerationTest {
                                               turnKind: TurnKind = TurnKind.NORMAL_CHAT,
                                               sessionProbe: (ConversationModelSession) -> Unit = {},
                                               speakerActionEligible: Boolean = true): ConversationDraft {
-        val diagnostics = ConversationDiagnostics({}, {}, { line -> summaryLog?.add(line) }, {})
+        val diagnostics = ConversationDiagnostics({}, { line -> importantLog?.add(line) },
+            { line -> summaryLog?.add(line) }, {})
         val memory = MemoryDeliveryFence()
         val input = ConversationInvocation(promptText, emptyList(), voiceAudio = audio,
             directVoiceAudio = audio != null && directAudio, asrTranscript = recognizedText,
@@ -1314,6 +1316,30 @@ class ConversationGenerationTest {
             null, draft.actionResultMessage, true, draft.actionName).text
         assertEquals("Parked for approval: cat note.txt", final)
         assertFalse(final.contains("call:"))
+    }
+
+    @Test fun dictatedSandboxLiteralParksWithoutCallingTheModel() = runBlocking {
+        val command = "faraday-phone recipe probe-send-shape dedupe_key=a recipient=A surface=com.facebook.orca text=hi --surface operated"
+        val plan = ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
+            ActionRequest("run_in_sandbox", mapOf("command" to "")),
+            "Run $command in the sandbox.")))
+        val parked = mutableListOf<ActionRequest>()
+        val important = mutableListOf<String>()
+        val backend = TextScriptBackend("call:run_recipe{slots:garbled}")
+        val draft = generateWithBackend(backend, null, plan = plan,
+            importantLog = important,
+            onNeedsApproval = { request ->
+                parked += request
+                com.battlesbudz.jarvis.v2.actions.ExecutionResult(true,
+                    "Approve \"${request.describeForOverlay()}\" to continue.")
+            })
+
+        assertTrue("dictated sandbox command bypasses model inference", backend.requests.isEmpty())
+        assertEquals(listOf(ActionRequest("run_in_sandbox", mapOf("command" to command))), parked)
+        assertEquals("run_in_sandbox", draft.actionName)
+        assertEquals("Approve \"Run in the sandbox: $command\" to continue.", draft.actionResultMessage)
+        assertTrue(important.any { it.contains("command=<redacted chars=${command.length}>") })
+        assertFalse(important.any { it.contains(command) })
     }
 
     @Test fun unparseableLegacyMarkupRegeneratesWithinCertifiedFolderAndNeverSurfaces() = runBlocking {

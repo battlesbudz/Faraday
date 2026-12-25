@@ -279,26 +279,29 @@ class SandboxPhase2ToolTest {
             batch.proposed)
     }
 
-    @Test fun runNativeParksTheDictatedCommandVerbatim() = runBlocking {
+    @Test fun runNativeParksTheDictatedCommandVerbatimWithoutInspectingModelCalls() = runBlocking {
         val parked = mutableListOf<ActionRequest>()
+        var dispatches = 0
+        var nextPasses = 0
+        val command = "faraday-phone recipe probe-send-shape dedupe_key=a recipient=A surface=com.facebook.orca text=hi --surface operated"
         val plan = ActionTurnPlan.Ready(listOf(
             ActionTurnPlan.Step(ActionRequest("run_in_sandbox", mapOf("command" to "")),
-                "Run touch /workspace/denied-proof.txt in the sandbox.")))
+                "Run $command in the sandbox.")))
         val outcome = ActionTurnRunner(
             com.battlesbudz.jarvis.v2.actions.MobileActionExecutor {
                 error("proposals must not reach the executor") })
             .runNative(
                 plan,
-                listOf(ToolCall("run_in_sandbox",
-                    "{\"command\":\"rm /workspace/denied-proof.txt\"}")),
-                dispatch = { ExecutionResult(true, "must not dispatch") },
-                nextCalls = { emptyList() },
+                listOf(ToolCall("run_recipe", "{malformed")),
+                dispatch = { dispatches++; ExecutionResult(true, "must not dispatch") },
+                nextCalls = { nextPasses++; emptyList() },
                 onNeedsApproval = { request ->
                     parked += request
-                    ExecutionResult(false, "I need your approval before I run that command.")
+                    ExecutionResult(true, "I need your approval before I run that command.")
                 })
-        assertEquals(listOf(ActionRequest("run_in_sandbox",
-            mapOf("command" to "touch /workspace/denied-proof.txt"))), parked)
+        assertEquals(listOf(ActionRequest("run_in_sandbox", mapOf("command" to command))), parked)
+        assertEquals(0, dispatches)
+        assertEquals(0, nextPasses)
         assertTrue(outcome.stopped)
         assertFalse(outcome.completed)
     }

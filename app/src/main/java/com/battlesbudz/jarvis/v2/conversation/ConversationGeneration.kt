@@ -8,6 +8,7 @@ import com.battlesbudz.jarvis.v2.actions.ActionTurnPlan
 import com.battlesbudz.jarvis.v2.actions.ToolFolder
 import com.battlesbudz.jarvis.v2.actions.ToolFolders
 import com.battlesbudz.jarvis.v2.actions.ActionTurnRunner
+import com.battlesbudz.jarvis.v2.actions.dictatedSandboxCommand
 import com.battlesbudz.jarvis.v2.actions.ExecutionResult
 import com.battlesbudz.jarvis.v2.actions.NativeActionDecoder
 import com.battlesbudz.jarvis.v2.ai.ConversationPromptBuilder
@@ -187,6 +188,9 @@ internal class ConversationGeneration(
         val transcript = if (directAudio) invocation.asrTranscript?.takeIf { it.isNotBlank() }
             else invocation.prompt.takeIf { it.isNotBlank() }
         val plannedTool = (routed.actionPlan as? ActionTurnPlan.Ready)?.steps?.firstOrNull()?.request?.name
+        val dictatedCommand = if (invocation.speakerActionEligible && allowTools)
+            (routed.actionPlan as? ActionTurnPlan.Ready)?.let(::dictatedSandboxCommand)
+        else null
         // The native tool folder is itself an authorization boundary. Derive
         // it from the same effective permission as allowTools: a speaker
         // downgrade (or unsupported model) must not re-enable tools through a
@@ -317,7 +321,11 @@ internal class ConversationGeneration(
             " toolFolder=${folder.name.lowercase()} toolsEnabled=${folder != ToolFolder.CHAT}" +
             " $encodeFields queueMs=unavailable")
         var stoppedLoop = false
-        var generated = try {
+        var generated = if (dictatedCommand != null) {
+            // The literal command is the complete proposal. The action runner
+            // parks it through the normal approval path without model output.
+            GenerationResult("", -1L, null)
+        } else try {
             // Promote-first: promote drains the speculative owner (join +
             // rollback) without any native mutation, so the tool-policy
             // transition below can never reset the conversation under an
@@ -393,7 +401,7 @@ internal class ConversationGeneration(
             }
             throw error
         }
-        if (generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY &&
+        if (dictatedCommand == null && generated.completion == com.battlesbudz.jarvis.v2.ai.GenerationCompletion.EMPTY &&
             generated.toolCalls.isEmpty()) {
             diagnostics.summary("Generation outcome=EMPTY recovery=one_full_seed_resubmission")
             modelSession.resetForRetry(engine, nativeMode, "empty_generation_retry", folder)
@@ -819,6 +827,8 @@ internal class ConversationGeneration(
         val frontDoorPlan = if (!invocation.directVoiceAudio && routedPlan == null && audioPlan == null)
             frontDoorPlanFromCalls(draft) else null
         var plan = routedPlan ?: audioPlan ?: frontDoorPlan ?: legacyMarkupPlan(draft)
+        if (routedPlan?.let(::dictatedSandboxCommand) != null && !answer.toolCallsAllowed)
+            return ExecutedActions(routedPlan.steps, emptyList())
         if (plan == null && draft.generated.toolCalls.size == 1) {
             val call = draft.generated.toolCalls.single()
             val request = NativeActionDecoder.decodeStrict(call)
@@ -843,7 +853,8 @@ internal class ConversationGeneration(
             }
             return ExecutedActions(emptyList(), emptyList())
         }
-        if (draft.generated.toolCalls.isEmpty()) {
+        val dictatedSandbox = answer.toolCallsAllowed && routedPlan?.let(::dictatedSandboxCommand) != null
+        if (draft.generated.toolCalls.isEmpty() && !dictatedSandbox) {
             draft.actionResultMessage = "I couldn't verify the requested phone actions."
             return ExecutedActions(plan.steps, emptyList())
         }
@@ -884,8 +895,23 @@ internal class ConversationGeneration(
         }, onNeedsApproval = onNeedsApproval)
         draft.actionName = plan.steps.joinToString(",") { it.request.name }
         draft.actionResultMessage = outcome.message
-        diagnostics.important("Action turn\nuser=${(invocation.asrTranscript ?: invocation.prompt).take(500)}\nsteps=${plan.steps.map { it.request }}\n" +
-            "receipts=${outcome.receipts}\ncompleted=${outcome.completed} result=${outcome.message}")
+        fun diagnosticRequest(request: ActionRequest): String = if (request.name == "run_in_sandbox")
+            "ActionRequest(name=run_in_sandbox, command=<redacted chars=${request.arguments["command"]?.length ?: 0}>)"
+        else request.toString()
+        fun diagnosticMessage(request: ActionRequest, message: String): String =
+            if (request.name == "run_in_sandbox") {
+                val command = request.arguments["command"]
+                if (command.isNullOrBlank()) message else message.replace(command, "<redacted sandbox command>")
+            } else message
+        val diagnosticUser = if (dictatedSandboxCommand(plan) != null) "<redacted sandbox command>"
+            else (invocation.asrTranscript ?: invocation.prompt).take(500)
+        diagnostics.important("Action turn\nuser=$diagnosticUser\n" +
+            "steps=${plan.steps.map { diagnosticRequest(it.request) }}\n" +
+            "receipts=${outcome.receipts.map { diagnosticRequest(it.request) to
+                (it.result.outcome to diagnosticMessage(it.request, it.result.message)) }}\n" +
+            "completed=${outcome.completed} result=${outcome.receipts.fold(outcome.message) { message, receipt ->
+                diagnosticMessage(receipt.request, message)
+            }}")
         return ExecutedActions(plan.steps, outcome.receipts)
     }
 

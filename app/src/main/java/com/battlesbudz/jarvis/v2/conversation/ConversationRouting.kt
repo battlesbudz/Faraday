@@ -268,19 +268,21 @@ internal class ConversationRouting(
         // actual run_in_sandbox calls validate as proposals and park for
         // Battles's exact approval of the command text; the result of this
         // turn is the parked receipt, exactly like a proposed screen tap.
-        // When the request dictates the command literally, ActionTurnRunner
-        // substitutes the user's verbatim span for the model's recomposition
-        // before parking (ActionRequestText.sandboxLiteralCommand).
+        // When the request dictates a literal command, routing retains the
+        // user's verbatim span so generation can skip inference and park it
+        // directly through the same approval path.
         val actionPlan = if (requestedActionPlan is ActionTurnPlan.NotAction &&
             !request.directVoiceAudio &&
             !request.imageAttached && !request.audioAttached &&
             com.battlesbudz.jarvis.v2.actions.ActionRequestText.sandboxRunRequest(planningText)) {
+            val literalCommand = com.battlesbudz.jarvis.v2.actions.ActionRequestText.sandboxLiteralCommand(planningText)
             diagnostics.record("Sandbox tool channel armed by explicit sandbox request: " +
-                "the model may propose run_in_sandbox; proposals park for exact approval.")
-            com.battlesbudz.jarvis.v2.actions.ActionRequestText.sandboxLiteralCommand(planningText)
+                if (literalCommand != null) "literal command parks for exact approval without model inference."
+                else "a model-composed proposal parks for exact approval.")
+            literalCommand
                 ?.let { literal ->
                     diagnostics.record("Sandbox dictated command extracted verbatim: " +
-                        "the parked proposal will carry exactly: $literal")
+                        "parked command chars=${literal.length}")
                 }
             ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
                 com.battlesbudz.jarvis.v2.actions.ActionRequest(
