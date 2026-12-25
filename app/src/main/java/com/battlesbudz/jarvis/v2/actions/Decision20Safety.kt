@@ -16,7 +16,11 @@ object SecretRedactor {
         var result = text
         val registered = synchronized(secretLock) { secrets.sortedByDescending { it.length } }
         registered.forEach { result = result.replace(it, MARKER) }
-        result = assignment.replace(result) { m -> m.groupValues[1] + if (m.groupValues[2].startsWith('"')) "\"$MARKER\"" else MARKER }
+        result = assignment.replace(result) { m ->
+            val value = m.groupValues[2]
+            if (value in setOf("[REDACTED]", "<redacted>", "\"[REDACTED]\"", "\"<redacted>\"")) m.value
+            else m.groupValues[1] + if (value.startsWith('"')) "\"$MARKER\"" else MARKER
+        }
         result = Regex("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+").replace(result) { "${it.groupValues[1]} $MARKER" }
         result = Regex("(?i)([a-z][a-z0-9+.-]*://[^/@:\\s]+:)[^/@\\s]+(@)").replace(result) { "${it.groupValues[1]}$MARKER${it.groupValues[2]}" }
         val patterns = listOf(
