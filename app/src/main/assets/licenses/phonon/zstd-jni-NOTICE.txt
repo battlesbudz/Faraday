@@ -1,4 +1,4 @@
-zstd-jni 1.6.0-3
+zstd-jni 1.5.7-11
 
 This application uses zstd-jni by the zstd-jni project to decompress the
 downloaded Phonon model archive. zstd-jni is distributed under the BSD 2-Clause

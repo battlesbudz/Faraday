@@ -11,7 +11,7 @@ physical-device results from emulator or host runs.
 | Area | Procedure | Record / pass condition |
 | --- | --- | --- |
 | Install and default | Clean install; inspect recognition selection before changing it. | Whisper NPU remains the default; Phonon is selectable and says English-only/on-phone. |
-| Download | Select Phonon on Wi-Fi; repeat on a constrained connection if practical. | Progress refers to the 164 MB download; final state is ready at about 178 MB installed; all pinned hashes pass. |
+| Download | Select Phonon and download the model; repeat on a constrained connection if practical. | Progress refers to the 164 MB download; final state is ready at about 178 MB installed; all pinned hashes pass. |
 | Cancel | Cancel during download, then select Phonon again. | No installed partial model is exposed; a later selection downloads and installs cleanly. |
 | Corruption | On a disposable device, alter one installed file and relaunch/reselect. | Corrupt model is rejected and re-downloaded; a failed install leaves no half-installed model. |
 | Selection flows | Exercise normal recognition mode, Whisper mode, dictation and the Android recognition service where enabled. | Phonon is used only when selected. Recognition failure is visible; no transcript is silently borrowed from Whisper. |
