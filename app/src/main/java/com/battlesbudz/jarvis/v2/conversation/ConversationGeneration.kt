@@ -322,8 +322,6 @@ internal class ConversationGeneration(
             " $encodeFields queueMs=unavailable")
         var stoppedLoop = false
         var generated = if (dictatedCommand != null) {
-            // The literal command is the complete proposal. The action runner
-            // parks it through the normal approval path without model output.
             GenerationResult("", -1L, null)
         } else try {
             // Promote-first: promote drains the speculative owner (join +
@@ -750,20 +748,7 @@ internal class ConversationGeneration(
         draft.answer.telemetry.rejectedTool(name, basis)
     }
 
-    /**
-     * Converts a legacy text-form tool call in a text turn's draft into
-     * the draft's native call, so [executeNativeActions] runs it through
-     * the normal validation and approval machinery instead of the markup
-     * becoming the turn's answer. On build 1771 (session 903e25c2) a
-     * typed sandbox read-back with tools disabled ended as exactly this
-     * emission. Conversion is deliberately narrow: the block must
-     * strict-parse (the salvage parser's exact `call:` shape), decode
-     * against the strict tool schema, and name run_in_sandbox. The recognized
-     * request must exist; other calls must pass [FinalVoiceToolGuard]. A proposed
-     * sandbox call never dispatches from a plan — it parks for Battles's
-     * exact approval of the command text, which is its verification. Any
-     * other markup stays text and is [guardLegacyMarkupDraft]'s problem.
-     */
+    /** Converts eligible legacy tool markup to a native call for validation and approval. */
     private fun recoverLegacyMarkupCall(draft: ConversationDraft) {
         val invocation = draft.answer.invocation
         if (draft.generated.toolCalls.isNotEmpty()) return
@@ -781,17 +766,7 @@ internal class ConversationGeneration(
             "policy=converted_to_native_call_for_validation_and_approval")
     }
 
-    /**
-     * The plan for a call [recoverLegacyMarkupCall] converted on a text
-     * turn whose routed plan armed nothing: the same empty-command intent
-     * marker [com.battlesbudz.jarvis.v2.conversation.ConversationRouting]
-     * builds for an explicit sandbox request, with the user's own prompt
-     * as the source clause. The marker can never dispatch; the converted
-     * call validates as a proposal against it and parks for exact
-     * approval, exactly as a native proposal on an armed turn does. Only
-     * reachable when the draft's sole call is a converted run_in_sandbox
-     * call and neither a routed nor an audio plan exists.
-     */
+    /** Builds the approval plan for a converted legacy sandbox call. */
     private fun legacyMarkupPlan(draft: ConversationDraft): ActionTurnPlan.Ready? {
         val invocation = draft.answer.invocation
         val call = draft.generated.toolCalls.singleOrNull() ?: return null
@@ -895,6 +870,7 @@ internal class ConversationGeneration(
         }, onNeedsApproval = onNeedsApproval)
         draft.actionName = plan.steps.joinToString(",") { it.request.name }
         draft.actionResultMessage = outcome.message
+        // Sandbox commands can contain secrets; redact command text in every diagnostic.
         fun diagnosticRequest(request: ActionRequest): String = if (request.name == "run_in_sandbox")
             "ActionRequest(name=run_in_sandbox, command=<redacted chars=${request.arguments["command"]?.length ?: 0}>)"
         else request.toString()
