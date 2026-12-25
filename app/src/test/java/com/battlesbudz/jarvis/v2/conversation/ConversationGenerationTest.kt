@@ -3,6 +3,7 @@ package com.battlesbudz.jarvis.v2.conversation
 import com.battlesbudz.jarvis.v2.actions.ActionRequest
 import com.battlesbudz.jarvis.v2.actions.ActionTurnPlan
 import com.battlesbudz.jarvis.v2.actions.ToolFolders
+import com.battlesbudz.jarvis.v2.actions.describeForOverlay
 import com.battlesbudz.jarvis.v2.ai.ConversationPromptBuilder
 import com.battlesbudz.jarvis.v2.ai.GenerationResult
 import com.battlesbudz.jarvis.v2.ai.InferenceProgress
