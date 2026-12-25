@@ -2522,23 +2522,25 @@ class RecipeEngineTest {
 
     @Test fun sendMessageRetriesUnreadableObservationsAndFailsAfterBoundedNulls() = runBlocking {
         val succeeds = rowDevice(node("Andrea Battles", flags=setOf("clickable")))
-        succeeds.observationOverrides = mapOf(2 to null, 3 to null, 4 to null)
+        succeeds.observationOverrides = mapOf(3 to null, 4 to null, 5 to null)
         assertTrue(executor(succeeds, RecipeApprovalGate { _, _ -> true })
             .run("send-message", sendSlots("null-then-good")).outcome is RecipeOutcome.Verified)
         assertEquals(1, succeeds.identityTaps.size)
 
         val unreadable = FakeDevice().apply {
             foreground="com.facebook.orca"
-            observationOverrides = (2..9).associateWith { null }
+            observationOverrides = (3..10).associateWith { null }
         }
-        val result = executor(unreadable, RecipeApprovalGate { _, _ -> error("approval must not run") })
+        var approvals = 0
+        val result = executor(unreadable, RecipeApprovalGate { _, _ -> approvals++; true })
             .run("send-message", sendSlots("all-null"))
         assertTrue(result.outcome is RecipeOutcome.Failed)
         assertTrue(result.outcome.message.contains("window could not be read"))
-        assertEquals(9, unreadable.observeCount) // one launch read, then all eight thread-finding reads
+        assertEquals(10, unreadable.observeCount) // two launch reads, then all eight thread-finding reads
         assertTrue(unreadable.identityTaps.isEmpty())
         assertNull(unreadable.typedText)
         assertEquals(0, unreadable.sendTaps)
+        assertEquals(0, approvals)
     }
 
     @Test fun sendMessageApprovedExactSendsOnceAndVerifies() = runBlocking {
