@@ -28,15 +28,15 @@ object EngineBackendLog {
 
         private fun String.oneLine() = replace('\n', ' ').replace('\r', ' ')
 
-        fun json(): JSONObject = JSONObject().apply {
+        fun json(maskString: (String) -> String = { it }): JSONObject = JSONObject().apply {
             put("timestampMs", timestampMs)
-            put("modelId", modelId)
-            put("requestedTextBackend", text)
-            put("requestedVisionBackend", vision)
-            put("requestedAudioBackend", audio)
+            put("modelId", maskString(modelId))
+            put("requestedTextBackend", maskString(text))
+            put("requestedVisionBackend", maskString(vision))
+            put("requestedAudioBackend", maskString(audio))
             put("outcome", outcome.name)
-            put("errorClass", errorClass ?: JSONObject.NULL)
-            put("errorMessage", errorMessage ?: JSONObject.NULL)
+            put("errorClass", errorClass?.let(maskString) ?: JSONObject.NULL)
+            put("errorMessage", errorMessage?.let(maskString) ?: JSONObject.NULL)
         }
     }
 
@@ -80,7 +80,7 @@ object EngineBackendLog {
     fun lines(): List<String> = records.map(Record::line)
 
     @Synchronized
-    fun json(): JSONArray = JSONArray().also { array -> records.forEach { array.put(it.json()) } }
+    fun json(maskString: (String) -> String = { it }): JSONArray = JSONArray().also { array -> records.forEach { array.put(it.json(maskString)) } }
 
     private fun persist() {
         preferences?.edit()?.putString(PREFERENCES_KEY, json().toString())?.apply()

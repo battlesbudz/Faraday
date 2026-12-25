@@ -223,7 +223,7 @@ class OperatedTreeAccessibilityService : AccessibilityService() {
                     if ("password" in flags) null else descendant, previousNamed, isInList(node), node.isVisibleToUser,
                     ObservedBounds(bounds.left, bounds.top, bounds.right, bounds.bottom), layer)
                 val text = rawText ?: description ?: descendant
-                if (!text.isNullOrBlank()) previousNamed = text
+                if ("password" !in flags && !text.isNullOrBlank()) previousNamed = text
                 if (text != null || node.viewIdResourceName != null) {
                     var parent = try { node.parent } catch (_: RuntimeException) { null }
                     var ancestorDepth = 0

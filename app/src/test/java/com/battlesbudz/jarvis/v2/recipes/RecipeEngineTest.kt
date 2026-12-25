@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Scriptable fake device: UI-tree observations plus phone-local readbacks. */
-private class FakeDevice : RecipeDevice {
+internal class FakeDevice : RecipeDevice {
     val subAgentRegistry = SubAgentRegistry(newId = { "agent-1" })
     var foreground: String = ""
     var nodes: List<RecipeNode> = emptyList()
@@ -2561,6 +2561,44 @@ class RecipeEngineTest {
         assertEquals("test from the recipe engine", approvedValues?.get("text"))
         // Already-in-thread: no recipient row click, so no chat-settings detour.
         assertTrue(device.identityTaps.isEmpty())
+    }
+
+    @Test fun privacyEvidenceMasksApprovedSendAndRecordsSparseTiming() = runBlocking {
+        val device = messengerDevice()
+        var approvedValues: Map<String, String>? = null
+        var now = 0L
+        val evidence = mutableListOf<String>()
+        val gate = RecipeApprovalGate { _, values -> approvedValues = values; now += 50; true }
+        val result = RecipeExecutor(device, gate, evidenceSink = evidence::add, sleeper = {}, registry = registryView,
+            clock = { now++ }).run("send-message", sendSlots())
+        assertEquals("Andrea", approvedValues?.get("recipient"))
+        assertEquals("test from the recipe engine", approvedValues?.get("text"))
+        val allEvidence = (result.evidence + evidence).joinToString("\n")
+        assertFalse(allEvidence.contains("Andrea"))
+        assertFalse(allEvidence.contains("test from the recipe engine"))
+        val timing = result.evidence.first { it.startsWith("stage_timing") }
+        assertTrue(timing.contains("approval_wait_ms=51"))
+        assertTrue(timing.contains("done_verified="))
+    }
+
+    @Test fun declinedSendHasNoDispatchTimingAndNeverTapsSend() = runBlocking {
+        val device = messengerDevice()
+        val result = executor(device, RecipeApprovalGate { _, _ -> false }).run("send-message", sendSlots())
+        assertEquals(0, device.sendTaps)
+        val timing = result.evidence.first { it.startsWith("stage_timing") }
+        assertTrue(timing.contains("approval_wait_ms="))
+        assertTrue(timing.contains("action_dispatched=absent"))
+        assertFalse(result.evidence.joinToString("\n").contains("Andrea"))
+    }
+
+    @Test fun personalAndSensitiveRecipeInputsAreLengthOnly() {
+        val recipe = RecipeRegistry.find("send-message")!!
+        val rendered = RecipeInputs.redacted(recipe, sendSlots())
+        assertTrue(rendered.contains("recipient=len6"))
+        assertTrue(rendered.contains("text=len27"))
+        assertFalse(rendered.contains("Andrea"))
+        assertFalse(rendered.contains("sha256"))
+        assertFalse(rendered.contains(":"))
     }
 
     @Test fun sendMessageDeclinedNeverTapsSend() = runBlocking {

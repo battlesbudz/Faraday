@@ -31,8 +31,19 @@ data class OperatedObservation(
     val readAtMs: Long,
     val nodes: List<ObservedNode>,
 ) {
+    /** Removes all accessible content from password fields before they leave the live adapter. */
+    @Suppress("UNUSED_PARAMETER")
+    fun sanitized(targetPackage: String? = null): OperatedObservation = copy(
+        nodes = nodes.map { node ->
+            if (node.stateFlags.any { it.equals("password", ignoreCase = true) }) {
+                node.copy(text = null, contentDescription = null, descendantLabel = null, context = null)
+            } else node
+        },
+    )
+
     /** Stable JSON field and node order. This exact UTF-8 form is the replay input. */
     fun canonicalSerialization(): String = buildString {
+        val safeNodes = sanitized().nodes
         append("{\"displayIdentity\":{\"displayId\":")
         append(displayIdentity.displayId)
         append(",\"ownerTaskId\":").append(jsonString(displayIdentity.ownerTaskId))
@@ -42,7 +53,7 @@ data class OperatedObservation(
         append(",\"screenFingerprint\":").append(jsonString(screenFingerprint))
         append(",\"readAtMs\":").append(readAtMs)
         append(",\"nodes\":[")
-        nodes.forEachIndexed { index, node ->
+        safeNodes.forEachIndexed { index, node ->
             if (index > 0) append(',')
             append("{\"className\":").append(jsonString(node.className))
             append(",\"viewId\":").append(nullableJsonString(node.viewId))

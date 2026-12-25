@@ -28,6 +28,14 @@ class TraceExportTest {
         assertEquals(0, TraceExport.redact("").redactionCount)
     }
 
+    @Test fun countsPersonalMasksWithoutChangingCredentialCountSemantics() {
+        val result = TraceExport.redact("recipient=Andrea email=avery@example.com outcome=Completed")
+        assertEquals(2, result.redactionCount)
+        assertFalse(result.text.contains("Andrea"))
+        assertFalse(result.text.contains("avery@example.com"))
+        assertTrue(result.text.contains("outcome=Completed"))
+    }
+
     @Test fun traceExportRedactsAndTruncatesTheBody() {
         val input = "door_token=planted-secret-value\n${"x".repeat(100)}"
         val output = TraceExport.traceExport(input, 1234)

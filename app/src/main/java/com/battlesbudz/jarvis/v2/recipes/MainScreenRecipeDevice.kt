@@ -225,7 +225,7 @@ class MainScreenRecipeDevice(
                         visibleToUser = node.isVisibleToUser,
                         windowLayer = rootLayer)
                 }
-                if (!nodeName.isNullOrBlank()) previousNamed = nodeName
+                if ("password" !in flags && !nodeName.isNullOrBlank()) previousNamed = nodeName
                 for (index in 0 until node.childCount) {
                     val child = try { node.getChild(index) } catch (_: RuntimeException) { null }
                         ?: continue
@@ -237,7 +237,8 @@ class MainScreenRecipeDevice(
                 val reason = RecipeIdentity.visibilityReason(node, topLayer, screen)
                 node.copy(visibilityReason = reason)
             }
-            RecipeObservation(foreground, annotated, fingerprint(foreground, annotated), screen, topLayer)
+            val safeNodes = RecipeObservation(foreground, annotated, "", screen, topLayer).sanitized().nodes
+            RecipeObservation(foreground, safeNodes, fingerprint(foreground, safeNodes), screen, topLayer)
         } finally {
             root.recycle()
         }
@@ -463,7 +464,7 @@ class MainScreenRecipeDevice(
         }
         try {
             val identity = node.toRecipeNode()
-            diagnostics("Recipe main_selector label=${RecipeIdentity.name(identity)?.take(64) ?: "blank"} resource_id=${identity.viewId} role=${identity.className} bounds=${identity.bounds} route=identity")
+            diagnostics("Recipe main_selector label_len=${RecipeIdentity.name(identity)?.length ?: 0} resource_id=${identity.viewId} role=${identity.className} bounds=${identity.bounds} route=identity")
             // Prefer the node's own click action (identity, not coordinates);
             // walk to a clickable ancestor when the label node is not clickable.
             var current: AccessibilityNodeInfo? = node
@@ -512,14 +513,14 @@ class MainScreenRecipeDevice(
     }
 
     override suspend fun tapText(text: String): Boolean =
-        tapNode({ it.text.equals(text, true) }, "text=$text")
+        tapNode({ it.text.equals(text, true) }, "text_len=${text.length}")
 
     override suspend fun tapNodeIdentity(node: RecipeNode): Boolean =
         tapNode({ RecipeIdentity.same(it, node) }, "identity=${RecipeIdentity.name(node)?.take(64) ?: "blank"}")
 
     override suspend fun tapTextAt(text: String, top: Int): Boolean =
         tapNode({ it.text.equals(text, true) && it.bounds != null &&
-            kotlin.math.abs(it.bounds.top - top) <= 4 }, "text=$text top=$top")
+            kotlin.math.abs(it.bounds.top - top) <= 4 }, "text_len=${text.length} top=$top")
 
     override suspend fun tapPoint(x: Int, y: Int): Boolean {
         diagnostics("Recipe main_tap_point x=$x y=$y")
@@ -623,7 +624,7 @@ class MainScreenRecipeDevice(
         val node=findLive { "editable" in it.flags && "focused" in it.flags && "password" !in it.flags } ?: return false
         return try { node.performAction(AccessibilityNodeInfo.ACTION_PASTE) } finally { node.recycle() }
     }
-    override suspend fun longPressText(text: String): Boolean = longPressNode({it.text.equals(text,true)}, "text=$text")
+    override suspend fun longPressText(text: String): Boolean = longPressNode({it.text.equals(text,true)}, "text_len=${text.length}")
     private suspend fun longPressNode(match:(RecipeNode)->Boolean, description:String):Boolean {
         val node=findLive(match)?:return false
         try {

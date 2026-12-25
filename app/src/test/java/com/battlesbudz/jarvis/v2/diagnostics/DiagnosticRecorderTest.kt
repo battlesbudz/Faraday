@@ -19,6 +19,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticRecorderTest {
+    @Test fun allRecorderAndExportSurfacesMaskPersonalValuesAndRestoreLegacyEntries() {
+        val prefs = preferences()
+        val recorder = DiagnosticRecorder(prefs, "test")
+        recorder.startSession("ordinary session")
+        recorder.record("userText=call me outcome=Completed email=avery@example.com phone=206-555-0134")
+        recorder.recordImportant("recipient=Andrea query=lofi beats outcome=Completed")
+        recorder.recordInferencePrompt("Please find a playlist for the drive")
+        val snapshot = recorder.snapshot()
+        assertFalse(snapshot.contains("avery@example.com"))
+        assertFalse(snapshot.contains("206-555-0134"))
+        assertFalse(snapshot.contains("recipient=Andrea"))
+        assertFalse(snapshot.contains("query=lofi beats"))
+        assertTrue(snapshot.contains("outcome=Completed"))
+        assertTrue(snapshot.contains("find a playlist"))
+        assertFalse(recorder.snapshotJson().toString().contains("avery@example.com"))
+        assertFalse(recorder.redactedTraceExport().contains("avery@example.com"))
+
+        prefs.edit().putString("diagnostics", JSONArray().put("old email=avery@example.com").toString()).apply()
+        val restored = DiagnosticRecorder(prefs, "test")
+        restored.restore()
+        assertFalse(restored.snapshot().contains("avery@example.com"))
+        assertTrue(restored.snapshot().contains("old email=[masked email len="))
+    }
+
     @Test fun redactedTraceExportMasksSecretsAndOmitsStaticPermissionAndBackupExplanations() {
         val recorder = DiagnosticRecorder(preferences(), "test")
         recorder.recordImportant("recipe door_token=supersecretvalue outcome=Completed")
@@ -149,6 +173,17 @@ class DiagnosticRecorderTest {
         val json = recorder.snapshotJson()
         assertTrue(json.has("liveSection"))
         assertTrue(json.isNull("liveSection"))
+    }
+
+    @Test fun snapshotJsonMasksStringValuesBeforeBuildingValidJson() {
+        val recorder = DiagnosticRecorder(preferences(), "test")
+        recorder.record("userText=call me at avery@example.com outcome=Completed ordinary=retained")
+        val json = org.json.JSONObject(recorder.snapshotJson().toString())
+        val serialized = json.toString()
+        assertFalse(serialized.contains("call me"))
+        assertFalse(serialized.contains("avery@example.com"))
+        assertTrue(serialized.contains("outcome=Completed"))
+        assertTrue(serialized.contains("ordinary=retained"))
     }
 
     @Test fun twoConversationsEachKeepTheirOwnLatestCall() {

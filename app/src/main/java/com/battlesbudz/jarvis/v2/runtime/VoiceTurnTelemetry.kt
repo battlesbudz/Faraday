@@ -4,6 +4,8 @@ import com.battlesbudz.jarvis.v2.diagnostics.DiagnosticRecorder
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkAsr
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkCapture
 import com.battlesbudz.jarvis.v2.diagnostics.PipelineBenchmarkTts
+import com.battlesbudz.jarvis.v2.diagnostics.StageTiming
+import com.battlesbudz.jarvis.v2.diagnostics.StageTiming.Stage
 import com.battlesbudz.jarvis.v2.voice.AsrCaptureMetrics
 import com.battlesbudz.jarvis.v2.voice.AsrComparisonStore
 import com.battlesbudz.jarvis.v2.voice.AsrEngine
@@ -196,7 +198,13 @@ internal class VoiceTurnTelemetry(
             asrComparisonStore.update(asrTurnId, "final_to_playback_start_ms",
                 (System.nanoTime() - finalReadyAt.get()) / 1_000_000)
             if (speechEndedAt.get() != 0L) {
-                val elapsed = System.nanoTime() / 1_000_000 - speechEndedAt.get()
+                val endedAt = speechEndedAt.get()
+                val elapsed = playbackAt - endedAt
+                val timing = StageTiming({ playbackAt }, "monotonic_ms").apply {
+                    markAt(Stage.SPEECH_ENDED, endedAt)
+                    markAt(Stage.SPEECH_STARTED, playbackAt)
+                }
+                diagnosticRecorder.recordSummary(timing.render())
                 speechEndToReplyMs.set(elapsed)
                 asrComparisonStore.update(asrTurnId, "speech_end_to_playback_ms", elapsed)
                 diagnosticRecorder.recordImportant("Voice latency: speech_end_to_playback_ms=$elapsed turn=$asrTurnId")

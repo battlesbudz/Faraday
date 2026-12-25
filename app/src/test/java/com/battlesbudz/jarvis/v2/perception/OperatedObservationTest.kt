@@ -84,6 +84,19 @@ class OperatedObservationTest {
         assertEquals(3, decoded.nodes.last().windowLayer)
     }
 
+    @Test fun passwordContentIsRemovedBySanitizationAndCanonicalSerialization() {
+        val secret = "swordfish"
+        val original = observation(window()).copy(nodes = listOf(
+            ObservedNode("EditText", "pkg:id/password", secret, listOf("password"), secret, secret, secret),
+        ))
+        val sanitized = original.sanitized("pkg")
+        assertNull(sanitized.nodes.single().text)
+        assertNull(sanitized.nodes.single().contentDescription)
+        assertNull(sanitized.nodes.single().descendantLabel)
+        assertNull(sanitized.nodes.single().context)
+        assertFalse(original.canonicalSerialization().contains(secret))
+    }
+
     private fun observation(candidate: TreeWindowCandidate, readAtMs: Long = 100L): OperatedObservation =
         requireNotNull(createObservation(identity, candidate, readAtMs))
 

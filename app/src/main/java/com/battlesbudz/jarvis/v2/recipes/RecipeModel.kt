@@ -3,7 +3,6 @@ package com.battlesbudz.jarvis.v2.recipes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.security.MessageDigest
 
 /**
  * Native port of the Phone Recipe Engine registry contract
@@ -609,16 +608,14 @@ object RecipeInputs {
         return RecipeInputValidation.Valid(values, derived)
     }
 
-    /** Audit-safe rendering: sensitive values become length + hash prefix, never raw. */
+    /** Audit-safe rendering: sensitive and personal values expose length only. */
     fun redacted(recipe: Recipe, values: Map<String, String>): String =
         values.entries.joinToString(",") { (name, value) ->
-            val sensitive = recipe.input(name)?.sensitive == true
-            if (sensitive) "$name=len${value.length}:${sha256Prefix(value)}" else "$name=$value"
+            val personal = name.lowercase() in PERSONAL_NAMES
+            if (recipe.input(name)?.sensitive == true || personal) "$name=len${value.length}" else "$name=$value"
         }
 
-    private fun sha256Prefix(value: String): String =
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }.take(12)
+    private val PERSONAL_NAMES = setOf("recipient", "text", "query", "message", "body", "title", "subject", "search_query", "transcript")
 }
 
 /**

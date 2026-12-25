@@ -1,6 +1,7 @@
 package com.battlesbudz.jarvis.v2.diagnostics
 
 import com.battlesbudz.jarvis.v2.actions.CredentialBoundary
+import com.battlesbudz.jarvis.v2.actions.PersonalContentMasker
 
 object TraceExport {
     data class RedactionResult(val text: String, val redactionCount: Int)
@@ -44,6 +45,9 @@ object TraceExport {
             count++
             match.groupValues[1] + CredentialBoundary.REDACTED + "@"
         }
+        val beforePersonalMarkers = PERSONAL_MARKERS.findAll(result).count()
+        result = PersonalContentMasker.mask(result)
+        count += (PERSONAL_MARKERS.findAll(result).count() - beforePersonalMarkers).coerceAtLeast(0)
         return RedactionResult(result, count)
     }
 
@@ -55,4 +59,6 @@ object TraceExport {
         return "Faraday redacted trace export\ngeneratedAtMs=$generatedAtMs\n" +
             "Secrets that looked like passwords, PINs, tokens or keys were masked before export (${redacted.redactionCount} masked).\n\n" + body
     }
+
+    private val PERSONAL_MARKERS = Regex("\\[masked(?: (?:email|phone))? len=\\d+\\]")
 }

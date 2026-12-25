@@ -298,12 +298,13 @@ class AndroidRecipeSession(
                 windowLayer = node.windowLayer,
                 visibilityReason = node.visibilityReason)
         }
-        return RecipeObservation(observation.foregroundPackage, nodes, observation.screenFingerprint)
+        return RecipeObservation(observation.foregroundPackage, nodes, observation.screenFingerprint).sanitized(observation.foregroundPackage)
     }
 
     private suspend fun tapNode(match: (RecipeNode) -> Boolean, description: String): Boolean {
         val target = identity ?: return false
-        val before = observations.read(target) ?: return false
+        val rawBefore = observations.read(target) ?: return false
+        val before = rawBefore.sanitized(rawBefore.foregroundPackage)
         val live = liveNodes(target).toMutableList()
         val matches = before.nodes
             .map { observed ->
@@ -327,7 +328,7 @@ class AndroidRecipeSession(
                 diagnostics("Recipe tap_ambiguous $description candidates=${matches.size}")
                 return false
             }
-        diagnostics("Recipe selector label=${RecipeIdentity.name(node)?.take(64) ?: "blank"} resource_id=${node.viewId} role=${node.className} bounds=${node.bounds} route=identity")
+        diagnostics("Recipe selector label_len=${RecipeIdentity.name(node)?.length ?: 0} resource_id=${node.viewId} role=${node.className} bounds=${node.bounds} route=identity")
         val key = node.viewId?.let(OperatedNodeKey::ViewId)
             ?: OperatedNodeKey.ClassAndText(node.className, node.text.orEmpty())
         val liveReader = OperatedLiveNodeReader { displayIdentity ->
@@ -351,14 +352,14 @@ class AndroidRecipeSession(
     }
 
     override suspend fun tapText(text: String): Boolean =
-        tapNode({ it.text.equals(text, true) }, "text=$text")
+        tapNode({ it.text.equals(text, true) }, "text_len=${text.length}")
 
     override suspend fun tapNodeIdentity(node: RecipeNode): Boolean =
         tapNode({ RecipeIdentity.same(it, node) }, "identity=${RecipeIdentity.name(node)?.take(64) ?: "blank"}")
 
     override suspend fun tapTextAt(text: String, top: Int): Boolean =
         tapNode({ it.text.equals(text, true) && it.bounds != null &&
-            kotlin.math.abs(it.bounds.top - top) <= 4 }, "text=$text top=$top")
+            kotlin.math.abs(it.bounds.top - top) <= 4 }, "text_len=${text.length} top=$top")
 
     override suspend fun tapPoint(x: Int, y: Int): Boolean {
         val target = identity ?: return false
