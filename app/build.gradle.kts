@@ -188,6 +188,9 @@ android {
     packaging.jniLibs.keepDebugSymbols.addAll(setOf(
         "**/libLiteRtTopKOpenClSampler.so",
         "**/libLiteRtTopKWebGpuSampler.so",
+        "**/libphonon.so",
+        "**/libphonon-base.so",
+        "**/libzstd-jni.so",
     ))
     buildFeatures { compose = true; buildConfig = true; aidl = true }
 }
@@ -232,6 +235,8 @@ dependencies {
     implementation(project(":vendor:droid-mcp:droid-mcp-intent"))
     implementation(project(":vendor:droid-mcp:droid-mcp-notification-listener"))
     implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("com.github.luben:zstd-jni:1.6.0-3@aar")
+    testImplementation("com.github.luben:zstd-jni:1.6.0-3")
     // Sandbox: pure-Java XZ decoder for the vendored rootfs installer
     // (org.tukaani:xz is public domain; see app/src/main/cpp/terminal/NOTICE.md).
     implementation("org.tukaani:xz:1.10")

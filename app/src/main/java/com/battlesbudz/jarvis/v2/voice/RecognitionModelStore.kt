@@ -101,7 +101,7 @@ class RecognitionModelStore(context: Context) {
     }
     private data class Spec(val name: String, val bytes: Long, val hash: String)
     companion object {
-        private val lock = Mutex()
+        internal val lock = Mutex()
         private val verified = mutableMapOf<String, String>()
         private val WHISPER = listOf(
             Spec("base.en-encoder.int8.onnx", 29120534, "ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823"),

@@ -58,6 +58,7 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
                                 null -> "off"
                                 AsrEngine.WHISPER_NPU -> "whisper_npu"
                                 AsrEngine.WHISPER -> "whisper"
+                                AsrEngine.PHONON -> "phonon"
                             }}"),
                             text = { Text(engine?.label ?: "Off") },
                             onClick = {
@@ -69,9 +70,10 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
                     }
                 }
             }
-            Text("Turn captions off to skip all Whisper loading and recognition.", style = MaterialTheme.typography.bodySmall)
+            Text("Turn captions off to skip speech-recognition model loading and transcription.", style = MaterialTheme.typography.bodySmall)
         }
         Text("Speech recognition: ${selected.label}")
+        Text("Phonon-2.5 English is English-only and runs on this phone. Its download is about 164 MB; installed files use about 178 MB.", style = MaterialTheme.typography.bodySmall)
         AsrEngine.entries.forEach { engine ->
             TextButton(enabled = enabled && !busy && selected != engine, onClick = {
                 busy = true
@@ -79,15 +81,18 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
                     try {
                         engine.prepare(context) { value -> scope.launch { message = value } }
                         AsrEngine.select(context, engine); selected = engine
-                        message = if (engine == AsrEngine.WHISPER_NPU) "Whisper will try Snapdragon NPU on the next call, with CPU fallback if unavailable."
-                            else "${engine.label} will handle your next voice call."
+                        message = when (engine) {
+                            AsrEngine.WHISPER_NPU -> "Whisper will try Snapdragon NPU on the next call, with CPU fallback if unavailable."
+                            AsrEngine.PHONON -> "Phonon-2.5 English will transcribe on this phone. If it cannot load, recognition will report an error; it does not switch engines automatically."
+                            else -> "${engine.label} will handle your next voice call."
+                        }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Throwable) { message = error.message ?: "Download failed" }
                     finally { busy = false }
                 }
             }) { Text("Use ${engine.label}") }
         }
-        Text("Whisper transcribes your voice on this phone; the Snapdragon NPU option falls back to CPU when acceleration is unavailable.", style = MaterialTheme.typography.bodySmall)
+        Text("Recognition runs on this phone. Phonon-2.5 is English-only; the Snapdragon NPU Whisper option falls back to CPU when acceleration is unavailable.", style = MaterialTheme.typography.bodySmall)
         // Smart Turn endpointing and microphone noise reduction run
         // automatically and intentionally have no Settings presence
         // (2026-10-22 simplification: no status lines, toggles, or downloads).

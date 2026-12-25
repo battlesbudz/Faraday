@@ -273,8 +273,8 @@ target_compile_options(tflite_micro_interpreter PRIVATE
 # MicroWakeWord JNI shared library
 # ------------------------------------------------------------------------------
 if(ANDROID)
-    add_library(microwakeword SHARED MicroWakeWord_jni.cpp MicroWakeWordEngine.cpp MicroFrontendWrapper.cpp)
-    target_link_libraries(microwakeword tflite_micro_frontend tflite_micro_interpreter android log)
+    add_library(microwakeword SHARED MicroWakeWord_jni.cpp MicroWakeWordEngine.cpp MicroFrontendWrapper.cpp ../phonon/Phonon_jni.cpp)
+    target_link_libraries(microwakeword tflite_micro_frontend tflite_micro_interpreter android log dl)
     # Keep bundled TFLite symbols private to avoid clashes with LiteRT-LM.
     target_link_options(microwakeword PRIVATE -Wl,--exclude-libs,ALL
         -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)

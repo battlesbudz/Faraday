@@ -1,0 +1,13 @@
+Phonon-2.5 English
+
+The model weights in the Phonon-2.5 English download are copyright Fermion
+Research and licensed under Creative Commons Attribution 4.0 International
+(CC-BY-4.0): https://creativecommons.org/licenses/by/4.0/ .
+
+Attribution: “Phonon-2.5 English by Fermion Research, based on NVIDIA
+Parakeet TDT 0.6B v3.” The model preserves Parakeet's tokenizer and output
+conventions. The source model card and its notices are at
+https://huggingface.co/FermionResearch/Phonon-2.5-English .
+
+The archive is downloaded on device from the official model repository. Its
+weights are not bundled in this application package.

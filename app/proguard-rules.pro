@@ -581,6 +581,7 @@
 
 # Stable optional Whisper QNN JNI owner.
 -keep class com.battlesbudz.jarvis.v2.voice.whisper.WhisperQnnNative { *; }
+-keep class com.battlesbudz.jarvis.v2.voice.PhononNative { *; }
 
 # Native on-device vision (phoneinference module): keep the ONNX Runtime Java API.
 -keep class ai.onnxruntime.** { *; }

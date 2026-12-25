@@ -75,7 +75,10 @@ Android service lifecycle and final cancellation remain main-thread serialized.
 
 ## Optional audio acceleration and first delivery
 
-`voice/whisper/` owns verified QNN assets, CPU fallback and provider diagnostics;
+`voice/AsrEngine`, `RecognitionModelStore` and `PhononModelStore` own explicit
+Whisper/Phonon recognition selection and pinned model preparation. Phonon's
+stream/batch adapter is `voice/PhononTranscriber`; `cpp/phonon/` owns its JNI
+handles and pre-load ARM runtime choice. `voice/whisper/` owns verified QNN assets, CPU fallback and provider diagnostics;
 `cpp/whisperqnn/` owns the Whisper frontend, strict NPU sessions, autoregressive
 cache and terminal native cancellation. `VoiceModelSession` retains a single
 leased Whisper decoder alongside Piper; shared ORT remains pinned for SmartTurn.

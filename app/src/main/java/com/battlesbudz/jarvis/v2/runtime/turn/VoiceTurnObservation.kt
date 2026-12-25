@@ -41,7 +41,7 @@ internal class VoiceTurnObservation(
 
     init {
         benchmark.configuration("voice_input_mode", if (request.directAudioTurn) "gemma_audio" else "transcribed_text")
-        benchmark.configuration("caption_engine", if (request.directAudioTurn && request.captionAsrEnabled) "whisper_base_en"
+        benchmark.configuration("caption_engine", if (request.directAudioTurn && request.captionAsrEnabled) request.asrEngine.id
             else if (request.directAudioTurn) "off" else request.asrEngine.id)
         benchmark.configuration("caption_authorizes_request", "false")
         benchmark.configuration("gemma_audio_long_request_policy", "reject_entire_request_at_28_seconds_no_tail_submission")

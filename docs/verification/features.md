@@ -7929,3 +7929,35 @@ proof recipe, malformed shell inputs, door failure handling, executor approval,
 locking, mixed-action blocking, output redaction and ledger admission. These
 tests were not run in this workspace because it has no Gradle wrapper or
 installed Gradle executable. Physical-device verification remains outstanding.
+
+## Phonon-2.5 English STT lane (feature/phonon-stt)
+
+`AsrEngine.PHONON` adds the pinned, on-device, English-only Phonon-2.5
+recognizer beside both Whisper choices. Whisper NPU remains the first-install
+default and its existing CPU fallback is unchanged. Captions use the same
+engine list. The new model downloads on selection (164 MB archive, about 178
+MB installed), validates the archive and four exact files, then installs from
+a staging directory. Download cancellation removes partial data. The model is
+not in the APK.
+
+The JNI shim selects `libphonon.so` only when ARM `HWCAP_ASIMDDP` is present;
+otherwise it loads the NEON base library. The vendored binaries and header
+retain upstream notices, the model has CC-BY-4.0 attribution, and zstd-jni is
+used only to decode the pinned model archive. Phonon streams replace the
+current segment hypothesis while preserving finalized segments. Batch mode
+uses the whole-clip API. The caller still owns turn endpointing. Phonon's own
+pause finalization is 700 ms and its segment cap is 30 seconds; the adapter
+uses a 900 ms no-text silence interval and 27/30-second soft/hard segment
+values while the existing caller remains the turn-seal authority. Phonon
+load/decode errors are surfaced; this lane does not claim a Whisper fallback.
+Hotword biasing is not available in the vendored ABI.
+
+JVM fakes cover replaceable partials, finalized-segment joining, whole-clip
+diagnostic/recovery behavior, empty clips, idempotent close, load failure and
+diagnostic redaction. Release journey coverage checks the caption selector;
+the same-build physical-device checklist and fixed-phrase scoring plan are in
+[PHONON-DEVICE-MATRIX.md](../PHONON-DEVICE-MATRIX.md). The JVM tests, Android
+package/link checks, real model inference, cancel/corrupt journeys, actual
+16 KB ARM64 loading, dotprod/base selection, accuracy, memory, battery,
+thermal behavior, endpointing and barge-in remain unverified until their
+specified gates run. This change has not been device-verified.

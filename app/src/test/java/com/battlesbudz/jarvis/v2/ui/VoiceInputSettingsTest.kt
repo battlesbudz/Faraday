@@ -75,7 +75,7 @@ class VoiceInputSettingsTest {
         compose.onNodeWithTag("gemma_caption_engine").assertTextContains("Off")
         assertNull(VoiceInputMode.captionEngine(context))
         for ((tag, engine) in listOf("whisper_npu" to AsrEngine.WHISPER_NPU,
-            "whisper" to AsrEngine.WHISPER, "off" to null)) {
+            "whisper" to AsrEngine.WHISPER, "phonon" to AsrEngine.PHONON, "off" to null)) {
             compose.onNodeWithTag("gemma_caption_engine").performScrollTo().performClick()
             compose.onNodeWithTag("gemma_caption_$tag").performClick()
             compose.onNodeWithTag("gemma_caption_$tag").assertDoesNotExist()

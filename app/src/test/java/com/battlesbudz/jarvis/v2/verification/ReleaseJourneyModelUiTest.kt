@@ -226,6 +226,7 @@ class ReleaseJourneyModelUiTest {
         for ((label, engine, tag) in listOf(
             Triple("Whisper base · Snapdragon NPU", AsrEngine.WHISPER_NPU, "whisper_npu"),
             Triple("Whisper base.en", AsrEngine.WHISPER, "whisper"),
+            Triple("Phonon-2.5 English", AsrEngine.PHONON, "phonon"),
             Triple("Off", null, "off")
         )) {
             compose.onNodeWithTag("gemma_caption_engine").performClick()
