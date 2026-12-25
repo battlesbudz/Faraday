@@ -17,7 +17,8 @@ object ToolFolders {
         ToolFolder.MEDIA to listOf("media_control", "set_volume"),
         ToolFolder.VISION to listOf("screen_observe"),
         ToolFolder.BROWSE to listOf("web_search", "web_fetch", "browse_open", "browse_read", "browse_click",
-            "browse_fill", "browse_submit", "browse_back", "browse_forward", "browse_handoff", "browse_login"),
+            "browse_fill", "browse_submit", "browse_back", "browse_forward", "browse_handoff", "browse_login",
+            "browse_keep_open"),
         ToolFolder.SANDBOX to listOf("run_in_sandbox"),
     )
     private val playback = Regex("(?i)\\b(play|pause|resume|stop|skip|next track|previous track|volume)\\b")
