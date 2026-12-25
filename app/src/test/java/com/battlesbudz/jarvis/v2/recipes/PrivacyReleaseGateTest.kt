@@ -3,6 +3,7 @@ package com.battlesbudz.jarvis.v2.recipes
 import android.content.SharedPreferences
 import com.battlesbudz.jarvis.v2.actions.PersonalContentMasker
 import com.battlesbudz.jarvis.v2.diagnostics.DiagnosticRecorder
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -31,7 +32,7 @@ class PrivacyReleaseGateTest {
             .forEach { assertTrue("missing test gate $it", checklist.contains(it)) }
     }
 
-    @Test fun maskerRecorderAndRecipeEvidenceShareThePrivacyBoundary() {
+    @Test fun maskerRecorderAndRecipeEvidenceShareThePrivacyBoundary() = runBlocking {
         val masked = PersonalContentMasker.mask("query=lofi beats outcome=Completed email=avery@example.com")
         assertFalse(masked.contains("lofi beats"))
         assertFalse(masked.contains("avery@example.com"))

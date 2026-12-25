@@ -15,6 +15,7 @@ import com.battlesbudz.jarvis.v2.memory.MemoryVectorStore
 import java.io.File
 import java.lang.reflect.Proxy
 import java.nio.file.Files
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 
