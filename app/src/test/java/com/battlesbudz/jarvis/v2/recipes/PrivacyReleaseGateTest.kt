@@ -27,7 +27,9 @@ class PrivacyReleaseGateTest {
     }
 
     @Test fun checklistNamesTheUnitTestsThatGateEachPrivacyAndTimingClaim() {
-        val checklist = File("docs/privacy-release-checklist.md").readText()
+        val checklist = listOf(File("docs/privacy-release-checklist.md"), File("../docs/privacy-release-checklist.md"))
+            .firstOrNull { it.isFile }?.readText()
+            ?: error("docs/privacy-release-checklist.md not found from ${File(".").canonicalPath}")
         listOf("PersonalContentMaskerTest", "DiagnosticRecorderTest", "RecipeEngineTest", "StageTimingTest", "PrivacyReleaseGateTest")
             .forEach { assertTrue("missing test gate $it", checklist.contains(it)) }
     }

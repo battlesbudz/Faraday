@@ -22,6 +22,19 @@ class Decision20SafetyTest {
         SecretRedactor.unregisterSecret("123")
     }
 
+    @Test fun scrubMasksAuthorizationSchemeCredentialsBeforeAssignmentValues() {
+        listOf("Authorization: Bearer action-secret", "Authorization: Basic dXNlcjpwYXNz")
+            .forEach { input ->
+                val scrubbed = SecretRedactor.scrub(input)
+                assertTrue(scrubbed.contains(SecretRedactor.MARKER))
+                assertFalse(scrubbed.contains("action-secret"))
+                assertFalse(scrubbed.contains("dXNlcjpwYXNz"))
+            }
+        val url = SecretRedactor.scrub("https://alice:password123@example.com/path")
+        assertTrue(url.contains(SecretRedactor.MARKER))
+        assertFalse(url.contains("password123"))
+    }
+
     @Test fun credentialBoundaryRedactsNamedAndPatternSecrets() {
         val request = ActionRequest("example", mapOf("password" to "clear", "note" to "token=hidden", "plain" to "hello"))
         val safe = CredentialBoundary.redactForJournal(request, setOf("password"))

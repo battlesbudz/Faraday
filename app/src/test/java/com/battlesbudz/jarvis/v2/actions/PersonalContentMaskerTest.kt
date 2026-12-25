@@ -13,6 +13,13 @@ class PersonalContentMaskerTest {
         assertEquals("recipient=[masked len=6] surface=com.app", PersonalContentMasker.mask("recipient=Andrea surface=com.app"))
     }
 
+    @Test fun masksMultiplePersonalFieldsOnOneLineAndPreservesStructuralFields() {
+        assertEquals(
+            "recipient=[masked len=6] query=[masked len=10] userText=[masked len=4] outcome=Completed",
+            PersonalContentMasker.mask("recipient=Andrea query=lofi beats userText=call outcome=Completed"),
+        )
+    }
+
     @Test fun masksEmailPhoneOtpAndSendProse() {
         val value = PersonalContentMasker.mask("mail me at avery@example.com or +1 (206) 555-0134; OTP: 123456")
         assertTrue(value.contains("[masked email len="))

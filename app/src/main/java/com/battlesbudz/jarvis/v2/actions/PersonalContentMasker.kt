@@ -6,8 +6,7 @@ object PersonalContentMasker {
     private val email = Regex("(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b")
     private val phone = Regex("(?<![\\w.])(?:\\+\\d{1,3}[ .()/-]*)?(?:\\(\\d{2,4}\\)[ .-]*\\d{3,4}[ .-]*\\d{3,4}|\\d{3}[ .-]\\d{3}[ .-]\\d{4}|\\d{3}[ .-]\\d{4}|\\d{10,11})(?![\\w.])")
     private val otp = Regex("(?i)(?:one[- ]time\\s+code|verification\\s+code|otp|code\\s+is)\\s*[:=]?\\s*(\\d{4,8})")
-    private val keyed = Regex("(?i)(?<![\\w])([a-z_]+)(\\s*[=:]\\s*)([^\\r\\n]*)")
-    private val fieldBoundary = Regex("\\s+(?=[A-Za-z_][A-Za-z0-9_]*\\s*[=:])")
+    private val keyed = Regex("(?i)(?<![\\w])([a-z_]+)(\\s*[=:]\\s*)([^\\r\\n]*?)(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*[=:]|\\r?\\n|$)")
     private val sent = Regex("(?i)(Message sent to )(.+?)(: \")(.*?)(\")")
 
     fun mask(text: String, knownValues: Collection<String> = emptyList()): String {
@@ -20,11 +19,8 @@ object PersonalContentMasker {
         result = keyed.replace(result) { m ->
             val key = m.groupValues[1]
             if (key.lowercase() !in personalKeys) m.value else {
-                val raw = m.groupValues[3]
-                val boundary = fieldBoundary.find(raw)?.range?.first ?: raw.length
-                val value = raw.substring(0, boundary).trimEnd()
-                val suffix = raw.substring(boundary)
-                key + m.groupValues[2] + (if (startsWithMarker(value.trim())) value.trim() else marker(value.trim().length)) + suffix
+                val value = m.groupValues[3].trim()
+                key + m.groupValues[2] + (if (startsWithMarker(value)) value else marker(value.length))
             }
         }
         result = email.replace(result) { marker(it.value.length, "email") }

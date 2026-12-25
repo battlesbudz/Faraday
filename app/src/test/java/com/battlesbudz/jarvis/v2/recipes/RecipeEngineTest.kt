@@ -2223,7 +2223,8 @@ class RecipeEngineTest {
         assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
         assertEquals(listOf("lofi beats radio", "Play playlist"), device.tappedTexts)
         assertFalse("Connect to a device" in device.tappedTexts)
-        assertTrue(result.evidence.any { "anchor=query" in it && "chosen=lofi beats radio" in it })
+        assertTrue(result.evidence.any { "anchor=query" in it && "chosen=[masked len=10] radio" in it })
+        assertFalse(result.evidence.joinToString("\n").contains("lofi beats"))
         assertTrue(result.evidence.any { "text=Connect to a device" in it && "rejected:player_bar" in it })
     }
 
@@ -2259,7 +2260,8 @@ class RecipeEngineTest {
         ))
         assertEquals(listOf("lofi beats radio"), anchored.tappedTexts)
         assertTrue(anchored.pointTaps.isEmpty())
-        assertTrue(anchoredResult.evidence.any { "chosen=lofi beats radio" in it })
+        assertTrue(anchoredResult.evidence.any { "chosen=[masked len=10] radio" in it })
+        assertFalse(anchoredResult.evidence.joinToString("\n").contains("lofi beats"))
 
         val (rejected, rejectedResult) = runWith(listOf(
             node("lofi", bounds = RecipeBounds(0, 300, 500, 350)),
