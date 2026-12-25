@@ -2385,9 +2385,11 @@ class RecipeExecutor(
             }
             val distinctRows = rows.fold(mutableListOf<Pair<RecipeNode, Int>>()) { acc, candidate ->
                 val duplicate = acc.indexOfFirst { (existing, _) ->
-                    existing.bounds != null && candidate.first.bounds != null && (
-                        boundsContain(existing.bounds, candidate.first.bounds) ||
-                            boundsContain(candidate.first.bounds, existing.bounds))
+                    val existingBounds = existing.bounds
+                    val candidateBounds = candidate.first.bounds
+                    existingBounds != null && candidateBounds != null && (
+                        boundsContain(existingBounds, candidateBounds) ||
+                            boundsContain(candidateBounds, existingBounds))
                 }
                 if (duplicate < 0) acc += candidate
                 else if (candidate.second < acc[duplicate].second) acc[duplicate] = candidate
