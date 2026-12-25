@@ -7887,6 +7887,12 @@ evidence into the diagnostics action-events ring, and reports
 verified vs dispatched-unverified honestly. The existing operated
 search loop is untouched. JVM tests cover schema validation, fences,
 tool generation and executor state machines against a fake device.
+Send-message thread-finding acceptance covers recipient-boundary matching
+across visible row labels, unique identity taps with exact-tier preference
+and nested-node coalescing, visible-name plus composer verification,
+bounded unreadable-tree retries, and pre-approval ambiguity/wrong-thread
+aborts. These are JVM fake-device checks; physical-device proof for this
+thread-finding change is pending.
 Device proof is still owed per recipe on Battles's Fold 6; MacroDroid
 proofs do not transfer. Publish is gated off for this branch in CI
 until build 2330 (app-control) clears Battles's device test, so no APK

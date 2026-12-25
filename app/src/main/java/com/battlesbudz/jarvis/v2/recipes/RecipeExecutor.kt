@@ -2359,36 +2359,69 @@ class RecipeExecutor(
         }
 
         var inThread = false
+        var hadReadableObservation = false
+        var recipientRowTapped = false
         for (attempt in 0 until 8) {
             val observation = device.observe()
-                ?: return RecipeOutcome.Failed("The messaging app window could not be read; nothing was sent.")
-            if (observation.foregroundPackage != surface) { sleeper(500); continue }
+            if (observation == null) { sleeper(600); continue }
+            hadReadableObservation = true
+            if (observation.foregroundPackage != surface) { sleeper(600); continue }
             val title = observation.title()
-            if (titleMatches(title, recipient) && observation.editor("message") != null) {
+            if (threadVerified(observation, recipient)) {
                 inThread = true; log("send_message in_thread attempt=$attempt"); break
             }
-            val rows = observation.nodes.filter { node ->
-                "clickable" in node.flags && "editable" !in node.flags &&
-                    (node.text.equals(recipient, true) || node.text?.startsWith(recipient, true) == true)
+            // A successful recipient tap is a one-shot dispatch. Later reads may
+            // confirm the thread, but a stale chat list must never trigger a retry.
+            if (recipientRowTapped) {
+                sleeper(600)
+                continue
             }
-            val row = rows.firstOrNull { it.text.equals(recipient, true) } ?: rows.singleOrNull()
+            val rows = observation.nodes.mapNotNull { node ->
+                if ("clickable" !in node.flags || "editable" in node.flags || "password" in node.flags ||
+                    !observation.selectable(node)) return@mapNotNull null
+                val tier = listOf(node.text, node.contentDescription, node.descendantLabel)
+                    .mapNotNull { recipientLabelTier(it, recipient) }.minOrNull() ?: return@mapNotNull null
+                node to tier
+            }
+            val distinctRows = rows.fold(mutableListOf<Pair<RecipeNode, Int>>()) { acc, candidate ->
+                val duplicate = acc.indexOfFirst { (existing, _) ->
+                    existing.bounds != null && candidate.first.bounds != null && (
+                        boundsContain(existing.bounds, candidate.first.bounds) ||
+                            boundsContain(candidate.first.bounds, existing.bounds))
+                }
+                if (duplicate < 0) acc += candidate
+                else if (candidate.second < acc[duplicate].second) acc[duplicate] = candidate
+                acc
+            }
+            val exactRows = distinctRows.filter { it.second == 0 }
+            val chosenTier = if (exactRows.isNotEmpty()) exactRows else distinctRows.filter { it.second == 1 }
+            val row = chosenTier.singleOrNull()?.first
+            if (chosenTier.size > 1) {
+                log("send_message recipient_ambiguous exact_count=${exactRows.size} fuller_count=${distinctRows.count { it.second == 1 }}")
+                return RecipeOutcome.Failed("I could not uniquely identify the recipient, so nothing was sent.")
+            }
             when {
                 row != null -> {
-                    if (!device.tapText(row.text.orEmpty())) {
-                        log("send_message recipient_tap_failed attempt=$attempt"); sleeper(500)
-                    } else sleeper(700)
+                    if (!device.tapNodeIdentity(row)) {
+                        log("send_message recipient_tap_failed attempt=$attempt")
+                        return RecipeOutcome.Failed("The recipient row could not be opened, so nothing was sent.")
+                    }
+                    recipientRowTapped = true
+                    sleeper(700)
                 }
                 title != null && !titleMatches(title, recipient) -> {
                     // Wrong thread or chat settings: back out, bounded.
-                    log("send_message back_from title=$title attempt=$attempt")
+                    log("send_message back_from_wrong_title attempt=$attempt")
                     device.key(RecipeKey.BACK); sleeper(600)
                 }
                 else -> sleeper(600)
             }
         }
-        if (!inThread)
+        if (!inThread) {
+            if (!hadReadableObservation) return RecipeOutcome.Failed("The messaging app window could not be read; nothing was sent.")
             return RecipeOutcome.Failed(
                 "I opened the messaging app but could not verify a thread with \"$recipient\", so nothing was sent.")
+        }
 
         if (!device.tapEditor("message"))
             return RecipeOutcome.Failed("The message field could not be focused; nothing was sent.")
@@ -2417,10 +2450,10 @@ class RecipeExecutor(
         val beforeSend = device.observe()
             ?: return RecipeOutcome.Failed("The thread could not be re-read after approval; nothing was sent.")
         val stillExact = beforeSend.foregroundPackage == surface &&
-            titleMatches(beforeSend.title(), recipient) &&
+            visibleRecipient(beforeSend, recipient) &&
             beforeSend.editor("message")?.text?.trim() == text.trim()
         if (!stillExact) {
-            log("send_message post_approval_mismatch foreground=${beforeSend.foregroundPackage} title=${beforeSend.title()}")
+            log("send_message post_approval_mismatch foreground_matches=${beforeSend.foregroundPackage == surface}")
             return RecipeOutcome.Failed(
                 "The thread changed after approval, so I aborted before Send. Nothing was sent.")
         }
@@ -2450,9 +2483,50 @@ class RecipeExecutor(
     }
 
     private fun titleMatches(title: String?, recipient: String): Boolean {
-        val value = title?.trim().orEmpty()
-        return value.equals(recipient, ignoreCase = true) ||
-            (value.startsWith(recipient, ignoreCase = true) &&
-                value.getOrNull(recipient.length)?.let { it.isWhitespace() || it in "·•-" } == true)
+        return recipientLabelTier(title, recipient) != null
     }
+
+    private fun threadVerified(observation: RecipeObservation, recipient: String): Boolean {
+        val titleMatch = titleMatches(observation.title(), recipient)
+        val visibleName = visibleRecipient(observation, recipient)
+        val messageEditor = observation.nodes.any { node ->
+            "editable" in node.flags && "password" !in node.flags && node.visibleToUser &&
+                node.visibilityReason == null &&
+                (node.text.orEmpty().contains("messag", true) || node.hintText.orEmpty().contains("messag", true))
+        }
+        val anyEditor = observation.nodes.any { "editable" in it.flags && "password" !in it.flags && it.visibleToUser && it.visibilityReason == null }
+        return visibleName && (messageEditor || titleMatch && anyEditor)
+    }
+
+    private fun visibleRecipient(observation: RecipeObservation, recipient: String): Boolean =
+        titleMatches(observation.title(), recipient) || observation.nodes.any { node ->
+            node.visibleToUser && node.visibilityReason == null && "editable" !in node.flags &&
+                listOf(node.text, node.contentDescription, node.descendantLabel).any { label ->
+                    val tier = recipientLabelTier(label, recipient)
+                    tier == 0 || tier == 1 && isShortNameRemainder(label, recipient)
+                }
+        }
+
+    private fun isShortNameRemainder(label: String?, recipient: String): Boolean {
+        val normalized = normalizeRecipientLabel(label) ?: return false
+        if (normalized.contains(',') || normalized.contains("Open conversation", true)) return false
+        val target = normalizeRecipientLabel(recipient) ?: return false
+        val remainder = normalized.drop(target.length).trim().trimEnd('.')
+        val words = remainder.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return words.isNotEmpty() && words.size <= 3 && words.all { word -> word.all { it.isLetter() || it == '.' || it == '-' } }
+    }
+
+    private fun recipientLabelTier(label: String?, recipient: String): Int? {
+        val value = normalizeRecipientLabel(label) ?: return null
+        val target = normalizeRecipientLabel(recipient) ?: return null
+        if (value.equals(target, true) || value.equals("$target.", true)) return 0
+        if (!value.startsWith(target, true)) return null
+        val next = value.getOrNull(target.length) ?: return 0
+        return if (next.isWhitespace() || next in ".,·•-") 1 else null
+    }
+
+    private fun normalizeRecipientLabel(label: String?): String? = label?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
+
+    private fun boundsContain(outer: RecipeBounds, inner: RecipeBounds): Boolean =
+        outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom
 }

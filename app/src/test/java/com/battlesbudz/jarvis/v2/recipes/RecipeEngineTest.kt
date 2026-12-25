@@ -20,6 +20,7 @@ private class FakeDevice : RecipeDevice {
     val restarted = mutableListOf<Pair<String, Int>>()
     val launchedInUser = mutableListOf<Pair<String, Int>>()
     val tappedTexts = mutableListOf<String>()
+    val identityTaps = mutableListOf<RecipeNode>()
     var typedText: String? = null
     var editorText: String = ""
     var sendTaps = 0
@@ -61,6 +62,7 @@ private class FakeDevice : RecipeDevice {
     var writeSettings = true
     var homeForeground: String? = "com.sec.android.app.launcher"
     var onTapText: ((String) -> Unit)? = null
+    var onTapIdentity: ((RecipeNode) -> Unit)? = null
     var onSend: (() -> Unit)? = null
     var onType: (() -> Unit)? = null
     var onKey: ((RecipeKey) -> Unit)? = null
@@ -70,6 +72,8 @@ private class FakeDevice : RecipeDevice {
     var onObserve: (() -> Unit)? = null
     var toastFailure: Throwable? = null
     var observationForegrounds: List<String> = emptyList()
+    var scriptedObservations: MutableList<RecipeObservation?> = mutableListOf()
+    var observationOverrides: Map<Int, RecipeObservation?> = emptyMap()
     val workspaceFiles = mutableMapOf<String, String>("doc.txt" to "readable content")
     val profile = mutableMapOf<String, String>()
     val workspaceWrites = mutableListOf<Triple<String, String, Boolean>>()
@@ -152,14 +156,23 @@ private class FakeDevice : RecipeDevice {
     override suspend fun observe(): RecipeObservation? {
         observeCount++
         onObserve?.invoke()
+        if (observeCount in observationOverrides) return observationOverrides[observeCount]
+        if (scriptedObservations.isNotEmpty()) return scriptedObservations.removeAt(0)
         val observed=observationForegrounds.getOrNull(observeCount-1) ?: foreground
         return if (observed.isBlank()) null else RecipeObservation(observed, nodes, fingerprint)
     }
     override suspend fun tapText(text: String): Boolean {
         tappedTexts += text; onTapText?.invoke(text); return tapTextResult
     }
-    override suspend fun tapNodeIdentity(node: RecipeNode): Boolean =
-        (node.text ?: node.contentDescription ?: node.descendantLabel ?: node.viewId)?.let { tapText(it) } ?: false
+    override suspend fun tapNodeIdentity(node: RecipeNode): Boolean {
+        identityTaps += node
+        onTapIdentity?.invoke(node)
+        (node.text ?: node.contentDescription ?: node.descendantLabel ?: node.viewId)?.let { label ->
+            tappedTexts += label
+            onTapText?.invoke(label)
+        }
+        return tapTextResult
+    }
     override suspend fun tapPercent(xPercent: Double, yPercent: Double): Boolean { percentTaps += xPercent to yPercent; return true }
     override suspend fun tapPoint(x: Int, y: Int): Boolean { pointTaps += x to y; return true }
     override suspend fun longPressText(text: String): Boolean { longPressed += text; return true }
@@ -273,7 +286,8 @@ private fun node(
     text: String?, flags: Set<String> = emptySet(), viewId: String? = null,
     cls: String = "android.widget.TextView", bounds: RecipeBounds? = null,
     actions: Set<String> = setOf("click","set_text","scroll_up","ime_enter"),
-) = RecipeNode(text, viewId, cls, flags, bounds, actions)
+    contentDescription: String? = null, descendantLabel: String? = null, hintText: String? = null,
+) = RecipeNode(text, viewId, cls, flags, bounds, actions, contentDescription, descendantLabel, hintText=hintText)
 
 class RecipeEngineTest {
     private val importedRecipes = mutableListOf<Recipe>()
@@ -2365,17 +2379,186 @@ class RecipeEngineTest {
         "recipient" to "Andrea", "text" to "test from the recipe engine",
         "surface" to "com.facebook.orca", "dedupe_key" to key)
 
+    private fun rowDevice(vararg rows: RecipeNode): FakeDevice = FakeDevice().apply {
+        foreground = "com.facebook.orca"
+        nodes = rows.toList()
+        onTapIdentity = {
+            nodes = listOf(
+                node("Andrea Battles", flags=setOf("clickable")),
+                node("Message", flags=setOf("editable"), cls="android.widget.EditText", hintText="Message"),
+            )
+        }
+        onType = {
+            nodes = listOf(
+                node("Andrea Battles", flags=setOf("clickable")),
+                node(editorText, flags=setOf("editable"), cls="android.widget.EditText", hintText="Message"),
+            )
+        }
+        onSend = {
+            fingerprint = "fp2"
+            nodes = listOf(
+                node("Andrea Battles", flags=setOf("clickable")), node(editorText),
+                node("Message", flags=setOf("editable"), cls="android.widget.EditText", hintText="Message"),
+            )
+        }
+    }
+
+    @Test fun sendMessageFindsIdentityByExactFullCombinedAndAlternateLabels() = runBlocking {
+        val rows = listOf(
+            node("Andrea", flags=setOf("clickable")),
+            node("Andrea Battles", flags=setOf("clickable")),
+            node("Andrea Battles.", flags=setOf("clickable")),
+            node("Andrea Battles, preview 2m Open conversation.", flags=setOf("clickable")),
+            node(null, flags=setOf("clickable"), contentDescription="Andrea Battles"),
+            node(null, flags=setOf("clickable"), descendantLabel="Andrea Battles"),
+        )
+        rows.forEachIndexed { index, row ->
+            val device = rowDevice(row)
+            var approved = false
+            val gate = RecipeApprovalGate { _, values ->
+                approved = device.editorText == values["text"] && values["recipient"] == "Andrea"
+                true
+            }
+            val result = executor(device, gate).run("send-message", sendSlots("identity-$index"))
+            assertTrue("row $index: ${result.outcome.message}", result.outcome is RecipeOutcome.Verified)
+            assertEquals(1, device.identityTaps.size)
+            assertTrue(approved)
+            assertEquals(1, device.sendTaps)
+        }
+    }
+
+    @Test fun sendMessagePrefersExactAndRejectsDistinctAmbiguousRows() = runBlocking {
+        val exactPreferred = rowDevice(
+            node("Andrea Battles", flags=setOf("clickable"), bounds=RecipeBounds(0, 0, 80, 40)),
+            node("Andrea", flags=setOf("clickable"), bounds=RecipeBounds(100, 0, 180, 40)),
+        )
+        assertTrue(executor(exactPreferred, RecipeApprovalGate { _, _ -> true })
+            .run("send-message", sendSlots("exact-pref")).outcome is RecipeOutcome.Verified)
+        assertEquals("Andrea", exactPreferred.identityTaps.single().text)
+
+        var approvals = 0
+        val ambiguous = rowDevice(
+            node("Andrea Battles", flags=setOf("clickable"), bounds=RecipeBounds(0, 0, 80, 40)),
+            node("Andrea B.", flags=setOf("clickable"), bounds=RecipeBounds(100, 0, 180, 40)),
+        )
+        val failed = executor(ambiguous, RecipeApprovalGate { _, _ -> approvals++; true })
+            .run("send-message", sendSlots("ambiguous"))
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertTrue(ambiguous.identityTaps.isEmpty())
+        assertNull(ambiguous.typedText)
+        assertEquals(0, ambiguous.sendTaps)
+        assertEquals(0, approvals)
+    }
+
+    @Test fun sendMessageRejectsLetterContinuationAndCoalescesNestedRowNodes() = runBlocking {
+        val nonMatch = rowDevice(node("Andreanna", flags=setOf("clickable")))
+        val failed = executor(nonMatch, RecipeApprovalGate { _, _ -> error("approval must not run") })
+            .run("send-message", sendSlots("nonmatch"))
+        assertTrue(failed.outcome is RecipeOutcome.Failed)
+        assertTrue(nonMatch.identityTaps.isEmpty())
+        assertNull(nonMatch.typedText)
+        assertEquals(0, nonMatch.sendTaps)
+
+        val parent = node("Andrea Battles", flags=setOf("clickable"), bounds=RecipeBounds(0, 0, 200, 80))
+        val child = node(null, flags=setOf("clickable"), bounds=RecipeBounds(10, 10, 100, 50), contentDescription="Andrea Battles")
+        val nested = rowDevice(parent, child)
+        assertTrue(executor(nested, RecipeApprovalGate { _, _ -> true })
+            .run("send-message", sendSlots("nested")).outcome is RecipeOutcome.Verified)
+        assertEquals(1, nested.identityTaps.size)
+
+        val tapFailed = rowDevice(node("Andrea Battles", flags=setOf("clickable"))).apply { tapTextResult = false }
+        val tapResult = executor(tapFailed, RecipeApprovalGate { _, _ -> error("approval must not run") })
+            .run("send-message", sendSlots("tap-failed"))
+        assertTrue(tapResult.outcome is RecipeOutcome.Failed)
+        assertEquals(1, tapFailed.identityTaps.size)
+        assertNull(tapFailed.typedText)
+        assertEquals(0, tapFailed.sendTaps)
+    }
+
+    @Test fun sendMessageDoesNotRetapRecipientWhenChatListRemainsVisible() = runBlocking {
+        val device = rowDevice(node("Andrea Battles", flags=setOf("clickable"))).apply {
+            onTapIdentity = { /* Tap accepted, but the app remains on the chat list. */ }
+        }
+        var approvals = 0
+        val result = executor(device, RecipeApprovalGate { _, _ -> approvals++; true })
+            .run("send-message", sendSlots("stale-chat-list"))
+
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertEquals(1, device.identityTaps.size)
+        assertEquals(listOf("Andrea Battles"), device.tappedTexts)
+        assertNull(device.typedText)
+        assertEquals(0, approvals)
+        assertEquals(0, device.sendTaps)
+    }
+
+    @Test fun sendMessageRecognizesVisibleFullNameWithoutTitleAndNeedsMessageComposer() = runBlocking {
+        val alreadyOpen = messengerDevice().apply {
+            nodes = listOf(node("Andrea Battles"), node(null, flags=setOf("editable"), cls="android.widget.EditText", hintText="Message"))
+            onType = { nodes = listOf(node("Andrea Battles"), node(editorText, flags=setOf("editable"), cls="android.widget.EditText", hintText="Message")) }
+            onSend = { fingerprint="fp2"; nodes = listOf(node("Andrea Battles"), node("Message", flags=setOf("editable"), hintText="Message")) }
+        }
+        assertTrue(executor(alreadyOpen, RecipeApprovalGate { _, _ -> true })
+            .run("send-message", sendSlots("already-full")).outcome is RecipeOutcome.Verified)
+        assertTrue(alreadyOpen.identityTaps.isEmpty())
+
+        val listSearch = rowDevice(node("Andrea Battles", flags=setOf("clickable")))
+        listSearch.nodes = listOf(node("Andrea Battles", flags=setOf("clickable")), node("Search", flags=setOf("editable"), hintText="Search"))
+        assertTrue(executor(listSearch, RecipeApprovalGate { _, _ -> true })
+            .run("send-message", sendSlots("search-list")).outcome is RecipeOutcome.Verified)
+        assertEquals(1, listSearch.identityTaps.size)
+
+        var approvals = 0
+        val wrongThread = FakeDevice().apply {
+            foreground="com.facebook.orca"
+            nodes=listOf(node("Someone Else", viewId="title"), node("Search", flags=setOf("editable"), hintText="Search"))
+        }
+        val wrong = executor(wrongThread, RecipeApprovalGate { _, _ -> approvals++; true })
+            .run("send-message", sendSlots("wrong-thread"))
+        assertTrue(wrong.outcome is RecipeOutcome.Failed)
+        assertNull(wrongThread.typedText)
+        assertEquals(0, approvals)
+        assertEquals(0, wrongThread.sendTaps)
+    }
+
+    @Test fun sendMessageRetriesUnreadableObservationsAndFailsAfterBoundedNulls() = runBlocking {
+        val succeeds = rowDevice(node("Andrea Battles", flags=setOf("clickable")))
+        succeeds.observationOverrides = mapOf(2 to null, 3 to null, 4 to null)
+        assertTrue(executor(succeeds, RecipeApprovalGate { _, _ -> true })
+            .run("send-message", sendSlots("null-then-good")).outcome is RecipeOutcome.Verified)
+        assertEquals(1, succeeds.identityTaps.size)
+
+        val unreadable = FakeDevice().apply {
+            foreground="com.facebook.orca"
+            observationOverrides = (2..9).associateWith { null }
+        }
+        val result = executor(unreadable, RecipeApprovalGate { _, _ -> error("approval must not run") })
+            .run("send-message", sendSlots("all-null"))
+        assertTrue(result.outcome is RecipeOutcome.Failed)
+        assertTrue(result.outcome.message.contains("window could not be read"))
+        assertEquals(9, unreadable.observeCount) // one launch read, then all eight thread-finding reads
+        assertTrue(unreadable.identityTaps.isEmpty())
+        assertNull(unreadable.typedText)
+        assertEquals(0, unreadable.sendTaps)
+    }
+
     @Test fun sendMessageApprovedExactSendsOnceAndVerifies() = runBlocking {
         val device = messengerDevice()
         var approvedValues: Map<String, String>? = null
         val gate = RecipeApprovalGate { _, values -> approvedValues = values; true }
+        device.onType = {
+            device.nodes = listOf(
+                node("Andrea", viewId = "title"),
+                node(device.editorText, flags = setOf("editable"), cls = "android.widget.EditText"),
+                node("Send", flags = setOf("clickable")),
+            )
+        }
         val result = executor(device, gate).run("send-message", sendSlots())
         assertTrue(result.outcome.message, result.outcome is RecipeOutcome.Verified)
         assertEquals(1, device.sendTaps)
         assertEquals("Andrea", approvedValues?.get("recipient"))
         assertEquals("test from the recipe engine", approvedValues?.get("text"))
         // Already-in-thread: no recipient row click, so no chat-settings detour.
-        assertTrue(device.tappedTexts.isEmpty())
+        assertTrue(device.identityTaps.isEmpty())
     }
 
     @Test fun sendMessageDeclinedNeverTapsSend() = runBlocking {
