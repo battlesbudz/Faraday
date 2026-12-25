@@ -249,7 +249,19 @@ class DiagnosticRecorder(
                 put("liveSection", section ?: org.json.JSONObject.NULL)
             }
         }
-        return org.json.JSONObject(SecretRedactor.scrub(snapshot.toString()))
+        return scrubJson(snapshot) as org.json.JSONObject
+    }
+
+    /** Scrub leaf strings while preserving the JSON tree and its escaping. */
+    private fun scrubJson(value: Any?): Any? = when (value) {
+        is String -> SecretRedactor.scrub(value)
+        is org.json.JSONObject -> org.json.JSONObject().also { safe ->
+            value.keys().forEach { key -> safe.put(key, scrubJson(value.opt(key))) }
+        }
+        is JSONArray -> JSONArray().also { safe ->
+            for (index in 0 until value.length()) safe.put(scrubJson(value.opt(index)))
+        }
+        else -> value
     }
 
     fun recordPreviousProcessExit(context: android.content.Context) {

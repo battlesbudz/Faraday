@@ -890,12 +890,13 @@ class SmartTurnAudioEndpointTest {
             r.emit(.01f) // At the ceiling, the strong-negative model signal continues the turn.
             assertNull(r.capture.endpointDecisionAtNs)
             assertTrue(r.logs.any { it.contains("fused_continue") })
-            r.caption = "What is the weather today?"
             r.backend.probability = .9f
             // The next admitted refresh can correct CONTINUE; the old veto latch no longer locks it.
-            // Admission needs 1,600 new samples since the first quiet-frame
-            // snapshot and 100 ms since the prior request; both are already met
-            // at the ceiling. The refresh result must then land inside the
+            // Admission needs 8,000 new samples since the first quiet-frame
+            // snapshot and 500 ms since the prior request. Keep the transcript
+            // incomplete until refresh is observed so that the test exercises
+            // the model correction path rather than transcript arbitration.
+            // The refresh result must then land inside the
             // shadow's 250 ms request deadline, so release it as soon as the
             // refresh call is observed: every extra emitted frame first ages
             // the request 100 ms of fake wall time and the shadow discards an
@@ -904,6 +905,7 @@ class SmartTurnAudioEndpointTest {
             var refreshFrames = 0
             while (r.backend.calls.get() < 2 && refreshFrames < 12) { r.emit(.01f); refreshFrames++ }
             assertEquals(2, r.backend.calls.get())
+            r.caption = "What is the weather today?"
             r.result(.9f, r.wall.get())
             r.emit(.01f)
             eventually { r.capture.endpointDecisionAtNs != null }

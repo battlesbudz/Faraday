@@ -359,16 +359,17 @@ class ConversationHistoryTest {
         assertEquals(listOf("current"), history.context().map { it.text })
     }
 
-    @Test fun appendUserToPrivateTargetDoesNotPersistOrChangeCurrent() {
+    @Test fun appendUserToCannotAddressPrivateThreadAfterLeavingIt() {
         val values = mutableMapOf<String, Any?>()
         val history = ConversationHistory(preferences(values))
         history.newPrivateConversation()
         val privateId = history.current.value.id
         history.appendUser("private seed")
+        assertFalse((values["threads"] as? String).orEmpty().contains(privateId))
         history.newConversation()
         val publicId = history.current.value.id
         val persistedBefore = values["threads"]
-        assertNotNull(history.appendUserTo(privateId, "private target"))
+        assertNull(history.appendUserTo(privateId, "private target"))
         assertEquals(publicId, history.current.value.id)
         assertEquals(persistedBefore, values["threads"])
         assertFalse((values["threads"] as? String).orEmpty().contains(privateId))
