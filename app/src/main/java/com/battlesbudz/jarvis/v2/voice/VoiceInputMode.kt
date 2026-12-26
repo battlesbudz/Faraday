@@ -12,7 +12,7 @@ enum class VoiceInputMode(val id: String, val label: String) {
         fun selected(context: Context): VoiceInputMode = fromId(
             context.getSharedPreferences("voice_input", Context.MODE_PRIVATE).getString("input_mode", null))
         fun select(context: Context, mode: VoiceInputMode) {
-            context.getSharedPreferences("voice_input", Context.MODE_PRIVATE).edit().putString("input_mode", mode.id).apply()
+            context.getSharedPreferences("voice_input", Context.MODE_PRIVATE).edit().putString("input_mode", mode.id).commit()
         }
         /** A null engine means Off. Existing installs keep their Whisper on/off choice. */
         fun captionEngine(context: Context): AsrEngine? {
@@ -27,10 +27,10 @@ enum class VoiceInputMode(val id: String, val label: String) {
             return resolved
         }
         fun captionEngine(context: Context, engine: AsrEngine?) {
-            context.getSharedPreferences("voice_input", Context.MODE_PRIVATE).edit()
+            check(context.getSharedPreferences("voice_input", Context.MODE_PRIVATE).edit()
                 .putString("caption_engine", engine?.id ?: "off")
                 // Preserve the old setting for callers and app versions that only know on/off.
-                .putBoolean("gemma_whisper_captions", engine != null).apply()
+                .putBoolean("gemma_whisper_captions", engine != null).commit()) { "Could not save caption selection" }
         }
         internal fun resolveCaptionEngine(storedId: String?, legacyEnabled: Boolean): AsrEngine? = when {
             // An older APK may have changed only this Boolean after a downgrade.

@@ -57,6 +57,14 @@ class RetiredAsrPreferencesTest {
         assertEquals(before, preferences.all)
     }
 
+    @Test fun phononSpeechAndCaptionSelectionsAreCommittedBeforePreparationAndSurviveReopen() {
+        AsrEngine.select(context, AsrEngine.PHONON)
+        VoiceInputMode.captionEngine(context, AsrEngine.PHONON)
+        val reopened = ContextWrapper(context)
+        assertEquals(AsrEngine.PHONON, AsrEngine.selected(reopened))
+        assertEquals(AsrEngine.PHONON, VoiceInputMode.captionEngine(reopened))
+    }
+
     @Test fun migrationPreservesGemmaInputModeDownloadedWeightsAndHistory() {
         preferences.edit().putString("engine", "moonshine_small")
             .putString("caption_engine", "moonshine_small")

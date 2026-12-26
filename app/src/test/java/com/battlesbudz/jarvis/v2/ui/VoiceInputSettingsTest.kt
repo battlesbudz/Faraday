@@ -8,6 +8,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -50,12 +51,12 @@ class VoiceInputSettingsTest {
     @Before fun reset() { preferences.edit().clear().commit() }
     @After fun cleanup() { preferences.edit().clear().commit() }
 
-    private fun mount() {
+    private fun mount(prepare: suspend (AsrEngine, (String) -> Unit) -> Unit = { _, _ -> }) {
         VoiceInputMode.select(context, VoiceInputMode.GEMMA_AUDIO)
         compose.setContent {
             MaterialTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (visible.value) VoiceInputSettings(enabled.value, onBusy = { busyChanges.add(it) })
+                    if (visible.value) VoiceInputSettings(enabled.value, onBusy = { busyChanges.add(it) }, prepareOverride = prepare)
                 }
             }
         }
@@ -159,6 +160,22 @@ class VoiceInputSettingsTest {
         compose.onNodeWithText("Download Smart Turn (8.7 MB)").assertDoesNotExist()
         assertNull(SmartTurnSettings.store(context).availableFile())
         assertNoSmartTurnDownload()
+    }
+
+    @Test fun selectedUnreadyPhononKeepsSelectionAndOffersRetry() {
+        File(context.filesDir, "voice-models/phonon-2.5-en").deleteRecursively()
+        mount { _, _ -> throw IllegalStateException("setup stopped") }
+        compose.onNodeWithTag("gemma_caption_engine").performScrollTo().performClick()
+        compose.onNodeWithTag("gemma_caption_phonon").performClick()
+        compose.waitForIdle()
+        assertEquals(AsrEngine.PHONON, VoiceInputMode.captionEngine(context))
+        compose.onNodeWithText("Speech recognition now: ${AsrEngine.WHISPER_NPU.label}").assertExists()
+        compose.onNodeWithText("Retry Phonon captions").assertIsEnabled()
+        compose.onNodeWithText("Use ${AsrEngine.PHONON.label}").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(AsrEngine.PHONON, AsrEngine.selected(context))
+        compose.onNodeWithText("Speech recognition now: ${AsrEngine.PHONON.label}").assertExists()
+        compose.onNodeWithText("Retry ${AsrEngine.PHONON.label}").performScrollTo().assertIsEnabled()
     }
 
 }

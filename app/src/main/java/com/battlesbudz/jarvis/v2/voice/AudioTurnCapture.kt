@@ -841,7 +841,8 @@ class AudioTurnCapture(
                                 needsFinalTranscript(firstSpeechCaptureAtMs)
                             val finalCandidateRejected = recognitionIssue == null &&
                                 (rejectFinalCandidate(finalTranscript, firstSpeechCaptureAtMs) || unverifiableEchoCandidate)
-                            if (finalCandidateRejected || (!captionOnly && transcriber != null && finalTranscript.isBlank() && (!allowAudioOnlyTurns || nonverbal) && recognitionIssue == null)) {
+                            if (finalCandidateRejected || (!captionOnly && transcriber != null && finalTranscript.isBlank() && (!allowAudioOnlyTurns || nonverbal) && recognitionIssue == null) ||
+                                (captionOnly && transcriber != null && nonverbal && recognitionIssue == null)) {
                                 emptyCandidates++
                                 hasSpeech = false
                                 if (finalCandidateRejected) {

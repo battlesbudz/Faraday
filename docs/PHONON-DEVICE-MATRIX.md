@@ -13,12 +13,15 @@ physical-device results from emulator or host runs.
 | Install and default | Clean install; inspect recognition selection before changing it. | Whisper NPU remains the default; Phonon is selectable and says English-only/on-phone. |
 | Download | Select Phonon and download the model; repeat on a constrained connection if practical. | Progress refers to the 164 MB download; final state is ready at about 178 MB installed; all pinned hashes pass. |
 | Cancel | Cancel during download, then select Phonon again. | No installed partial model is exposed; a later selection downloads and installs cleanly. |
+| Force-close and resume | Force-close at roughly 156 MB, then during archive verification, extraction and install; reopen Settings and tap Retry. | Selection remains Phonon across force-close. The interrupted stage is named in Settings; the partial download resumes, and a complete verified archive is reused without downloading again. |
+| Install recovery | Force-close after staging is marked ready, after the old directory is renamed to backup, and during destination replacement. | A marked staging directory is promoted, a valid backup is restored, and no half-installed destination is exposed. |
 | Corruption | On a disposable device, alter one installed file and relaunch/reselect. | Corrupt model is rejected and re-downloaded; a failed install leaves no half-installed model. |
 | Selection flows | Exercise normal recognition mode, Whisper mode, dictation and the Android recognition service where enabled. | Phonon is used only when selected. Recognition failure is visible; no transcript is silently borrowed from Whisper. |
 | Caption selector | Enable Gemma audio mode and choose each caption engine, including Phonon; toggle captions off. | Selection persists; captions remain display-only; Off avoids recognition model loading. |
 | Audio set | Record the fixed phrases below in quiet, quiet speech, moderate room noise, names, and short commands. Compare with Whisper base.en on the same recordings. | Record WER, CER, substitutions/deletions/insertions, punctuation/case and command/name exactness. No claim of superiority without results. |
 | Latency | Measure first partial from first captured sample and final from caller seal for 1–5 s, 10–20 s and >30 s utterances. | Record p50/p95 over at least 10 repeats. Distinguish Phonon segment finals from caller turn final. |
 | Silence/noise | Capture 10 s silence and 10 s steady non-speech room noise; repeat after speech. | Silence/noise must not create a transcript; record any false words and output. |
+| Sound captions | In both transcribed and Gemma-audio caption modes, exercise `(clicking)`, `(muffled speaking)`, `(buzzer buzzing)`, `[background noise]`, and `(door slamming)`, alone and before real words. | Sound-only captions keep listening and create no turn or reply; captions beside speech are removed while the spoken words remain. Captioning Off keeps its existing audio-turn behavior. |
 | Long clip | Run an isolated >30 s diagnostic whole-clip decode and live speech with pauses across the 30 s internal segment boundary. | Batch result covers the full clip; live segments join in order; caller endpointing remains in control. |
 | Barge-in / endpointing | Speak while assistant audio is active, interrupt at phrase boundary and mid-phrase, then test short pauses and trailing clauses. | Caller barge and Smart Turn outcomes remain correct; partial segment finalization does not prematurely seal the caller turn. |
 | Fallback / failures | On a disposable build/device, make the model unavailable or use a deliberately invalid model directory. | Error is surfaced. No partial or guessed transcript is promoted as final. Record that this lane has no automatic Whisper fallback. |
@@ -55,3 +58,12 @@ test report only; application diagnostics must not log transcript contents.
 
 The shipped libphonon ABI has no hotword-biasing control. Do not interpret
 model selection as enabling custom names or vocabulary biasing.
+
+## Standing same-build smoke order
+
+Run these checks after the Phonon checks above, on the same APK, and record
+each result in order: voice flashlight on; voice flashlight off; typed bridge
+list; typed bridge ping; operated tile action; operated tile Stop; decline a
+send confirmation; capture the Settings screen. Keep the existing action and
+confirmation behavior unchanged. Phonon remains unproven on a physical phone
+until this matrix is completed there; do not describe it as phone-proven.

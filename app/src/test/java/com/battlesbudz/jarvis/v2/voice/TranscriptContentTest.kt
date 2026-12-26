@@ -18,4 +18,15 @@ class TranscriptContentTest {
         assertFalse(TranscriptContent.isSoundOnly("Stop the music"))
         assertFalse(TranscriptContent.isSoundOnly("(crying) Help me"))
     }
+    @Test fun compoundSoundCaptionsAreRemovedButSpokenWordsRemain() {
+        listOf("(clicking)", "(muffled speaking)", "(buzzer buzzing)", "[background noise]", "(door slamming)").forEach {
+            assertEquals(it, "", TranscriptContent.speech(it))
+            assertTrue(it, TranscriptContent.isSoundOnly(it))
+        }
+        assertEquals("Tell me about the pyramids.", TranscriptContent.speech("(muffled speaking) (buzzer buzzing) Tell me about the pyramids."))
+        assertEquals("Help me", TranscriptContent.speech("(crying) Help me"))
+        assertEquals("I am crying", TranscriptContent.speech("I am crying"))
+        assertEquals("(open Facebook)", TranscriptContent.speech("(open Facebook)"))
+        assertFalse(TranscriptContent.isSoundOnly("[background noise] Tell me about the pyramids."))
+    }
 }

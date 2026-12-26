@@ -125,7 +125,15 @@ internal class VoiceTurnPreparation(
             else -> "disabled_audio_comparison"
         })
         observation.benchmark.configuration("reply_capture_asr", replyCaptureAsrEnabled.toString())
-        diagnosticRecorder.record("Voice ASR selected engine=${request.asrEngine.id} model=${request.asrEngine.modelVersion} turn=${request.asrTurnId}")
+        val persistedSpeechEngine = com.battlesbudz.jarvis.v2.voice.AsrEngine.selected(context)
+        val persistedCaptionEngine = com.battlesbudz.jarvis.v2.voice.VoiceInputMode.captionEngine(context)
+        val phononRelevant = persistedSpeechEngine == com.battlesbudz.jarvis.v2.voice.AsrEngine.PHONON ||
+            persistedCaptionEngine == com.battlesbudz.jarvis.v2.voice.AsrEngine.PHONON ||
+            request.asrEngine == com.battlesbudz.jarvis.v2.voice.AsrEngine.PHONON
+        val phononStage = if (phononRelevant) com.battlesbudz.jarvis.v2.voice.PhononModelStore(context).installState()?.stage ?: "not_started" else null
+        diagnosticRecorder.record("Voice ASR speech_selected=${persistedSpeechEngine.id} caption_selected=${persistedCaptionEngine?.id ?: "off"} " +
+            "actual=${request.asrEngine.id} mode=${if (request.directAudioTurn) "gemma_audio_captions" else "transcribed_text"}" +
+            (phononStage?.let { " phonon_stage=$it" } ?: "") + " turn=${request.asrTurnId}")
         check(modelStore.verifyIntegrity(modelStore.selectedModel())) { "The selected model failed integrity verification." }
         val selectedSpec = modelStore.selectedModel()
         val smartTurnModelFile = com.battlesbudz.jarvis.v2.voice.smartturn.SmartTurnSettings.store(context).availableFile()

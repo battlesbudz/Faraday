@@ -11,7 +11,11 @@ import kotlinx.coroutines.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
+internal fun VoiceInputSettings(
+    enabled: Boolean,
+    onBusy: (Boolean) -> Unit,
+    prepareOverride: (suspend (AsrEngine, (String) -> Unit) -> Unit)? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inputMode by remember { mutableStateOf(VoiceInputMode.selected(context)) }
@@ -24,12 +28,38 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
     remember { SpeechCaptureProfile.selected(context) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    val phononStore = remember(context) { PhononModelStore(context) }
+    var phononReady by remember { mutableStateOf(phononStore.isReady()) }
+    var phononState by remember { mutableStateOf(phononStore.installState()) }
+    var task by remember { mutableStateOf<Job?>(null) }
+    fun prepareEngine(engine: AsrEngine) {
+        busy = true
+        task = scope.launch {
+            try {
+                val onStatus: (String) -> Unit = { value ->
+                    scope.launch {
+                        message = value
+                        phononReady = phononStore.isReady()
+                        phononState = phononStore.installState()
+                    }
+                }
+                if (prepareOverride != null) prepareOverride(engine, onStatus) else engine.prepare(context, onStatus)
+                phononReady = engine != AsrEngine.PHONON || phononStore.isReady()
+                phononState = phononStore.installState()
+                message = "${engine.label} is ready for the next voice turn."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                phononState = phononStore.installState()
+                message = error.message ?: "${engine.label} setup failed. Tap Retry to continue."
+            } finally { busy = false }
+        }
+    }
     LaunchedEffect(busy) { onBusy(busy) }
     LaunchedEffect(enabled, busy, inputMode) {
         if (!enabled || busy || inputMode != VoiceInputMode.GEMMA_AUDIO) captionMenuOpen = false
     }
     DisposableEffect(Unit) { onDispose { onBusy(false) } }
-    var task by remember { mutableStateOf<Job?>(null) }
     Column {
         Text("Voice input: ${inputMode.label}")
         VoiceInputMode.entries.forEach { mode ->
@@ -64,33 +94,45 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
                             onClick = {
                                 VoiceInputMode.captionEngine(context, engine); captionEngine = engine
                                 captionMenuOpen = false
-                                message = "${engine?.label ?: "Off"} captions will apply to the next captured turn."
+                                if (engine == AsrEngine.PHONON && !phononReady) {
+                                    message = "Phonon-2.5 English captions are selected but not ready yet. Tap Retry to continue."
+                                    prepareEngine(engine)
+                                } else message = "${engine?.label ?: "Off"} captions will apply to the next captured turn."
                             }
                         )
                     }
                 }
             }
             Text("Turn captions off to skip speech-recognition model loading and transcription.", style = MaterialTheme.typography.bodySmall)
+            if (captionEngine == AsrEngine.PHONON && !phononReady) {
+                TextButton(enabled = enabled && !busy, onClick = { prepareEngine(AsrEngine.PHONON) }) {
+                    Text("Retry Phonon captions")
+                }
+            }
         }
-        Text("Speech recognition: ${selected.label}")
+        Text("Speech recognition now: ${selected.label}")
+        Text(if (phononReady) "Phonon-2.5 English: ready" else when (phononState?.stage) {
+            "downloading" -> "Phonon-2.5 English: downloading ${phononState?.bytes?.div(1_000_000) ?: 0} of 164 MB"
+            null -> "Phonon-2.5 English: not downloaded"
+            else -> "Phonon-2.5 English: interrupted during ${phononState?.stage?.removePrefix("failed(")?.removeSuffix(")") ?: "setup"}; tap Retry"
+        }, style = MaterialTheme.typography.bodySmall)
         Text("Phonon-2.5 English is English-only and runs on this phone. Its download is about 164 MB; installed files use about 178 MB.", style = MaterialTheme.typography.bodySmall)
         AsrEngine.entries.forEach { engine ->
-            TextButton(enabled = enabled && !busy && selected != engine, onClick = {
-                busy = true
-                task = scope.launch {
-                    try {
-                        engine.prepare(context) { value -> scope.launch { message = value } }
-                        AsrEngine.select(context, engine); selected = engine
-                        message = when (engine) {
-                            AsrEngine.WHISPER_NPU -> "Whisper will try Snapdragon NPU on the next call, with CPU fallback if unavailable."
-                            AsrEngine.PHONON -> "Phonon-2.5 English will transcribe on this phone. If it cannot load, recognition will report an error; it does not switch engines automatically."
-                            else -> "${engine.label} will handle your next voice call."
-                        }
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (error: Throwable) { message = error.message ?: "Download failed" }
-                    finally { busy = false }
-                }
-            }) { Text("Use ${engine.label}") }
+            val ready = engine != AsrEngine.PHONON || phononReady
+            TextButton(enabled = enabled && !busy && (selected != engine || !ready), onClick = {
+                val wasSelected = selected == engine
+                try {
+                    AsrEngine.select(context, engine)
+                    selected = engine
+                    message = if (wasSelected) "${engine.label} is selected but not ready yet. Tap Retry to continue."
+                        else "${engine.label} selected. Preparing it now…"
+                    if (!wasSelected || !ready) prepareEngine(engine)
+                    else message = when (engine) {
+                        AsrEngine.WHISPER_NPU -> "Whisper will try Snapdragon NPU on the next call, with CPU fallback if unavailable."
+                        else -> "${engine.label} will handle your next voice call."
+                    }
+                } catch (error: Throwable) { message = "Could not save ${engine.label} selection. ${error.message.orEmpty()}" }
+            }) { Text(if (selected == engine && !ready) "Retry ${engine.label}" else "Use ${engine.label}") }
         }
         Text("Recognition runs on this phone. Phonon-2.5 is English-only; the Snapdragon NPU Whisper option falls back to CPU when acceleration is unavailable.", style = MaterialTheme.typography.bodySmall)
         // Smart Turn endpointing and microphone noise reduction run

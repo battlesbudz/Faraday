@@ -27,6 +27,10 @@ enum class AsrEngine(val id: String, val label: String, val modelVersion: String
             if (stored == "moonshine_small") preferences.edit().putString("engine", engine.id).apply()
             return engine
         }
-        fun select(context: Context, engine: AsrEngine) { context.getSharedPreferences("voice_input", Context.MODE_PRIVATE).edit().putString("engine", engine.id).apply() }
+        fun select(context: Context, engine: AsrEngine) {
+            check(context.getSharedPreferences("voice_input", Context.MODE_PRIVATE).edit().putString("engine", engine.id).commit()) {
+                "Could not save speech recognition selection"
+            }
+        }
     }
 }

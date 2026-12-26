@@ -34,19 +34,19 @@ class AudioTurnCaptureTest {
         } finally { fixture.capture.stop() }
     }
 
-    @Test fun nonverbalWhisperCaptionCannotDiscardConfirmedNativeAudio() = runBlocking<Unit> {
+    @Test fun nonverbalWhisperCaptionDoesNotCreateGemmaAudioTurn() = runBlocking<Unit> {
         val fixture = CaptureFixture(this, FakeTranscriber("[music]", "[music]"),
             allowAudioOnlyTurns = true, captionOnly = true)
         fixture.capture.start()
         try {
+            val completion = async(start = CoroutineStart.UNDISPATCHED) { fixture.capture.awaitTurnCompletion() }
             fixture.emit(100, 1800, speech = true, samples = 1600)
             fixture.emit(1400, 0, samples = 1600)
-            assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
-            assertTrue(fixture.capture.hasSpeech)
+            assertFalse(completion.isCompleted)
+            assertFalse(fixture.capture.hasSpeech)
             assertTrue(fixture.capture.audioIsComplete)
             assertEquals("", fixture.capture.finalTranscript)
-            assertEquals(44 + 6400, fixture.capture.stop().size)
-            assertFalse(fixture.events.any { it.startsWith("empty_speech_candidate") })
+            assertTrue(fixture.events.any { it.startsWith("empty_speech_candidate") })
         } finally { fixture.capture.stop() }
     }
 
@@ -56,9 +56,10 @@ class AudioTurnCaptureTest {
             allowAudioOnlyTurns = true, captionOnly = true)
         fixture.capture.start()
         try {
+            val completion = async(start = CoroutineStart.UNDISPATCHED) { fixture.capture.awaitTurnCompletion() }
             fixture.emit(100, 1800, speech = true, samples = 1600)
             fixture.emit(1400, 0, samples = 1600)
-            assertTrue(withTimeout(1000) { fixture.capture.awaitTurnCompletion() })
+            assertFalse(completion.isCompleted)
             assertEquals("", fixture.capture.finalTranscript)
             assertEquals("sound_event_caption_blanked", fixture.capture.finalTranscriptDisposition)
             assertTrue(fixture.events.any { it.contains("finalizedDecodeChars=8") &&
