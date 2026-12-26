@@ -5,7 +5,7 @@ object SecretRedactor {
     const val MARKER = "••••••••"
     private val secrets = linkedSetOf<String>()
     private val secretLock = Any()
-    private val assignment = Regex("(?i)(?<![A-Za-z0-9_])(\\\"?(?:access_token|refresh_token|verification_code|one_time_code|private_key|authorization|password|passwd|api_key|apikey|api-key|credential|secret|token|pin|otp)\\\"?\\s*[:=]\\s*)(\\\"[^\\\"]*\\\"|[^\\s,;&}]+)")
+    private val assignment = Regex("(?i)(?<![A-Za-z0-9_])(\\\"?(?:access_token|refresh_token|verification_code|one_time_code|private_key|authorization|password|passwd|api_key|apikey|api-key|credential|secret|token|pin|otp)\\\"?\\s*[:=]\\s*)(\\\"[^\\\"]*\\\"|(?:Bearer|Basic)\\s+[^\\s,;&}]+|[^\\s,;&}]+)")
 
     /** Register on set, unregister on delete; never log the value. */
     fun registerSecret(value: String) { if (value.length >= 4) synchronized(secretLock) { secrets.add(value) } }
