@@ -94,10 +94,20 @@ class SandboxPhoneBridgeSession private constructor(
             audit(verb, recipeName, surface, slotKeys, outcome)
             return true
         } catch (e: Throwable) {
-            val reason = sanitize(e.message ?: "bad request").take(240)
-            outcome = "error:$reason"
-            runCatching { writeResponse(id, "status=error\n$reason"); requestFile.delete() }
-            audit(verb, recipeName, surface, slotKeys, "error:request failed")
+            val reason = sanitize(com.battlesbudz.jarvis.v2.actions.SecretRedactor.scrub(
+                e.message?.takeIf { it.isNotBlank() } ?: "request could not be completed"))
+                .take(240)
+            val frames = e.stackTrace.asSequence()
+                .filter { it.className.startsWith("com.battlesbudz.jarvis.v2.") }
+                .take(8)
+                .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                .ifBlank { "none" }
+            runCatching { diagnostics("Sandbox phone bridge exception verb=$verb recipe=$recipeName surface=$surface " +
+                "type=${e.javaClass.name} message=$reason app_frames=$frames") }
+            val publicReason = "Recipe request failed. Check sandbox diagnostics for the error."
+            outcome = "error:${e.javaClass.simpleName}:$reason"
+            runCatching { writeResponse(id, "status=error\n$publicReason"); requestFile.delete() }
+            audit(verb, recipeName, surface, slotKeys, outcome)
             return true
         }
     }

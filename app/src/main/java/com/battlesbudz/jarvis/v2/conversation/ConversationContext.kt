@@ -127,7 +127,7 @@ internal class ConversationContextPreparation(
             maxChars = (limit / 6).coerceIn(300, 1600))
         // Direct audio does not capture provisional text into memory. Preserve
         // the ordinary null-receipt instruction without consuming any receipt.
-        preview.captureContext = MemoryCaptureAcknowledgment.section(null)
+        preview.captureContext = ""
         // The authoritative direct-audio route assembles an empty user-text
         // slot: the audio request belongs to the native system instruction.
         // Store precisely the user text that route submits after stripping
@@ -224,8 +224,11 @@ internal class ConversationContextPreparation(
         turnPrompt.continuityContext = TurnContinuity.section(evidencePrompt, safeHistory.map { it.role to it.text },
             maxChars = (contextLimit / 6).coerceIn(300, 1600))
         val captureReceipt = memory.takeCaptureReceipt(prompt)
-        turnPrompt.captureContext = MemoryCaptureAcknowledgment.section(captureReceipt)
-        if (MemoryCaptureAcknowledgment.explicitRequest(prompt) &&
+        // Storage receipts are diagnostics. Only an explicit remember request
+        // may put a plain acknowledgment into the user-visible answer path.
+        val explicitMemoryRequest = MemoryCaptureAcknowledgment.explicitRequest(prompt)
+        turnPrompt.captureContext = MemoryCaptureAcknowledgment.promptSection(prompt, captureReceipt)
+        if (explicitMemoryRequest &&
             requestedActionPlan !is ActionTurnPlan.Ready && !request.imageAttached && !request.audioAttached) {
             preparedTextInput?.close()
             modelSession.reset()

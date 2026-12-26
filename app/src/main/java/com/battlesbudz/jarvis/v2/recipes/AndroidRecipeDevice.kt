@@ -150,7 +150,9 @@ class AndroidRecipeSession(
     }
     override fun webSiteCommandLookup(host: String, name: String): WebScripts.SiteCommand? = WebScripts.lookupSiteCommand(phoneLocal.workspaceRootFile(), host, name)
     override fun webModeRefusal(url: String): String? = WebVerbs.modeRefusal(phoneLocal.workspaceRootFile(), url)
-    private val appUsers = AppUserControls(context, diagnostics)
+    private val appUsersDelegate = lazy(LazyThreadSafetyMode.NONE) { AppUserControls(context, diagnostics) }
+    private val appUsers by appUsersDelegate
+    internal fun appUserControlsInitializedForTest(): Boolean = appUsersDelegate.isInitialized()
 
     private fun ensureDisplay(appLabel: String): OperatedDisplayIdentity? {
         if (finished) return null

@@ -644,3 +644,11 @@
 # Vendored droid-mcp primitives + recipe door/accessibility service.
 -keep class io.droidmcp.** { *; }
 -keep interface io.droidmcp.** { *; }
+
+# Recipe app-user verbs invoke the generated Binder contract by Stub.asInterface;
+# retain the AIDL dispatch methods and nested proxy/stub entry points through R8.
+-keep interface com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper { *; }
+-keep class com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper$Stub { *; }
+-keep class com.battlesbudz.jarvis.v2.privilege.IPrivilegeHelper$Stub$Proxy { *; }
+# Shared process handoff state is read by recipe adapters and the pairing flow.
+-keep class com.battlesbudz.jarvis.v2.privilege.PrivilegeHandoffState { *; }

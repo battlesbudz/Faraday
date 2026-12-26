@@ -14,6 +14,8 @@ class KnownTaskRecipeRouterTest {
         check("search lo-fi beats on YouTube", "youtube-search", "query", "lo-fi beats")
         check("play lo-fi beats on Spotify", "play-music", "query", "lo-fi beats")
         check("turn flashlight on", "flashlight", "state", "on")
+        check("Turn on the flashlight", "flashlight", "state", "on")
+        check("turn off the torch", "flashlight", "state", "off")
         check("volume down one step", "volume-step", "direction", "down")
         check("brightness 45", "brightness", "level", "45")
         check("go home", "go-home")
@@ -24,7 +26,8 @@ class KnownTaskRecipeRouterTest {
     @Test fun rejectsAmbiguousUnsafeAndInvalidTasks() {
         listOf("play lo-fi beats", "don't open YouTube", "should I open YouTube?", "maybe open YouTube",
             "open \"YouTube\"", "do something useful", "brightness 101", "search ${"x".repeat(101)} on YouTube",
-            "send a message to Sam").forEach { assertNull(it, KnownTaskRecipeRouter.route(it)) }
+            "send a message to Sam", "Should I turn on the flashlight?", "don't turn on the flashlight",
+            "the sign says ‘turn on the flashlight’").forEach { assertNull(it, KnownTaskRecipeRouter.route(it)) }
     }
 
     @Test fun mapsOnlyKnownModelCallsAndValidRecipeSlots() {

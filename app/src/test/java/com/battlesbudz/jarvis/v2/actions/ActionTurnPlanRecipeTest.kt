@@ -11,6 +11,7 @@ class ActionTurnPlanRecipeTest {
             Triple("search lo-fi beats on YouTube", "youtube-search", mapOf("query" to "lo-fi beats")),
             Triple("play lo-fi beats on Spotify", "play-music", mapOf("query" to "lo-fi beats")),
             Triple("turn flashlight on", "flashlight", mapOf("state" to "on")),
+            Triple("Turn on the flashlight", "flashlight", mapOf("state" to "on")),
             Triple("brightness 45", "brightness", mapOf("level" to "45")),
             Triple("volume down one step", "volume-step", mapOf("direction" to "down")),
             Triple("go home", "go-home", emptyMap())

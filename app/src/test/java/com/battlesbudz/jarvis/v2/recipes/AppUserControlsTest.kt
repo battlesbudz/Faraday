@@ -1,10 +1,20 @@
 package com.battlesbudz.jarvis.v2.recipes
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AppUserControlsTest {
+    @Test fun mainScreenDeviceDefersAppUserControlConstruction() {
+        val device = MainScreenRecipeDevice(android.content.ContextWrapper(null))
+        try {
+            assertFalse(device.appUserControlsInitializedForTest())
+        } finally {
+            device.close()
+        }
+    }
+
     @Test fun parsesUsersFromShellOutput() {
         val users = AppUserControls.parseUsers("""Users:
         UserInfo{0:Owner:13} running

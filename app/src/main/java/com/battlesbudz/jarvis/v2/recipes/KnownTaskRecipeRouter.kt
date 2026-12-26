@@ -10,7 +10,7 @@ object KnownTaskRecipeRouter {
 
     fun route(text: String): Pick? {
         val source = text.trim()
-        if (source.isEmpty() || source.contains('"') || source.contains('\'') ||
+        if (source.isEmpty() || source.any { it in "\"'“”‘’" } ||
             Regex("\\b(don't|do not|never|should i|could i|would it|what if)\\b", RegexOption.IGNORE_CASE).containsMatchIn(source) ||
             source.endsWith("?") || source.contains("hypothetically", true)) return null
         val t = source.replace(Regex("[.!]+$"), "").trim()
@@ -30,8 +30,9 @@ object KnownTaskRecipeRouter {
         Regex("^play\\s+(.+?)\\s+(?:on|in)\\s+spotify$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             return pick("play-music", mapOf("query" to it.groupValues[1].trim()))
         }
-        Regex("^(?:turn )?(?:the )?(?:flashlight|torch)\\s+(on|off|toggle)$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
-            return pick("flashlight", mapOf("state" to it.groupValues[1].lowercase()))
+        Regex("^(?:(?:turn|switch)\\s+)?(?:(on|off|toggle)\\s+)?(?:the\\s+)?(?:flashlight|torch)(?:\\s+(on|off|toggle))?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            val state = (it.groupValues[1].ifBlank { it.groupValues[2] }).lowercase()
+            if (state.isNotBlank()) return pick("flashlight", mapOf("state" to state))
         }
         Regex("^volume\\s+(up|down)(?:\\s+one step)?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             return pick("volume-step", mapOf("direction" to it.groupValues[1].lowercase()))

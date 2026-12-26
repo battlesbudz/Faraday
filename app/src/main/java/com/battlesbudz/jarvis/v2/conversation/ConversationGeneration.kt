@@ -829,6 +829,23 @@ internal class ConversationGeneration(
             return ExecutedActions(emptyList(), emptyList())
         }
         val dictatedSandbox = answer.toolCallsAllowed && routedPlan?.let(::dictatedSandboxCommand) != null
+        val deterministicVoiceFlashlight = invocation.directVoiceAudio && routedPlan != null &&
+            routedPlan.steps.singleOrNull()?.request?.let { request ->
+                request.name == "run_recipe" && request.arguments["recipe"] == "flashlight" &&
+                    AudioToolGuard.allows(request) && invocation.asrTranscript?.let { transcript ->
+                        FinalVoiceToolGuard.allows(transcript, request.name, request.arguments)
+                    } == true
+            } == true
+        if (deterministicVoiceFlashlight) {
+            // This bounded recipe is derived from the final transcript and
+            // passes both the audio allowlist and exact spoken-intent check.
+            // Execute the validated plan directly so Gemma need not emit a
+            // second, structurally perfect tool call for the torch action.
+            val outcome = phoneActions.runValidated(plan, answer.reply.benchmark)
+            draft.actionName = plan.steps.joinToString(",") { it.request.name }
+            draft.actionResultMessage = outcome.message
+            return ExecutedActions(plan.steps, outcome.receipts)
+        }
         if (draft.generated.toolCalls.isEmpty() && !dictatedSandbox) {
             draft.actionResultMessage = "I couldn't verify the requested phone actions."
             return ExecutedActions(plan.steps, emptyList())

@@ -1493,7 +1493,19 @@ class RecipeExecutor(
                         runner(command, timeout)
                     } catch (failure: Exception) {
                         if (failure is kotlinx.coroutines.CancellationException) throw failure
-                        SandboxStepResult(null, "", false, failure.message ?: failure.javaClass.simpleName)
+                        val hiddenValues = state.slots.values + command + recipe.inputs
+                            .filter { it.sensitive }.mapNotNull { state.slots[it.name] }
+                        val safeMessage = redactSandboxOutput(
+                            com.battlesbudz.jarvis.v2.actions.SecretRedactor.scrub(
+                                failure.message?.takeIf { it.isNotBlank() } ?: "no message"), hiddenValues)
+                            .replace(Regex("[\\r\\n\\p{Cntrl}]"), " ").take(300)
+                        val where = failure.stackTrace.asSequence()
+                            .filter { it.className.startsWith("com.battlesbudz.jarvis.v2.") }
+                            .take(5)
+                            .joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                            .ifBlank { "none" }
+                        log("sandbox_command exception type=${failure.javaClass.name} message=$safeMessage where=$where")
+                        SandboxStepResult(null, "", false, "${failure.javaClass.simpleName}: $safeMessage")
                     }
                     val durationMs = (System.nanoTime() - started) / 1_000_000
                     val hiddenValues = state.slots.values + command + recipe.inputs.filter { it.sensitive }.mapNotNull { state.slots[it.name] }

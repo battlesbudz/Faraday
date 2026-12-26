@@ -22,6 +22,19 @@ class MemoryCaptureAcknowledgmentTest {
         assertTrue(MemoryCaptureAcknowledgment.reply(ConversationMemoryResult(ConversationMemoryOutcome.EXCLUDED, "secret")).contains("excluded"))
         assertTrue(MemoryCaptureAcknowledgment.section(null).contains("Do not claim"))
     }
+    @Test fun receiptIsPromptVisibleOnlyForExplicitRememberRequests() {
+        val receipt = result(MemoryReviewStatus.APPROVED)
+        val ordinary = MemoryCaptureAcknowledgment.promptSection("Turn on the flashlight", receipt)
+        assertEquals("", ordinary)
+        val ordinaryPlan = com.battlesbudz.jarvis.v2.actions.ActionTurnPlan.parse("Turn on the flashlight")
+            as com.battlesbudz.jarvis.v2.actions.ActionTurnPlan.Ready
+        assertEquals("run_recipe", ordinaryPlan.steps.single().request.name)
+        val explicit = MemoryCaptureAcknowledgment.promptSection("Remember that I like apricots", receipt)
+        assertEquals("Saved to memory.", explicit)
+        assertFalse(explicit.contains("outcome="))
+        assertFalse(explicit.contains("reviewStatus="))
+        assertFalse(explicit.contains("IGNORED"))
+    }
     @Test fun naturalCategoryRecallRetrievesApprovedPreferencesOnly() {
         val pending = result(MemoryReviewStatus.PENDING).memory!!
         val approved = pending.copy(id = "two", reviewStatus = MemoryReviewStatus.APPROVED)

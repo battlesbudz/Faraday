@@ -165,9 +165,22 @@ class RecipeDoorHandler(
             }
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure
-            runCatching { diagnostics("Recipe door rejected unexpected failure=${failure.javaClass.simpleName} path=$path") }
+            runCatching { diagnostics(unexpectedFailureDiagnostic(failure, path)) }
             Reply(500, errorJson("internal_error", "The request could not be completed."))
         }
+    }
+
+    private fun unexpectedFailureDiagnostic(failure: Throwable, path: String): String {
+        val message = com.battlesbudz.jarvis.v2.diagnostics.TraceExport
+            .redact(failure.message.orEmpty()).text
+            .replace(Regex("[\\r\\n\\t]+"), " ").take(240)
+        val appFrames = failure.stackTrace.asSequence()
+            .filter { it.className.startsWith("com.battlesbudz.jarvis.v2.") }
+            .take(4)
+            .joinToString("|") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+        return "Recipe door rejected unexpected failure=${failure.javaClass.simpleName} path=$path" +
+            (if (message.isNotBlank()) " message=$message" else "") +
+            (if (appFrames.isNotBlank()) " app_frames=$appFrames" else "")
     }
 
     private fun recoveryLatest(): Reply {

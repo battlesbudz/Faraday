@@ -33,12 +33,35 @@ class SandboxPhoneBridgeTest {
     private class FakeHandler(val recipes: List<Recipe>) : SandboxPhoneBridgeHandler {
         var calls = 0
         var slots: Map<String, String> = emptyMap()
+        var surface: String? = null
+        var failWith: Throwable? = null
         override fun listRecipes() = recipes
         override fun runRecipe(name: String, slots: Map<String, String>, surface: String): RecipeRunResult {
+            failWith?.let { throw it }
             calls++
             this.slots = slots
+            this.surface = surface
             return RecipeRunResult(RecipeOutcome.Verified("message done"), listOf("evidence one"))
         }
+    }
+
+    @Test fun recipeDispatchSupportsBothSurfacesAndReportsHandlerExceptionsHonestly() {
+        val handler = FakeHandler(listOf(recipe("ping")))
+        val audit = mutableListOf<String>()
+        val (root, session) = start(handler) { audit += it }
+        try {
+            val req = File(root, ".faraday-bridge").walkTopDown().first { it.isDirectory && it.name == "requests" }
+            assertTrue(request(session, req, "21-1", "verb=recipe\nrecipe=ping\nsurface=main\n").readText().startsWith("status=ok"))
+            assertEquals("main", handler.surface)
+            assertTrue(request(session, req, "21-2", "verb=recipe\nrecipe=ping\nsurface=operated\n").readText().startsWith("status=ok"))
+            assertEquals("operated", handler.surface)
+            handler.failWith = IllegalStateException("specific handler failure")
+            val publicError = request(session, req, "21-3", "verb=recipe\nrecipe=ping\nsurface=main\n").readText()
+            assertTrue(publicError.contains("Recipe request failed"))
+            assertFalse(publicError.contains("IllegalStateException"))
+            assertTrue(audit.any { it.contains("type=java.lang.IllegalStateException") && it.contains("specific handler failure") })
+            assertTrue(audit.any { it.contains("app_frames=") })
+        } finally { session.stop() }
     }
 
     private fun request(session: SandboxPhoneBridgeSession, dir: File, id: String, body: String): File {

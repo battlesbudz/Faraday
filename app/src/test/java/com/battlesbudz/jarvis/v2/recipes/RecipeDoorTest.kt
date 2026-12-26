@@ -415,4 +415,23 @@ class RecipeDoorTest {
         assertEquals("internal_error", JSONObject(reply.json).getString("error"))
         assertTrue(diagnostics.single().contains("LinkageError"))
     }
+
+    @Test fun runThrowableReturnsUsefulRedactedDiagnosticAndNonblankReply() = runBlocking {
+        val runner = FakeRunner().apply {
+            runFailure = IllegalStateException("helper failed token=door-secret")
+        }
+        val diagnostics = mutableListOf<String>()
+        val reply = RecipeDoorHandler("secret-token", runner, diagnostics::add).handle(
+            "POST", "/recipe", auth,
+            """{"recipe":"flashlight","slots":{"state":"on"}}""")
+        assertEquals(500, reply.status)
+        assertTrue(reply.json.isNotBlank())
+        assertEquals("internal_error", JSONObject(reply.json).getString("error"))
+        val diagnostic = diagnostics.last()
+        assertTrue(diagnostic.contains("IllegalStateException"))
+        assertTrue(diagnostic.contains("helper failed"))
+        assertTrue(diagnostic.contains("app_frames="))
+        assertFalse(diagnostic.contains("door-secret"))
+        assertTrue(diagnostic.contains("[redacted]"))
+    }
 }

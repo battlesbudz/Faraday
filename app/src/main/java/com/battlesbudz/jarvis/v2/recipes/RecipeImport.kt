@@ -331,7 +331,12 @@ object RecipeImport {
                     if (step.fields.keys.any { it !in setOf("command", "timeout_ms") })
                         errors += "step $index: sandbox_command has unknown fields"
                     step.fields["timeout_ms"]?.let { raw ->
-                        if (!validIntegerSlotOrLiteral(parsed, raw, 1000, 600000))
+                        val slotName = raw.takeIf { PLACEHOLDER.matches(it) }
+                            ?.substring(1, raw.length - 1)
+                        val valid = if (slotName == null) {
+                            raw.toLongOrNull()?.let { it in 1000L..600000L } == true
+                        } else parsed.input(slotName)?.type in setOf(RecipeInputType.INTEGER, RecipeInputType.STRING)
+                        if (!valid)
                             errors += "step $index: sandbox_command timeout_ms must be an integer from 1000 to 600000"
                     }
                     if (parsed.recipeClass != RecipeClass.C || !parsed.approvalRequired || !parsed.approvalPerAction)
@@ -368,6 +373,8 @@ object RecipeImport {
             errors += "sandbox_command and send_message cannot be mixed in one recipe"
         return if (errors.isEmpty()) Validation.Accepted(parsed) else Validation.Rejected(errors.distinct())
     }
+
+    private val PLACEHOLDER = Regex("^\\{[a-z][a-z0-9_]*}$")
 
     private fun allowedPackageValue(
         recipe: Recipe, value: String, allowed: Set<String>, friendlyNames: Boolean = false,

@@ -9,8 +9,8 @@ import com.battlesbudz.jarvis.v2.actions.ActionRequest
  * spoken-argument verification cannot run. This guard applies a stricter
  * allowlist policy instead: only low-risk tools whose arguments can be
  * sanity-checked without a transcript are permitted. Every argument must be
- * structurally valid. Risky actions still go through the D11 approval gates
- * downstream via the normal [phoneActions.runNative] path.
+ * structurally valid. The flashlight recipe is restricted to one validated
+ * state and still uses its existing action executor path.
  *
  * run_in_sandbox is the one approval-gated tool admitted here (Sandbox
  * Phase 2): its argument is a free-form command that no transcript check
@@ -22,10 +22,9 @@ import com.battlesbudz.jarvis.v2.actions.ActionRequest
 object AudioToolGuard {
     /**
      * Tools permitted in direct-audio mode. These are read-only or
-     * low-risk reversible tools where a misheard argument has limited blast
-     * radius. Screen mutations, browser actions, navigation and other
-     * D11-gated tools are intentionally excluded until audio-native approval
-     * UX exists.
+     * low-risk reversible actions. The flashlight recipe is restricted to a
+     * single validated state; other screen mutations, browser actions and
+     * navigation remain outside this allowlist.
      */
     private val allowedTools = setOf(
         "read_battery",
@@ -35,7 +34,8 @@ object AudioToolGuard {
         "post_notification",
         "open_app",
         "create_reminder",
-        "run_in_sandbox"
+        "run_in_sandbox",
+        "run_recipe"
     )
 
     fun allows(request: ActionRequest): Boolean {
@@ -56,6 +56,11 @@ object AudioToolGuard {
                         command.length <= com.battlesbudz.jarvis.v2.actions.MAX_SANDBOX_COMMAND_CHARS &&
                         !command.contains('\u0000')
                 }
+            "run_recipe" -> request.arguments["recipe"] == "flashlight" && runCatching {
+                val slots = org.json.JSONObject(request.arguments["slots"].orEmpty())
+                slots.length() == 1 && slots.has("state") &&
+                    slots.optString("state") in setOf("on", "off", "toggle")
+            }.getOrDefault(false)
             // read_battery, show_schedule: no arguments required.
             else -> true
         }

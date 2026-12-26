@@ -527,7 +527,13 @@ object RecipeValidator {
                     errors += "longer than max_length ${input.maxLength}"
                 if (value.any { it.code < 32 || it.code == 127 })
                     errors += "contains control characters"
-                input.pattern?.let { if (!Regex(it).matches(value)) errors += "does not match the required pattern" }
+                input.pattern?.let { pattern ->
+                    val matches = runCatching { Regex(pattern).matches(value) }.getOrElse {
+                        errors += "has an invalid required pattern"
+                        true // The validator already reports the malformed pattern; do not leak its exception.
+                    }
+                    if (!matches) errors += "does not match the required pattern"
+                }
                 input.enumValues?.let { if (value !in it) errors += "must be one of $it" }
             }
             RecipeInputType.INTEGER -> {

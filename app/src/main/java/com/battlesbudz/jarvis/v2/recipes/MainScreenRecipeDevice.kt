@@ -78,7 +78,9 @@ class MainScreenRecipeDevice(
         }
     }
     private val phoneLocal = PhoneLocalControls(context)
-    private val appUsers = AppUserControls(context, diagnostics)
+    private val appUsersDelegate = lazy(LazyThreadSafetyMode.NONE) { AppUserControls(context, diagnostics) }
+    private val appUsers by appUsersDelegate
+    internal fun appUserControlsInitializedForTest(): Boolean = appUsersDelegate.isInitialized()
     private val launchApp = LaunchAppTool(context)
     private val openDeepLink = OpenDeepLinkTool(context)
     private val globalAction = GlobalActionTool(context)

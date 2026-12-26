@@ -405,6 +405,24 @@ class ConversationContextPreparationTest {
         assertEquals(plan(utterance, false), plan(com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST, true))
     }
 
+    @Test fun directAudioFlashlightRoutingUsesTranscriptInsteadOfAudioPlaceholder() = runBlocking {
+        val f = Fixture()
+        val transcript = "Turn on the flashlight"
+        val router = ConversationRouting({ f.currentHistory }, TurnOrchestrator(ReferenceGroundingClient()),
+            f.models, { null }, {}, ConversationDiagnostics({}, {}, {}, {}))
+        val actions = ConversationActions({ error("No action executor expected") },
+            { _, _ -> error("No action admission expected") }, { _, _, _, _ -> error("No action execution expected") },
+            {}, "conversation", { _, _, _ -> })
+        val routed = requireNotNull(router.route(ConversationTurnRequest(
+            com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.REQUEST, transcript,
+            emptyList(), "conversation", false, false, true, true, null, null, false,
+            null, transcript), f.reply, actions) {})
+        val plan = routed.actionPlan as ActionTurnPlan.Ready
+        assertEquals("run_recipe", plan.steps.single().request.name)
+        assertEquals("flashlight", plan.steps.single().request.arguments["recipe"])
+        assertEquals("on", org.json.JSONObject(plan.steps.single().request.arguments.getValue("slots")).getString("state"))
+    }
+
     @Test fun nativePreviewDoesNotAdoptMemoryAndFinalAdoptionDrainsBeforeNativeReset() = runBlocking {
         val f = Fixture(); f.state.hasContext = false; f.state.characters = 0
         f.memory.changed = true

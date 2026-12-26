@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FinalVoiceToolGuardRecipeTest {
+    @Test fun directAudioAllowlistAcceptsOnlyTheExistingFlashlightRecipeShape() {
+        assertTrue(com.battlesbudz.jarvis.v2.voice.AudioToolGuard.allows(
+            com.battlesbudz.jarvis.v2.actions.ActionRequest("run_recipe", mapOf(
+                "recipe" to "flashlight", "slots" to "{\"state\":\"on\"}"))))
+        assertFalse(com.battlesbudz.jarvis.v2.voice.AudioToolGuard.allows(
+            com.battlesbudz.jarvis.v2.actions.ActionRequest("run_recipe", mapOf(
+                "recipe" to "send-message", "slots" to "{}"))))
+        assertFalse(com.battlesbudz.jarvis.v2.voice.AudioToolGuard.allows(
+            com.battlesbudz.jarvis.v2.actions.ActionRequest("run_recipe", mapOf(
+                "recipe" to "flashlight", "slots" to "{\"state\":\"on\",\"extra\":\"x\"}"))))
+    }
+
     @Test fun allowsOnlyExactRoutedRecipeAndSlots() {
         val pick = KnownTaskRecipeRouter.route("search cats on YouTube")!!
         val args = mapOf("recipe" to pick.recipe, "slots" to JSONObject(pick.slots).toString())

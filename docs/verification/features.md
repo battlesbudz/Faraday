@@ -7929,3 +7929,12 @@ proof recipe, malformed shell inputs, door failure handling, executor approval,
 locking, mixed-action blocking, output redaction and ledger admission. These
 tests were not run in this workspace because it has no Gradle wrapper or
 installed Gradle executable. Physical-device verification remains outstanding.
+
+Bridge recipe follow-up: both production recipe devices defer constructing
+`AppUserControls` until an app-user verb is reached. Narrow release keep rules
+retain the generated `IPrivilegeHelper` Binder interface, stub/proxy and shared
+`PrivilegeHandoffState`. Unexpected door execution failures return the existing
+safe JSON 500 and now record throwable class, redacted message and app-owned
+stack frames. JVM coverage checks the main-screen lazy delegate, app-user fake
+routing and door failure diagnostics. These additions require the release gate
+and a minified device recipe run before they can be called verified.
