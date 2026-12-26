@@ -46,4 +46,9 @@ class PersonalContentMaskerTest {
             assertEquals(once, PersonalContentMasker.mask(once))
         }
     }
+
+    @Test fun maskingPreservesExistingMarkerInsideKeyedValue() {
+        val value = "userText=[masked len=29] outcome=Completed"
+        assertEquals(value, PersonalContentMasker.mask(value))
+    }
 }

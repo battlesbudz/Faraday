@@ -2260,7 +2260,7 @@ class RecipeEngineTest {
         ))
         assertEquals(listOf("lofi beats radio"), anchored.tappedTexts)
         assertTrue(anchored.pointTaps.isEmpty())
-        assertTrue(anchoredResult.evidence.any { "chosen=[masked len=10] radio" in it })
+        assertTrue(anchoredResult.evidence.any { "chosen=[masked len=4] beats radio" in it })
         assertFalse(anchoredResult.evidence.joinToString("\n").contains("lofi beats"))
 
         val (rejected, rejectedResult) = runWith(listOf(

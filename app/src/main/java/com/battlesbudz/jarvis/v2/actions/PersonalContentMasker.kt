@@ -6,7 +6,7 @@ object PersonalContentMasker {
     private val email = Regex("(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b")
     private val phone = Regex("(?<![\\w.])(?:\\+\\d{1,3}[ .()/-]*)?(?:\\(\\d{2,4}\\)[ .-]*\\d{3,4}[ .-]*\\d{3,4}|\\d{3}[ .-]\\d{3}[ .-]\\d{4}|\\d{3}[ .-]\\d{4}|\\d{10,11})(?![\\w.])")
     private val otp = Regex("(?i)(?:one[- ]time\\s+code|verification\\s+code|otp|code\\s+is)\\s*[:=]?\\s*(\\d{4,8})")
-    private val keyed = Regex("(?i)(?<![\\w])([a-z_]+)(\\s*[=:]\\s*)([^\\r\\n]*?)(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*[=:]|\\r?\\n|$)")
+    private val keyed = Regex("(?i)(?<![\\w])([a-z_]+)(\\s*[=:]\\s*)([^\\r\\n]*?)(?=\\s+(?!len\\s*[=:])[A-Za-z_][A-Za-z0-9_]*\\s*[=:]|\\r?\\n|$)")
     private val sent = Regex("(?i)(Message sent to )(.+?)(: \")(.*?)(\")")
 
     fun mask(text: String, knownValues: Collection<String> = emptyList()): String {
