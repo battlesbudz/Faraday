@@ -1350,9 +1350,12 @@ class ConversationGenerationTest {
         val draft = generateWithBackend(TextScriptBackend(""), byteArrayOf(1),
             phoneActions = fakeActions(dispatched), plan = plan, recognizedText = transcript)
         assertEquals(listOf(ActionRequest("run_recipe", mapOf(
-            "recipe" to "flashlight", "slots" to "{\"state\":\"on\"}"))), dispatched)
-        assertEquals("run_recipe", draft.actionName)
-        assertTrue(draft.actionResultMessage.orEmpty().contains("Executed run_recipe"))
+            "recipe" to "flashlight", "slots" to "{\"state\":\"on\"}"))), dispatched,
+            "dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}")
+        assertEquals("run_recipe", draft.actionName,
+            "dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}")
+        assertTrue("dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}",
+            draft.actionResultMessage.orEmpty().contains("Executed run_recipe"))
     }
 
     @Test fun unparseableLegacyMarkupRegeneratesWithinCertifiedFolderAndNeverSurfaces() = runBlocking {

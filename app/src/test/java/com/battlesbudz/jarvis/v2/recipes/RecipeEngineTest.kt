@@ -1734,7 +1734,7 @@ class RecipeEngineTest {
         fun json(step: String, cls: String = "C", approval: String = "true", perAction: String = approval) =
             """{"name":"sandbox-bridge","version":1,"title":"Run sandbox command","class":"$cls","status":"draft","idempotency":"safe_to_repeat","on_failure":"escalate","approval":{"required":$approval,"per_action":$perAction},"inputs":{"message":{"type":"string","required":true,"max_length":100}},"steps":[$step],"verify":[{"manual":"done"}]}"""
         val valid = json("""{"sandbox_command":{"command":"faraday-phone recipe ping message={message}","timeout_ms":"60000"}}""")
-        assertTrue(RecipeImport.validate(valid) is RecipeImport.Validation.Accepted)
+        assertTrue("valid accepted: ${RecipeImport.validate(valid)}", RecipeImport.validate(valid) is RecipeImport.Validation.Accepted)
         for (bad in listOf(
             json("""{"sandbox_command":{"command":"ok"}}""", cls = "A", approval = "false"),
             json("""{"sandbox_command":{"command":"ok"}}""", cls = "B", approval = "false"),
@@ -1746,21 +1746,22 @@ class RecipeEngineTest {
             json("""{"sandbox_command":{"command":"x","timeout_ms":"soon"}}"""),
             json("""{"sandbox_command":{"command":"x","timeout_ms":"600001"}}"""),
             json("""{"sandbox_command":{"command":"x","extra":"no"}}"""),
-        )) assertTrue("should reject malformed sandbox step", RecipeImport.validate(bad) is RecipeImport.Validation.Rejected)
+        )) assertTrue("bad rejected: $bad", RecipeImport.validate(bad) is RecipeImport.Validation.Rejected)
         listOf("not-an-integer", "600001").forEach { invalid ->
             val rejected = RecipeImport.validate(json(
                 """{"sandbox_command":{"command":"x","timeout_ms":"$invalid"}}"""))
-            assertTrue(rejected is RecipeImport.Validation.Rejected)
+            assertTrue("invalid timeout rejected: $invalid; result=$rejected", rejected is RecipeImport.Validation.Rejected)
             val message = (rejected as RecipeImport.Validation.Rejected).errors.joinToString(" ")
-            assertTrue(message.contains("timeout_ms must be an integer"))
-            assertFalse(message.contains("PatternSyntaxException"))
+            assertTrue("timeout error wording: $message", message.contains("timeout_ms must be an integer"))
+            assertFalse("timeout error leaks exception type: $message", message.contains("PatternSyntaxException"))
         }
         val mixed = valid.replace("\"steps\":[", "\"steps\":[{\"send_message\":true},")
-        assertTrue(RecipeImport.validate(mixed) is RecipeImport.Validation.Rejected)
+        assertTrue("mixed steps rejected: ${RecipeImport.validate(mixed)}", RecipeImport.validate(mixed) is RecipeImport.Validation.Rejected)
         val validRecipe = (RecipeImport.validate(valid) as RecipeImport.Validation.Accepted).recipe
-        assertTrue(RecipeValidator.validate(validRecipe.copy(
+        val mixedStepDiagnostics = RecipeValidator.validate(validRecipe.copy(
             steps = validRecipe.steps + RecipeStep("send_message", mapOf("surface" to "x"))
-        )).any { it.contains("cannot be mixed") })
+        ))
+        assertTrue("mixed step diagnostics: $mixedStepDiagnostics", mixedStepDiagnostics.any { it.contains("cannot be mixed") })
 
         val recipe = validRecipe
         var approvedValues: Map<String, String>? = null
@@ -1772,11 +1773,11 @@ class RecipeEngineTest {
         val gate = RecipeApprovalGate { _, values -> approvedValues = values; true }
         val result = RecipeExecutor(FakeDevice(), approvals = gate, registry = listOf(recipe), sandboxRunner = runner)
             .run(recipe.name, mapOf("message" to "bridge2418"))
-        assertTrue(result.outcome is RecipeOutcome.DispatchedUnverified)
-        assertEquals(listOf("faraday-phone recipe ping message=bridge2418" to 60000L), calls)
-        assertEquals("faraday-phone recipe ping message=bridge2418", approvedValues?.get("sandbox_command"))
-        assertEquals("60000", approvedValues?.get("sandbox_timeout_ms"))
-        assertTrue(result.evidence.none { it.contains("faraday-phone recipe ping") })
+        assertTrue("outcome: ${result.outcome}", result.outcome is RecipeOutcome.DispatchedUnverified)
+        assertEquals(listOf("faraday-phone recipe ping message=bridge2418" to 60000L), calls, "calls: $calls")
+        assertEquals("faraday-phone recipe ping message=bridge2418", approvedValues?.get("sandbox_command"), "approved command values: $approvedValues")
+        assertEquals("60000", approvedValues?.get("sandbox_timeout_ms"), "approved timeout values: $approvedValues")
+        assertTrue("evidence: ${result.evidence}", result.evidence.none { it.contains("faraday-phone recipe ping") })
 
         val diagnostics = mutableListOf<String>()
         val internalFailure = RecipeExecutor(FakeDevice(),
@@ -1784,10 +1785,10 @@ class RecipeEngineTest {
             evidenceSink = diagnostics::add,
             sandboxRunner = { _, _ -> throw IllegalStateException("sandbox adapter failed") })
             .run(recipe.name, mapOf("message" to "private command"))
-        assertTrue(internalFailure.outcome is RecipeOutcome.Failed)
-        assertTrue(diagnostics.any { it.contains("exception type=java.lang.IllegalStateException") &&
+        assertTrue("internal failure outcome: ${internalFailure.outcome}", internalFailure.outcome is RecipeOutcome.Failed)
+        assertTrue("diagnostics: $diagnostics", diagnostics.any { it.contains("exception type=java.lang.IllegalStateException") &&
             it.contains("sandbox adapter failed") && it.contains("where=") })
-        assertFalse(diagnostics.any { it.contains("private command") })
+        assertFalse("private command leaked in diagnostics: $diagnostics", diagnostics.any { it.contains("private command") })
     }
 
     @Test fun invalidInputPatternIsAPlainImportError() {

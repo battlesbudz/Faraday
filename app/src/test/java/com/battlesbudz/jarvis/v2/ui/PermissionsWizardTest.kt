@@ -10,7 +10,7 @@ class PermissionsWizardTest {
         val declared = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(manifest)
             .map { it.groupValues[1] }.toList()
         val catalog = PermissionsWizardCatalog.steps.flatMap { it.permissions }
-        assertEquals(19, declared.size)
+        assertEquals(22, declared.size)
         assertEquals(declared.toSet(), catalog.toSet())
         assertEquals(catalog.size, catalog.distinct().size)
         assertTrue(PermissionsWizardCatalog.steps.any { it.kind == PermissionKind.ACCESSIBILITY && it.action == PermissionAction.ACCESSIBILITY })
