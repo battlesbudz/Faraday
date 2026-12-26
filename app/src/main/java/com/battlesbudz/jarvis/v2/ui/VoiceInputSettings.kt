@@ -9,6 +9,10 @@ import androidx.compose.ui.platform.testTag
 import com.battlesbudz.jarvis.v2.voice.*
 import kotlinx.coroutines.*
 
+internal fun reportPhononStatus(value: String, updateProgress: (String) -> Unit) {
+    updateProgress(value)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun VoiceInputSettings(
@@ -30,27 +34,37 @@ internal fun VoiceInputSettings(
     var message by remember { mutableStateOf("") }
     val phononStore = remember(context) { PhononModelStore(context) }
     var phononReady by remember { mutableStateOf(phononStore.isReady()) }
-    var phononState by remember { mutableStateOf(phononStore.installState()) }
+    var phononProgress by remember { mutableStateOf("") }
     var task by remember { mutableStateOf<Job?>(null) }
     fun prepareEngine(engine: AsrEngine) {
         busy = true
         task = scope.launch {
+            if (engine == AsrEngine.PHONON) {
+                phononReady = phononStore.isReady()
+                phononProgress = ""
+            }
             try {
                 val onStatus: (String) -> Unit = { value ->
                     scope.launch {
                         message = value
-                        phononReady = phononStore.isReady()
-                        phononState = phononStore.installState()
+                        if (engine == AsrEngine.PHONON) reportPhononStatus(value) { phononProgress = it }
                     }
                 }
                 if (prepareOverride != null) prepareOverride(engine, onStatus) else engine.prepare(context, onStatus)
                 phononReady = engine != AsrEngine.PHONON || phononStore.isReady()
-                phononState = phononStore.installState()
+                if (engine == AsrEngine.PHONON) phononProgress = "Phonon-2.5 English: ready"
                 message = "${engine.label} is ready for the next voice turn."
             } catch (cancelled: CancellationException) {
+                if (engine == AsrEngine.PHONON) {
+                    phononReady = phononStore.isReady()
+                    phononProgress = "Phonon-2.5 English: setup stopped; tap Retry"
+                }
                 throw cancelled
             } catch (error: Throwable) {
-                phononState = phononStore.installState()
+                if (engine == AsrEngine.PHONON) {
+                    phononReady = phononStore.isReady()
+                    phononProgress = "Phonon-2.5 English: setup failed; tap Retry"
+                }
                 message = error.message ?: "${engine.label} setup failed. Tap Retry to continue."
             } finally { busy = false }
         }
@@ -111,11 +125,7 @@ internal fun VoiceInputSettings(
             }
         }
         Text("Speech recognition now: ${selected.label}")
-        Text(if (phononReady) "Phonon-2.5 English: ready" else when (phononState?.stage) {
-            "downloading" -> "Phonon-2.5 English: downloading ${phononState?.bytes?.div(1_000_000) ?: 0} of 164 MB"
-            null -> "Phonon-2.5 English: not downloaded"
-            else -> "Phonon-2.5 English: interrupted during ${phononState?.stage?.removePrefix("failed(")?.removeSuffix(")") ?: "setup"}; tap Retry"
-        }, style = MaterialTheme.typography.bodySmall)
+        Text(if (phononReady) "Phonon-2.5 English: ready" else phononProgress.ifBlank { "Phonon-2.5 English: not downloaded" }, style = MaterialTheme.typography.bodySmall)
         Text("Phonon-2.5 English is English-only and runs on this phone. Its download is about 164 MB; installed files use about 178 MB.", style = MaterialTheme.typography.bodySmall)
         AsrEngine.entries.forEach { engine ->
             val ready = engine != AsrEngine.PHONON || phononReady

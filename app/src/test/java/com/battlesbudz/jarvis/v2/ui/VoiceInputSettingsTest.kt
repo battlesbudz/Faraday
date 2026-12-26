@@ -178,4 +178,13 @@ class VoiceInputSettingsTest {
         compose.onNodeWithText("Retry ${AsrEngine.PHONON.label}").performScrollTo().assertIsEnabled()
     }
 
+    @Test fun phononProgressCallbackOnlyCopiesReportedValueIntoUiState() {
+        val reports = mutableListOf<String>()
+        reportPhononStatus("Downloading Phonon-2.5 English: 2/164 MB", reports::add)
+        reportPhononStatus("Downloading Phonon-2.5 English: 4/164 MB", reports::add)
+        assertEquals(listOf(
+            "Downloading Phonon-2.5 English: 2/164 MB",
+            "Downloading Phonon-2.5 English: 4/164 MB"), reports)
+    }
+
 }
