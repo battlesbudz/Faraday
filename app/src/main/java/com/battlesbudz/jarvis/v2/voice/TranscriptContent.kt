@@ -4,12 +4,12 @@ package com.battlesbudz.jarvis.v2.voice
 internal object TranscriptContent {
     private val captions = Regex("""\([^()]*\)|\[[^\[\]]*\]|[♪♫]+""")
     private val soundWords = setOf(
-        "cry", "crying", "sobbing", "laugh", "laughing", "laughter", "chuckling", "sigh", "sighing", "breathing",
+        "cry", "crying", "sobbing", "laugh", "laughing", "laughter", "chuckling", "sigh", "sighing", "sighs", "breathing",
         "applause", "clapping", "music", "singing", "noise", "static", "buzzer", "buzz", "buzzing", "beep", "beeping",
-        "ringing", "silence", "inaudible", "unintelligible", "speech", "speaking", "voice", "voices", "cough", "coughing",
-        "sneeze", "sneezing", "yelling", "screaming", "wind", "traffic", "engine", "sound", "click", "clicking",
+        "ringing", "silence", "inaudible", "unintelligible", "speech", "speaking", "voice", "voices", "cough", "coughing", "coughs",
+        "sneeze", "sneezing", "sneezes", "yelling", "screaming", "wind", "traffic", "engine", "sound", "click", "clicking",
         "knock", "knocking", "slam", "slamming", "bang", "banging", "alarm", "door", "footsteps", "water", "rain",
-        "dog", "barking", "cat", "meowing", "muffled", "background", "distant", "loud", "soft", "heavy", "faint", "ambient", "no"
+        "dog", "barking", "cat", "meowing", "car", "blank", "audio", "dramatic", "tense", "eerie", "instrumental", "muffled", "background", "distant", "loud", "soft", "heavy", "faint", "ambient", "no"
     )
     private val gerund = Regex(""".*ing(?:\s+(?:noise|sound))?$""")
 
@@ -25,6 +25,11 @@ internal object TranscriptContent {
         val words = label.split(Regex("[^a-z0-9']+")).filter(String::isNotBlank)
         if (words.isEmpty()) return false
         if (words.all { it in soundWords || it.matches(gerund) }) return true
+        // ASR often adds a short descriptor before a sound noun (for example,
+        // "dramatic music" or "car noise"). Keep this rule scoped to labels
+        // ending in a recognized sound noun so ordinary bracketed speech survives.
+        val soundNouns = setOf("music", "noise", "sound", "audio")
+        if (words.last() in soundNouns && words.size <= 3) return true
         // Caption forms such as "muffled speaking" or "buzzer buzzing" combine
         // a sound descriptor/noun with a sound action.
         val hasSoundAction = words.any { it in soundWords && (it.endsWith("ing") || it in setOf("noise", "sound", "speech", "music")) }

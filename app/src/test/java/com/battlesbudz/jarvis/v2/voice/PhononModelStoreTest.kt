@@ -45,7 +45,7 @@ class PhononModelStoreTest {
         assertEquals("libphonon-base.so", phononRuntimeName(hasAsimdDotProduct = false))
     }
 
-    @Test fun interruptedPartialResumesWithRangeAndKeepsArchiveAndFailedStage() = kotlinx.coroutines.runBlocking {
+    @Test fun interruptedPartialResumesWithRangeAndKeepsArchiveAndFailedStage() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-range-test").apply { deleteRecursively(); mkdirs() }
         File(root, "phonon-2.5-en.part").writeBytes(bytes.copyOfRange(0, 3))
@@ -63,7 +63,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun serverIgnoringRangeRestartsPartialFromZero() = kotlinx.coroutines.runBlocking {
+    @Test fun serverIgnoringRangeRestartsPartialFromZero() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-range-200-test").apply { deleteRecursively(); mkdirs() }
         File(root, "phonon-2.5-en.part").writeBytes("old".toByteArray())
@@ -80,7 +80,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun mismatchedPartialResponseKeepsExistingArchiveAndFailsDuringDownload() = kotlinx.coroutines.runBlocking {
+    @Test fun mismatchedPartialResponseKeepsExistingArchiveAndFailsDuringDownload() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val partial = "abc".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-mismatched-range-test").apply { deleteRecursively(); mkdirs() }
@@ -93,7 +93,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun earlyCloseKeepsPartialAndFailsAsIncompleteDownload() = kotlinx.coroutines.runBlocking {
+    @Test fun earlyCloseKeepsPartialAndFailsAsIncompleteDownload() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val partial = "abc".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-early-close-test").apply { deleteRecursively(); mkdirs() }
@@ -106,7 +106,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun markedStagingIsPromotedAndValidBackupReplacesHalfDestination() = kotlinx.coroutines.runBlocking {
+    @Test fun markedStagingIsPromotedAndValidBackupReplacesHalfDestination() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-recovery-test").apply { deleteRecursively(); mkdirs() }
         val staged = File(root, "phonon-2.5-en.staging").apply { mkdirs() }
@@ -126,7 +126,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun completeValidArchiveResumesWithoutNetworkAndInstalls() = kotlinx.coroutines.runBlocking {
+    @Test fun completeValidArchiveResumesWithoutNetworkAndInstalls() = kotlinx.coroutines.runBlocking<Unit> {
         val archive = tinyArchive()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-complete-archive-test").apply { deleteRecursively(); mkdirs() }
         File(root, "phonon-2.5-en.part").writeBytes(archive)
@@ -137,7 +137,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun completeArchiveIntegrityFailureIsDiscardedBeforeFreshDownload() = kotlinx.coroutines.runBlocking {
+    @Test fun completeArchiveIntegrityFailureIsDiscardedBeforeFreshDownload() = kotlinx.coroutines.runBlocking<Unit> {
         val archive = tinyArchive()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-corrupt-archive-test").apply { deleteRecursively(); mkdirs() }
         val corrupt = archive.clone().apply { this[lastIndex] = (this[lastIndex].toInt() xor 0x40).toByte() }
@@ -149,7 +149,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun insufficientStorageFailsBeforeOpeningNetwork() = kotlinx.coroutines.runBlocking {
+    @Test fun insufficientStorageFailsBeforeOpeningNetwork() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-storage-test").apply { deleteRecursively(); mkdirs() }
         val store = PhononModelStore(root, bytes.size.toLong(), sha(bytes),
@@ -161,7 +161,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun resumedDownloadStorageUsesRemainingArchiveAndSpecBytes() = kotlinx.coroutines.runBlocking {
+    @Test fun resumedDownloadStorageUsesRemainingArchiveAndSpecBytes() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-resume-storage-test").apply { deleteRecursively(); mkdirs() }
         File(root, "phonon-2.5-en.part").writeBytes(bytes.copyOfRange(0, 6))
@@ -177,7 +177,7 @@ class PhononModelStoreTest {
         root.deleteRecursively()
     }
 
-    @Test fun cancellationKeepsWrittenPartialAndRecordsTheInterruptedStage() = kotlinx.coroutines.runBlocking {
+    @Test fun cancellationKeepsWrittenPartialAndRecordsTheInterruptedStage() = kotlinx.coroutines.runBlocking<Unit> {
         val bytes = "abcdefgh".toByteArray()
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-cancel-test").apply { deleteRecursively(); mkdirs() }
         val store = fixtureStore(root, bytes) { url ->
