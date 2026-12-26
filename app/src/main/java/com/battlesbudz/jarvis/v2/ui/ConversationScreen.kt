@@ -230,7 +230,15 @@ internal fun ConversationScreen(
             listState.animateScrollToItem(lastIndex, Int.MAX_VALUE)
         }
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    // Keep top/side safe drawing insets here. At the bottom, navigation and
+    // IME are alternatives: the composer rests above navigation when closed
+    // and above the keyboard when open. union() takes the larger inset, so a
+    // device reporting both does not stack their heights.
+    Column(
+        Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+    ) {
         // The header buttons (Memory, Settings, Conversations, Private,
         // New, Metrics) render beside the wisp in the app frame's header
         // band — see ChatHeaderBand. The JARVIS title text and the Copy
@@ -362,14 +370,8 @@ internal fun ConversationScreen(
                             draft = if (draft.isBlank()) text else draft.trimEnd() + " " + text
                             error = null
                         }, onError = { error = it }, onSpeakerGateEvidence = onDiagnostic) { voiceButton ->
-                        // No imePadding on this row: the root column's
-                        // safeDrawingPadding already applies the IME
-                        // inset once (safeDrawing includes ime) and
-                        // nothing between here and the root consumes
-                        // it, so padding for it again lifted the
-                        // composer a second keyboard height and left a
-                        // keyboard-sized gap under it (issue #19's
-                        // gap, the in-code half its window fix missed).
+                        // The root applies max(navigation, IME) once. Keep
+                        // this row free of another IME/navigation inset.
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             OutlinedTextField(value = draft, onValueChange = { draft = it }, placeholder = { Text("Message Jarvis") },

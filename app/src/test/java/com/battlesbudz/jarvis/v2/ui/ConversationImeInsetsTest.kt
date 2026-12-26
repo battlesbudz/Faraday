@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTextInput
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -43,18 +44,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Issue #19's gap, the in-code half (2026-11-10): the conversation
- * root column pads by WindowInsets.safeDrawing, which already
- * includes the IME inset, and the composer row padded by imePadding
- * on top of it with nothing consuming the inset in between — the
- * keyboard height landed twice and the composer floated about one
- * keyboard height above the keyboard (Battles's build-1771 proof).
- * These tests mount the shipping ConversationScreen, dispatch real
- * window insets at its host window, and measure where the composer
- * actually lands: with a 600 px IME inset its bottom edge must sit
- * exactly one inset above the root's bottom (plus the row's own
- * 12 dp padding), never two; with no IME it keeps the resting
- * position it has always had, just above the navigation bar.
+ * Mounts the shipping ConversationScreen, dispatches window insets at
+ * its host, and measures the composer against the root. The bottom inset
+ * is max(navigation, IME), not their sum. A tall draft must not move the
+ * composer's bottom anchor.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
@@ -203,16 +196,18 @@ class ConversationImeInsetsTest {
     @Test
     fun keyboardOpenAppliesTheImeInsetExactlyOnce() {
         dispatchInsets(imeBottomPx = 600)
-        val gap = composerGapPx()
+        val singleLineGap = composerGapPx()
         assertTrue(
-            "the composer must clear the keyboard: gap ${gap}px must exceed the 600px IME inset " +
-                "(the inset never landed, or the composer sits under the keyboard)",
-            gap > 600
+            "the composer bottom must track the 600px IME inset plus its 12px row padding: " +
+                "measured ${singleLineGap}px",
+            singleLineGap in 600..660
         )
+        compose.onNodeWithTag("chat_composer").performTextInput("first line\nsecond line\nthird line")
+        compose.waitForIdle()
+        val multilineGap = composerGapPx()
         assertTrue(
-            "the IME inset must be applied exactly once: gap ${gap}px must stay well under " +
-                "the 1200px a double application would leave",
-            gap < 900
+            "multiline growth must not move the bottom anchor: before=$singleLineGap after=$multilineGap",
+            kotlin.math.abs(multilineGap - singleLineGap) <= 2
         )
     }
 
@@ -221,14 +216,12 @@ class ConversationImeInsetsTest {
         dispatchInsets(imeBottomPx = 0)
         val gap = composerGapPx()
         assertTrue(
-            "with no keyboard the composer rests on the navigation-bar inset: gap ${gap}px " +
-                "must cover the 48px navigation bar",
-            gap >= 48
+            "with no keyboard the composer rests on the 48px navigation inset plus row padding: $gap",
+            gap in 48..100
         )
         assertTrue(
-            "with no keyboard nothing else may lift the composer: gap ${gap}px must stay " +
-                "near the resting 48px bar plus the row's own 12dp padding",
-            gap < 200
+            "with no keyboard the composer must not be lifted by another inset: $gap",
+            gap < 100
         )
     }
 }

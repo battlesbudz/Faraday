@@ -86,12 +86,9 @@ class MainActivity : ComponentActivity() {
         // Decision 2: battery whitelist default-on — ask once, by itself,
         // so background work is not killed; manual button stays in settings.
         if (savedInstanceState == null) BatteryWhitelist.maybePromptOnSetup(this)
-        // Issue #19: every screen is laid out against window insets
-        // (safeDrawingPadding / imePadding), which is only sound when the
-        // window itself never resizes for the keyboard. Left implicit, some
-        // devices resize the window AND deliver the IME inset, subtracting
-        // the keyboard height twice and leaving a keyboard-sized empty gap
-        // under the chat composer. Pin the insets model explicitly.
+        // Compose owns keyboard movement through WindowInsets. Keep the
+        // window from also shrinking its content area, which would apply the
+        // IME displacement twice on devices that honor adjustResize.
         enableEdgeToEdge()
         capsuleServiceAvailable.value = com.battlesbudz.jarvis.v2.actions.ScreenControlService.connectedInstance() != null
         val capsuleDictation = com.battlesbudz.jarvis.v2.voice.LocalChatDictation(applicationContext)
