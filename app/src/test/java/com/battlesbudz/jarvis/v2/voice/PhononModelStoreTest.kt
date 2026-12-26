@@ -193,6 +193,6 @@ class PhononModelStoreTest {
         override fun disconnect() {}
         override fun usingProxy() = false
         override fun getResponseCode() = code
-        override fun getInputStream() = ByteArrayInputStream(bytes)
+        override fun getInputStream(): java.io.InputStream = ByteArrayInputStream(bytes)
     }
 }
