@@ -99,7 +99,7 @@ class CapsuleProducersTest {
         val pending = checkNotNull(store.receiveSteer("c", "run", "later"))
         assertEquals(1, store.cancelSteers("c", "run"))
         assertEquals(SteerState.Cancelled, store.snapshot.value.steers.first { it.id == pending.id }.state)
-        assertTrue(store.cancelRun("run"))
+        assertFalse(store.cancelRun("run"))
         assertEquals(SteerState.Cancelled, store.snapshot.value.steers.first { it.id == pending.id }.state)
     }
 

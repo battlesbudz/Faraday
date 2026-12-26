@@ -314,8 +314,9 @@ class ConversationHistoryTest {
         history.newPrivateConversation()
         assertTrue(history.isCurrentPrivate())
         history.appendUser("Secret topic")
-        // Private thread exists in memory...
-        assertEquals(2, history.list().size)
+        // Private thread stays available only as an ephemeral target, not in history.
+        assertEquals(1, history.list().size)
+        assertEquals(listOf("Secret topic"), history.context(history.current.value.id).map { it.text })
         // ...but a restart sees only the normal thread.
         val restored = ConversationHistory(prefs)
         assertEquals(1, restored.list().size)
@@ -324,7 +325,7 @@ class ConversationHistoryTest {
         assertTrue(restored.list().none { thread -> thread.messages.any { it.text == "Secret topic" } })
     }
 
-    @Test fun leavingPrivateConversationDropsIt() {
+    @Test fun leavingPrivateConversationKeepsItEphemeralAndOutOfHistoryList() {
         val history = ConversationHistory(preferences())
         history.newPrivateConversation()
         history.appendUser("Secret")
@@ -332,6 +333,7 @@ class ConversationHistoryTest {
         history.newConversation()
         assertFalse(history.isCurrentPrivate())
         assertTrue(history.list().none { it.id == privateId })
+        assertEquals(listOf("Secret"), history.context(privateId).map { it.text })
     }
 
     @Test fun privateThreadNotShownAsActiveAfterRestart() {

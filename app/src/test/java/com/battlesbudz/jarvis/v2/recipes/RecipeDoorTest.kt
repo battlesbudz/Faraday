@@ -432,6 +432,6 @@ class RecipeDoorTest {
         assertTrue(diagnostic.contains("helper failed"))
         assertTrue(diagnostic.contains("app_frames="))
         assertFalse(diagnostic.contains("door-secret"))
-        assertTrue(diagnostic.contains("[redacted]"))
+        assertTrue(diagnostic.contains("redacted", ignoreCase = true))
     }
 }

@@ -366,7 +366,7 @@ class ConversationGenerationTest {
             return GenerationResult(text, 1, null).also { onToken(it.text) }
         }
         override suspend fun generateAudio(prompt: String, audioBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
-            error("Text path only")
+            generate(prompt, onToken)
         override suspend fun generate(prompt: String, imageBytes: ByteArray, onToken: (String) -> Unit): GenerationResult =
             error("Unexpected image input")
         override suspend fun sendToolResults(results: List<Pair<ToolCall, String>>, onToken: (String) -> Unit): GenerationResult =

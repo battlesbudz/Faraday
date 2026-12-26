@@ -69,32 +69,26 @@ class ConversationHistory(private val preferences: SharedPreferences) {
         _current.value = threads[preferences.getString("active", null)] ?: threads.values.lastOrNull() ?: _current.value
         threads[_current.value.id] = _current.value
     }
-    @Synchronized fun list(): List<ConversationThread> = threads.values.toList().asReversed()
+    @Synchronized fun list(): List<ConversationThread> = threads.values.filterNot { it.isPrivate }.toList().asReversed()
     @Synchronized fun newConversation() {
-        dropCurrentIfPrivate()
         _current.value = ConversationThread(UUID.randomUUID().toString())
         threads[_current.value.id] = _current.value
         persist()
     }
     /**
      * Start a private (incognito) conversation. The thread lives only in
-     * memory: it is never written to disk, and leaving it (or the process)
-     * drops it entirely.
+     * memory and never appears in history or is written to disk. Leaving it
+     * keeps the ephemeral target addressable for already queued work; process
+     * recreation drops it.
      */
     @Synchronized fun newPrivateConversation() {
-        dropCurrentIfPrivate()
         _current.value = ConversationThread(UUID.randomUUID().toString(), isPrivate = true)
         threads[_current.value.id] = _current.value
         // Deliberately no persist(): private threads must never touch disk.
     }
     /** True when the current thread is private. */
     @Synchronized fun isCurrentPrivate(): Boolean = _current.value.isPrivate
-    /** Leaving a private thread drops it entirely: it lives only in memory. Callers hold the lock. */
-    private fun dropCurrentIfPrivate() {
-        if (_current.value.isPrivate) threads.remove(_current.value.id)
-    }
     @Synchronized fun select(id: String) {
-        if (id != _current.value.id) dropCurrentIfPrivate()
         threads[id]?.let { _current.value = it; persist() }
     }
     /**
