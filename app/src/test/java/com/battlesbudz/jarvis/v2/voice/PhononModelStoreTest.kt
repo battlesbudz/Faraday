@@ -182,7 +182,7 @@ class PhononModelStoreTest {
         val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "phonon-cancel-test").apply { deleteRecursively(); mkdirs() }
         val store = fixtureStore(root, bytes) { url ->
             object : StubConnection(url, 200, byteArrayOf(), null) {
-                override fun getInputStream() = object : java.io.InputStream() {
+                override fun getInputStream(): java.io.InputStream = object : java.io.InputStream() {
                     private var delivered = false
                     override fun read(): Int = throw kotlinx.coroutines.CancellationException("test stop")
                     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -234,6 +234,6 @@ class PhononModelStoreTest {
         override fun usingProxy() = false
         override fun getResponseCode() = code
         override fun getHeaderField(name: String): String? = if (name.equals("Content-Range", true)) contentRange else null
-        override fun getInputStream() = ByteArrayInputStream(bytes)
+        override fun getInputStream(): java.io.InputStream = ByteArrayInputStream(bytes)
     }
 }
