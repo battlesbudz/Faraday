@@ -1774,9 +1774,9 @@ class RecipeEngineTest {
         val result = RecipeExecutor(FakeDevice(), approvals = gate, registry = listOf(recipe), sandboxRunner = runner)
             .run(recipe.name, mapOf("message" to "bridge2418"))
         assertTrue("outcome: ${result.outcome}", result.outcome is RecipeOutcome.DispatchedUnverified)
-        assertEquals(listOf("faraday-phone recipe ping message=bridge2418" to 60000L), calls, "calls: $calls")
-        assertEquals("faraday-phone recipe ping message=bridge2418", approvedValues?.get("sandbox_command"), "approved command values: $approvedValues")
-        assertEquals("60000", approvedValues?.get("sandbox_timeout_ms"), "approved timeout values: $approvedValues")
+        assertEquals("calls: $calls", listOf("faraday-phone recipe ping message=bridge2418" to 60000L), calls)
+        assertEquals("approved command values: $approvedValues", "faraday-phone recipe ping message=bridge2418", approvedValues?.get("sandbox_command"))
+        assertEquals("approved timeout values: $approvedValues", "60000", approvedValues?.get("sandbox_timeout_ms"))
         assertTrue("evidence: ${result.evidence}", result.evidence.none { it.contains("faraday-phone recipe ping") })
 
         val diagnostics = mutableListOf<String>()

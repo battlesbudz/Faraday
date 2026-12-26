@@ -1349,11 +1349,11 @@ class ConversationGenerationTest {
         val dispatched = mutableListOf<ActionRequest>()
         val draft = generateWithBackend(TextScriptBackend(""), byteArrayOf(1),
             phoneActions = fakeActions(dispatched), plan = plan, recognizedText = transcript)
-        assertEquals(listOf(ActionRequest("run_recipe", mapOf(
-            "recipe" to "flashlight", "slots" to "{\"state\":\"on\"}"))), dispatched,
-            "dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}")
-        assertEquals("run_recipe", draft.actionName,
-            "dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}")
+        assertEquals("dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}",
+            listOf(ActionRequest("run_recipe", mapOf(
+                "recipe" to "flashlight", "slots" to "{\"state\":\"on\"}"))), dispatched)
+        assertEquals("dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}",
+            "run_recipe", draft.actionName)
         assertTrue("dispatched=$dispatched; actionName=${draft.actionName}; actionResultMessage=${draft.actionResultMessage}; generated.text=${draft.generated.text}",
             draft.actionResultMessage.orEmpty().contains("Executed run_recipe"))
     }
