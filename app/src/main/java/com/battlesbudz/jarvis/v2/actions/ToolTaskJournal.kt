@@ -107,6 +107,18 @@ internal fun ActionRequest.isRoutineEligible() = when (name) {
     "post_notification" -> arguments.keys == setOf("title", "text") &&
         !arguments["title"].isNullOrBlank() && arguments.getValue("title").length <= 64 &&
         !arguments["text"].isNullOrBlank() && arguments.getValue("text").length <= MAX_REMINDER_MESSAGE
+    // The bundled flashlight recipe is the only recipe admitted on the
+    // routine path. Keep its serialized shape exact; other recipes can carry
+    // broader effects and remain outside routine eligibility.
+    "run_recipe" -> arguments.keys == setOf("recipe", "slots") && arguments["recipe"] == "flashlight" && runCatching {
+        val recipe = com.battlesbudz.jarvis.v2.recipes.RecipeRegistry.find("flashlight") ?: return@runCatching false
+        if (recipe.status == com.battlesbudz.jarvis.v2.recipes.RecipeStatus.BROKEN) return@runCatching false
+        val slots = org.json.JSONObject(arguments.getValue("slots"))
+        if (slots.length() != 1 || !slots.has("state") || slots.opt("state") !is String) return@runCatching false
+        com.battlesbudz.jarvis.v2.recipes.RecipeInputs.validate(
+            recipe, mapOf("state" to slots.getString("state"))) is
+            com.battlesbudz.jarvis.v2.recipes.RecipeInputValidation.Valid
+    }.getOrDefault(false)
     else -> false
 }
 

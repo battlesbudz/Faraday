@@ -1493,12 +1493,8 @@ class RecipeExecutor(
                         runner(command, timeout)
                     } catch (failure: Exception) {
                         if (failure is kotlinx.coroutines.CancellationException) throw failure
-                        val hiddenValues = state.slots.values + command + recipe.inputs
-                            .filter { it.sensitive }.mapNotNull { state.slots[it.name] }
-                        val safeMessage = redactSandboxOutput(
-                            com.battlesbudz.jarvis.v2.actions.SecretRedactor.scrub(
-                                failure.message?.takeIf { it.isNotBlank() } ?: "no message"), hiddenValues)
-                            .replace(Regex("[\\r\\n\\p{Cntrl}]"), " ").take(300)
+                        val exceptionMessage = failure.message.orEmpty()
+                        val safeMessage = "[masked len=${exceptionMessage.length}]"
                         val where = failure.stackTrace.asSequence()
                             .filter { it.className.startsWith("com.battlesbudz.jarvis.v2.") }
                             .take(5)

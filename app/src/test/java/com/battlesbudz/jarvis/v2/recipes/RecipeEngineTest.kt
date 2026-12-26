@@ -1787,7 +1787,9 @@ class RecipeEngineTest {
             .run(recipe.name, mapOf("message" to "private command"))
         assertTrue("internal failure outcome: ${internalFailure.outcome}", internalFailure.outcome is RecipeOutcome.Failed)
         assertTrue("diagnostics: $diagnostics", diagnostics.any { it.contains("exception type=java.lang.IllegalStateException") &&
-            it.contains("sandbox adapter failed") && it.contains("where=") })
+            it.contains("message=[masked len=22]") && it.contains("where=") &&
+            it.contains("RecipeExecutor.dispatchImportedGroup") })
+        assertFalse("raw exception message leaked in diagnostics: $diagnostics", diagnostics.any { it.contains("sandbox adapter failed") })
         assertFalse("private command leaked in diagnostics: $diagnostics", diagnostics.any { it.contains("private command") })
     }
 
