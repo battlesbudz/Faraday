@@ -8,9 +8,9 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import io.airlift.compress.zstd.ZstdOutputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
-import org.apache.commons.compress.compressors.zstandard.ZstdCompressorOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,6 +82,21 @@ class PhononModelStoreTest {
         val store = fixtureStore(root, archive, "model.fermion", model, hash = "0".repeat(64)) { url -> StubConnection(url, 200, archive) }
         val failure = try { store.prepare {}; null } catch (error: IllegalStateException) { error }
         assertTrue(failure?.message.orEmpty().contains("archive integrity check failed"))
+        assertFalse(store.isReady())
+        assertFalse(File(root, "phonon-2.5-en.part").exists())
+        assertFalse(File(root, "phonon-2.5-en.staging").exists())
+        root.deleteRecursively()
+    }
+
+    @Test fun corruptZstdArchiveFailsWithMessageAndDoesNotClaimReady() = kotlinx.coroutines.runBlocking<Unit> {
+        val model = "model bytes".toByteArray()
+        val archive = archive("model.fermion" to model).copyOf(10)
+        val root = freshRoot("corrupt-zstd")
+        val store = fixtureStore(root, archive, "model.fermion", model) { url -> StubConnection(url, 200, archive) }
+
+        val failure = try { store.prepare {}; null } catch (error: IllegalStateException) { error }
+
+        assertTrue(failure?.message.orEmpty().startsWith("Phonon setup failed:"))
         assertFalse(store.isReady())
         assertFalse(File(root, "phonon-2.5-en.part").exists())
         assertFalse(File(root, "phonon-2.5-en.staging").exists())
@@ -175,7 +190,7 @@ class PhononModelStoreTest {
 
     private fun archive(vararg entries: Pair<String, ByteArray>): ByteArray {
         val output = ByteArrayOutputStream()
-        TarArchiveOutputStream(ZstdCompressorOutputStream(output)).use { tar ->
+        TarArchiveOutputStream(ZstdOutputStream(output)).use { tar ->
             entries.forEach { (name, bytes) ->
                 tar.putArchiveEntry(TarArchiveEntry(name).apply { size = bytes.size.toLong() })
                 tar.write(bytes)

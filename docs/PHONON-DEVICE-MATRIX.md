@@ -11,7 +11,7 @@ physical-device results from emulator or host runs.
 | Area | Procedure | Record / pass condition |
 | --- | --- | --- |
 | Install and default | Clean install; inspect recognition selection before changing it. | Whisper NPU remains the default; Phonon is selectable and says English-only/on-phone. |
-| Download | Select Phonon and download the model; repeat on a constrained connection if practical. | Progress refers to the 164 MB download; final state is ready at about 178 MB installed; all pinned hashes pass. |
+| Download and extract | Select Phonon and wait through download and extraction. | Progress refers to the 164 MB download; extraction uses pure Java; final state is ready at about 178 MB installed; all pinned hashes pass and the app does not force-close. |
 | Cancel | Cancel during download, then select Phonon again. | No installed partial model is exposed; a later selection downloads and installs cleanly. |
 | Force-close and resume | Force-close at roughly 156 MB, then during archive verification, extraction and install; reopen Settings and tap Retry. | Selection remains Phonon across force-close. The interrupted stage is named in Settings; the partial download resumes, and a complete verified archive is reused without downloading again. |
 | Install recovery | Force-close after staging is marked ready, after the old directory is renamed to backup, and during destination replacement. | A marked staging directory is promoted, a valid backup is restored, and no half-installed destination is exposed. |
@@ -27,7 +27,7 @@ physical-device results from emulator or host runs.
 | Fallback / failures | On a disposable build/device, make the model unavailable or use a deliberately invalid model directory. | Error is surfaced. No partial or guessed transcript is promoted as final. Record that this lane has no automatic Whisper fallback. |
 | Delete/reinstall | If model deletion is exposed in the tested UI, delete and select again. | Model is downloaded and validated again. If no delete UI exists, mark N/A. |
 | Runtime / 16 KB | Verify device page size and logged runtime selection; exercise load and inference on each supported phone class. | The correct library loads before model load. Record `dotprod` on HWCAP_ASIMDDP and `base-neon` otherwise; no alignment/load errors. |
-| APK native packaging | Run the release APK's existing 16 KB ELF audit and inspect all Phonon and zstd JNI shared objects. | Both Phonon LOAD segments remain 0x4000-aligned and only arm64 JNI ABIs ship. |
+| APK native packaging | Run the release APK's existing 16 KB ELF audit and inspect Phonon shared objects. | Both Phonon LOAD segments remain 0x4000-aligned and only arm64 JNI ABIs ship; zstd extraction adds no native library. |
 | Resources | Run a 15-minute repeated capture set and a 10-minute idle call with Phonon selected. | Record peak/resident memory, battery delta, CPU and thermal state. Header estimate is ~0.7–0.9 GB resident per model; confirm on device. |
 
 ## Fixed phrase set and scoring
@@ -67,3 +67,8 @@ list; typed bridge ping; operated tile action; operated tile Stop; decline a
 send confirmation; capture the Settings screen. Keep the existing action and
 confirmation behavior unchanged. Phonon remains unproven on a physical phone
 until this matrix is completed there; do not describe it as phone-proven.
+
+
+## Build 2615 download rewrite (2026-12-26)
+
+Build 2611 force-closed on Battles's phone before the full Phonon download completed. Build 2615 copies the Whisper install pattern (plain HTTP 200 download to .part, sync once, archive hash, extract to staging, validate, rename; no Range resume or per-progress state sync; settings progress does no disk reads). Device checks, in build order after 2613: select Phonon and let the full ~164 MB download finish without force-close; extraction/install completes and Phonon shows ready; selection persists across reopen; failure (airplane mode mid-download) shows plain Retry message and leaves no ready claim; then normal-conversation accuracy/latency checks above.

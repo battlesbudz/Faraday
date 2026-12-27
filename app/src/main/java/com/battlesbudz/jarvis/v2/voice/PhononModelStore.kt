@@ -13,7 +13,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
-import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
+import io.airlift.compress.zstd.ZstdInputStream
 
 /** Pinned English weights, installed only after the downloaded archive and extracted files validate. */
 class PhononModelStore internal constructor(
@@ -48,7 +48,7 @@ class PhononModelStore internal constructor(
                 status("Extracting Phonon-2.5 English…")
                 check(staging.mkdirs()) { "Could not create Phonon staging directory." }
                 val seen = mutableSetOf<String>()
-                TarArchiveInputStream(ZstdCompressorInputStream(archive.inputStream().buffered())).use { tar ->
+                TarArchiveInputStream(ZstdInputStream(archive.inputStream().buffered())).use { tar ->
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val entry = tar.nextTarEntry ?: break

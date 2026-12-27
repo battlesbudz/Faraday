@@ -7942,9 +7942,9 @@ not in the APK.
 
 The JNI shim selects `libphonon.so` only when ARM `HWCAP_ASIMDDP` is present;
 otherwise it loads the NEON base library. The vendored binaries and header
-retain upstream notices, the model has CC-BY-4.0 attribution, and zstd-jni is
-used only to decode the pinned model archive. Phonon streams replace the
-current segment hypothesis while preserving finalized segments. Batch mode
+retain upstream notices, the model has CC-BY-4.0 attribution, and Airlift's
+pure-Java aircompressor decodes the pinned model archive. Phonon streams
+replace the current segment hypothesis while preserving finalized segments. Batch mode
 uses the whole-clip API. The caller still owns turn endpointing. Phonon's own
 pause finalization is 700 ms and its segment cap is 30 seconds; the adapter
 uses a 900 ms no-text silence interval and 27/30-second soft/hard segment

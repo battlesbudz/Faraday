@@ -1,0 +1,10 @@
+Airlift aircompressor 2.0.3
+
+Copyright Airlift and contributors.
+
+Airlift aircompressor is licensed under the Apache License, Version 2.0. The
+license text is in aircompressor-LICENSE.txt. Project source:
+https://github.com/airlift/aircompressor
+
+This application uses the pure-Java Zstandard stream implementation to decode
+the downloaded Phonon model archive.
