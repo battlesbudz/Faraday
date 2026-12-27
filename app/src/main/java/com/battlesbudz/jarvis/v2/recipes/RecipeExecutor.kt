@@ -485,7 +485,7 @@ class RecipeExecutor(
         stageTiming = StageTiming(clock, "wall_ms")
         val recipe = registry.firstOrNull { it.name == name }
             ?: return finish(RecipeOutcome.Failed(
-                "Unknown recipe '$name'. Known recipes: ${registry.joinToString { it.name }}."))
+                "Unknown recipe '$name'. Known recipe count: ${registry.size}; names: ${registry.joinToString { it.name }}."))
         stageTiming?.mark(Stage.RECIPE_CHOSEN)
         if (recipe.status == RecipeStatus.BROKEN)
             return finish(RecipeOutcome.Blocked("Recipe ${recipe.name} is marked broken and is not offered."))
@@ -2089,7 +2089,7 @@ class RecipeExecutor(
             "off" -> !after
             else -> before == null || after != before
         }
-        return if (verified) RecipeOutcome.Verified("Flashlight is now ${if (after) "on" else "off"} (read back).")
+        return if (verified) RecipeOutcome.Verified("Flashlight is now ${if (after) "on" else "off"}.")
         else RecipeOutcome.Failed("Torch was asked for $state but read back ${if (after) "on" else "off"}.")
     }
 

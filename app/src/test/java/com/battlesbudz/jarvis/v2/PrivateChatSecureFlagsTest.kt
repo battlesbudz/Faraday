@@ -1,6 +1,8 @@
 package com.battlesbudz.jarvis.v2
 
 import android.view.WindowManager
+import com.battlesbudz.jarvis.v2.ui.SecureReasons
+import com.battlesbudz.jarvis.v2.ui.secureFlagForReasons
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -10,10 +12,19 @@ import org.junit.Test
  */
 class PrivateChatSecureFlagsTest {
     @Test fun privateChatSetsSecureFlag() {
-        assertEquals(WindowManager.LayoutParams.FLAG_SECURE, secureFlagsForPrivateChat(true))
+        assertEquals(WindowManager.LayoutParams.FLAG_SECURE, secureFlagForReasons(SecureReasons(privateChat = true)))
     }
 
     @Test fun normalChatClearsSecureFlag() {
-        assertEquals(0, secureFlagsForPrivateChat(false))
+        assertEquals(0, secureFlagForReasons(SecureReasons()))
+    }
+
+    @Test fun unlockEditingRestoresNormalChatAndPrivateChatSurvivesOverlap() {
+        assertEquals(WindowManager.LayoutParams.FLAG_SECURE,
+            secureFlagForReasons(SecureReasons(unlockVisibleEditing = true)))
+        assertEquals(WindowManager.LayoutParams.FLAG_SECURE,
+            secureFlagForReasons(SecureReasons(privateChat = true, unlockVisibleEditing = true)))
+        assertEquals(WindowManager.LayoutParams.FLAG_SECURE,
+            secureFlagForReasons(SecureReasons(privateChat = true, unlockVisibleEditing = false)))
     }
 }

@@ -64,4 +64,21 @@ class ConversationFinalizerTest {
         assertEquals(response, result.text)
         assertFalse(result.repeatedFragment)
     }
+
+    @Test fun flashlightStateClaimWithoutAReceiptIsReplaced() {
+        assertEquals("I couldn't verify the flashlight state.",
+            resolve("Flashlight is now off.").text)
+        assertEquals("The flashlight remains off.",
+            resolve("The flashlight remains off.", actionName = "run_recipe").text)
+    }
+
+    @Test fun completedMemoryFencedChatReplyRecordsOneTurnWithDeliveredText() {
+        val important = mutableListOf<String>()
+        val diagnostics = ConversationDiagnostics({}, important::add, {}, {})
+        recordCompletedTurn(diagnostics, "remember this", 2, null, null,
+            "The generated answer", "Memory changed while I was responding. Please ask again.",
+            false, 42)
+        assertEquals(1, important.size)
+        assertTrue(important.single().contains("cleaned=Memory changed while I was responding. Please ask again."))
+    }
 }

@@ -141,7 +141,11 @@ internal object ActionRequestText {
      * Battles's approval before anything runs.
      */
     fun sandboxRunRequest(text: String): Boolean {
+        if (bareFaradayPhoneCommand(text) != null) return true
         val normalized = text.lowercase()
+        val mentionsHelperCommand = Regex("""\bfaraday-phone\s+(?:list|recipe)\b""").containsMatchIn(normalized)
+        val explicitlyRunsHelper = Regex("""^\s*(?:please\s+)?(?:run|execute)\b""").containsMatchIn(normalized)
+        if (mentionsHelperCommand && !explicitlyRunsHelper) return false
         if (!normalized.contains("sandbox")) return false
         // Same negation screen as ActionTurnPlan.parse: negated speech must
         // never become an action channel.
@@ -194,6 +198,7 @@ internal object ActionRequestText {
      * about the sandbox and negated requests extract nothing.
      */
     fun sandboxLiteralCommand(text: String): String? {
+        bareFaradayPhoneCommand(text)?.let { return it }
         if (!sandboxRunRequest(text)) return null
         val match = Regex("""(?i)\b(?:run|execute)\s+(.+?)\s+in\s+the\s+sandbox\b""")
             .find(text) ?: return null
@@ -217,6 +222,16 @@ internal object ActionRequestText {
                 "anything", "a", "an", "the", "some")) return null
         if (Regex("""(?i)\b(?:that|which)\b""").containsMatchIn(span)) return null
         return span
+    }
+
+    /** A literal helper command may be dictated without the longer sandbox phrasing. */
+    private fun bareFaradayPhoneCommand(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.length > MAX_SANDBOX_COMMAND_CHARS) return null
+        return trimmed.takeIf {
+            Regex("""(?i)^faraday-phone\s+(?:list|recipe\s+[a-z0-9][a-z0-9_-]*(?:\s+[a-z0-9_-]+=[^\s]+)*(?:\s+--surface\s+(?:main|operated))?)\s*[.!?]?$""")
+                .matches(it)
+        }?.removeSuffix(".")?.removeSuffix("!")?.removeSuffix("?")
     }
 
     /** Bounded natural-language forms for observing the phone screen. Mutations stay model-path only: targets must come from a fresh observation. */

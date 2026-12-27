@@ -7938,3 +7938,28 @@ safe JSON 500 and now record throwable class, redacted message and app-owned
 stack frames. JVM coverage checks the main-screen lazy delegate, app-user fake
 routing and door failure diagnostics. These additions require the release gate
 and a minified device recipe run before they can be called verified.
+
+### Phone-smoke build 2613 regression fixes
+
+- `ping` (class A, proven) and `operated-calculator` (class B, draft) are
+  bundled with their frozen input and step shapes. With no imported recipes,
+  the sandbox bridge can list and resolve both; equal or newer valid imports
+  still replace the bundled recipe. Unknown-recipe errors report the known
+  recipe count.
+- A whole-turn literal `faraday-phone list` or `faraday-phone recipe ...`
+  parks the exact sandbox approval card. Mid-sentence mentions remain ordinary
+  chat. Malformed imported recipe files remain ignored by `loadAll`; this path
+  has no existing diagnostics callback.
+- Flashlight receipts no longer put readback wording in spoken text. A reply
+  that claims a flashlight state without an action receipt is replaced with a
+  verification failure. Audio-note turns now retain deterministic action
+  routing, including the flashlight route.
+- Finished generated turns record one cleaned-reply `Turn` entry on both the
+  normal delivery and memory-fence invalidation paths.
+- `FLAG_SECURE` has one owner in `MainActivity`, combining private-chat and
+  expanded unlock-credential editing. The credential section is collapsed by
+  default; closing it restores private-chat protection only.
+- JVM regressions cover registry shape/merge, exact bare-command parking,
+  flashlight receipt honesty, memory-fence turn recording and secure-flag
+  overlap. No Gradle or device gate was run for this snapshot; hosted release
+  and phone coverage remain pending.

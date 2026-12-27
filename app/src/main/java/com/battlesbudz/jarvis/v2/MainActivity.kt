@@ -156,12 +156,14 @@ class MainActivity : ComponentActivity() {
         // past-due routine occurrences against current circumstances.
         runtime.refreshWorkflowSettings()
         runtime.evaluateMissedWorkflowRuns()
-        // Incognito-only FLAG_SECURE: follow the current conversation. A
-        // private conversation blocks screenshots and screen recordings;
-        // switching to a normal conversation clears the flag again.
+        // MainActivity is the only FLAG_SECURE owner. Private-thread and
+        // actively expanded unlock editing reasons are combined here.
         lifecycleScope.launch {
-            runtime.conversationHistory.current.collect { thread ->
-                val flags = secureFlagsForPrivateChat(thread.isPrivate)
+            kotlinx.coroutines.flow.combine(runtime.conversationHistory.current,
+                com.battlesbudz.jarvis.v2.ui.SecureWindowState.state) { thread, reasons ->
+                reasons.copy(privateChat = thread.isPrivate)
+            }.collect { reasons ->
+                val flags = com.battlesbudz.jarvis.v2.ui.secureFlagForReasons(reasons)
                 if (flags != 0) window.addFlags(flags)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
@@ -397,10 +399,3 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
-
-/**
- * Incognito-only FLAG_SECURE: private conversations block screenshots and
- * screen recordings; normal conversations stay screenshottable.
- */
-internal fun secureFlagsForPrivateChat(isPrivate: Boolean): Int =
-    if (isPrivate) WindowManager.LayoutParams.FLAG_SECURE else 0

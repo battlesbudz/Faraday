@@ -1,9 +1,5 @@
 package com.battlesbudz.jarvis.v2.ui
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.view.WindowManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -29,23 +25,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.battlesbudz.jarvis.v2.actions.AndroidUnlockCredentialStore
 import com.battlesbudz.jarvis.v2.actions.UnlockCredentialKind
 
-private tailrec fun Context.unlockSettingsActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.unlockSettingsActivity()
-    else -> null
-}
-
 @Composable
 internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
     val context = LocalContext.current
-    val activity = remember(context) { context.unlockSettingsActivity() }
-    DisposableEffect(activity) {
-        val window = activity?.window
-        // Hide this sensitive field in screenshots and the recent-apps preview.
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
-    }
     val store = remember(context) { AndroidUnlockCredentialStore.create(context) }
+    var expanded by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(expanded) { SecureWindowState.unlockVisibleEditing(expanded) }
+    DisposableEffect(Unit) { onDispose { SecureWindowState.unlockVisibleEditing(false) } }
     var refresh by remember { mutableIntStateOf(0) }
     var value by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf(UnlockCredentialKind.PATTERN) }
@@ -54,6 +40,10 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
     val state = remember(store, refresh) { store.state() }
 
     Column {
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "Hide unlock credential settings" else "Unlock credential settings")
+        }
+        if (expanded) {
         Text("Unlock credential", style = MaterialTheme.typography.titleMedium)
         Text(
             if (state.isSet && state.kind != null)
@@ -157,5 +147,6 @@ internal fun UnlockCredentialSettingsSection(enabled: Boolean) {
             refresh++
         }) { Text("Delete unlock credential") }
         if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }

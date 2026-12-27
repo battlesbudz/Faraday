@@ -273,20 +273,35 @@ internal class ConversationCoordinator(
             contexts.memory.deliveryFence.invalidate()
             modelSession.reset()
             modelSession.clearSummary()
-            answer.reply.postFinish("Memory changed while I was responding. Please ask again.")
+            val delivered = "Memory changed while I was responding. Please ask again."
+            recordFinishedTurn(input.userText.recordKey(), input.history.size, draft, delivered)
+            answer.reply.postFinish(delivered)
             return
         }
         recordResponse(input.userText.recordKey(), final.text, answer.routed.plan)
         modelSession.hasContext = draft.containsCurrentTurn
-        diagnostics.important("Turn\nuserText=${input.userText.recordKey().take(1_000)}\nhistoryEntries=${input.history.size}\n" +
-            "action=${draft.actionName ?: "none"}\nactionResult=${draft.actionResultMessage ?: "none"}\n" +
-            "generatedLength=${draft.generated.text.length}\ncleaned=${draft.cleanedResponse.take(4_000)}\n" +
-            "raw=${draft.generated.text.take(4_000)}\nrepeatedFragment=${final.repeatedFragment}\n" +
-            "conversationCharacters=${modelSession.characters}")
+        recordFinishedTurn(input.userText.recordKey(), input.history.size, draft, final.text, final.repeatedFragment)
         answer.reply.postFinish(final.text)
         // A direct-audio turn that produced a native tool plan ends
         // call-session reuse: the next call turn re-establishes a fresh
         // conversation instead of appending behind a tool exchange.
         if (answer.directAudio && draft.actionName != null) modelSession.reset()
     }
+
+    private fun recordFinishedTurn(userText: String, historyEntries: Int, draft: ConversationDraft,
+                                   delivered: String, repeatedFragment: Boolean = false) {
+        recordCompletedTurn(diagnostics, userText, historyEntries, draft.actionName,
+            draft.actionResultMessage, draft.generated.text, delivered, repeatedFragment,
+            modelSession.characters)
+    }
+}
+
+internal fun recordCompletedTurn(diagnostics: ConversationDiagnostics, userText: String, historyEntries: Int,
+                                actionName: String?, actionResult: String?, generated: String,
+                                delivered: String, repeatedFragment: Boolean, conversationCharacters: Int) {
+    diagnostics.important("Turn\nuserText=${userText.take(1_000)}\nhistoryEntries=$historyEntries\n" +
+        "action=${actionName ?: "none"}\nactionResult=${actionResult ?: "none"}\n" +
+        "generatedLength=${generated.length}\ncleaned=${delivered.take(4_000)}\n" +
+        "raw=${generated.take(4_000)}\nrepeatedFragment=$repeatedFragment\n" +
+        "conversationCharacters=$conversationCharacters")
 }

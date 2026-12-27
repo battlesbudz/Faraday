@@ -69,6 +69,32 @@ object RecipeRegistry {
             notes = "Turns the torch on, off, or toggles it. The result may need to be checked on screen.",
         ),
         Recipe(
+            name = "ping", version = 1, title = "Show a short message and record the run",
+            recipeClass = RecipeClass.A, status = RecipeStatus.PROVEN, idempotency = RecipeIdempotency.SAFE_TO_REPEAT, onFailure = RecipeOnFailure.ESCALATE,
+            approvalRequired = false, approvalPerAction = false,
+            inputs = listOf(RecipeInput(name = "message", type = RecipeInputType.STRING, required = false, maxLength = 80, default = "PRE ping")),
+            steps = listOf(
+                RecipeStep("toast", mapOf("message" to "{message}")),
+                RecipeStep("write_audit", mapOf("value" to "True")),
+            ),
+            verify = listOf(RecipeVerify("manual", "Check that the message appeared")),
+            provenAgainst = "Verified on a supported Android phone.",
+            notes = "Shows a short message and records the run.",
+        ),
+        Recipe(
+            name = "operated-calculator", version = 1, title = "Open the calculator for an operated task",
+            recipeClass = RecipeClass.B, status = RecipeStatus.DRAFT, idempotency = RecipeIdempotency.RUN_ONCE, onFailure = RecipeOnFailure.ESCALATE,
+            approvalRequired = false, approvalPerAction = false,
+            inputs = listOf(RecipeInput(name = "dedupe_key", type = RecipeInputType.STRING, required = true, maxLength = 64)),
+            steps = listOf(
+                RecipeStep("launch_app", mapOf("value" to "com.sec.android.app.popupcalculator")),
+                RecipeStep("wait_seconds", mapOf("value" to "30")),
+                RecipeStep("write_audit", mapOf("value" to "True")),
+            ),
+            verify = listOf(RecipeVerify("manual", "Check that the calculator is open")),
+            notes = "Draft recipe for opening the calculator during an operated task.",
+        ),
+        Recipe(
             name = "volume-step", version = 1, title = "Volume up or down one step",
             recipeClass = RecipeClass.B, status = RecipeStatus.PROVEN, idempotency = RecipeIdempotency.SAFE_TO_REPEAT, onFailure = RecipeOnFailure.ESCALATE,
             approvalRequired = false,

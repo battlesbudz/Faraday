@@ -138,7 +138,7 @@ internal class ConversationRouting(
         var safeHistory = historyAfterCutoff().filterNot {
             request.directVoiceAudio && GemmaAudioInputPolicy.isPendingTranscript(it.role, it.text)
         }
-        val turnPlan = if (request.imageAttached || request.audioAttached)
+        val turnPlan = if (request.imageAttached)
             TurnPlan(TurnKind.NORMAL_CHAT)
             else turnOrchestrator.plan(planningText, safeHistory.map { it.role to it.text })
         // Parse the completed request before any direct shortcut, lookup, or model side effect.
@@ -273,7 +273,7 @@ internal class ConversationRouting(
         // directly through the same approval path.
         val actionPlan = if (requestedActionPlan is ActionTurnPlan.NotAction &&
             !request.directVoiceAudio &&
-            !request.imageAttached && !request.audioAttached &&
+            !request.imageAttached &&
             com.battlesbudz.jarvis.v2.actions.ActionRequestText.sandboxRunRequest(planningText)) {
             val literalCommand = com.battlesbudz.jarvis.v2.actions.ActionRequestText.sandboxLiteralCommand(planningText)
             diagnostics.record("Sandbox tool channel armed by explicit sandbox request: " +

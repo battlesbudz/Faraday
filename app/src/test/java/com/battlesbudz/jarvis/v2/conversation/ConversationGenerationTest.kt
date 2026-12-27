@@ -1358,6 +1358,18 @@ class ConversationGenerationTest {
             draft.actionResultMessage.orEmpty().contains("Executed run_recipe"))
     }
 
+    @Test fun voiceNoteFlashlightExecutesFinalTranscriptPlanWithoutModelToolCall() = runBlocking {
+        val transcript = "Turn the flashlight off"
+        val dispatched = mutableListOf<ActionRequest>()
+        val draft = generateWithBackend(TextScriptBackend(""), byteArrayOf(1),
+            phoneActions = fakeActions(dispatched), plan = ActionTurnPlan.parse(transcript),
+            directAudio = false, recognizedText = transcript, promptText = transcript)
+        assertEquals(listOf(ActionRequest("run_recipe", mapOf(
+            "recipe" to "flashlight", "slots" to "{\"state\":\"off\"}"))), dispatched)
+        assertEquals("run_recipe", draft.actionName)
+        assertTrue(draft.actionResultMessage.orEmpty().contains("Executed run_recipe"))
+    }
+
     @Test fun unparseableLegacyMarkupRegeneratesWithinCertifiedFolderAndNeverSurfaces() = runBlocking {
         // The build-1771 specimen emission itself: a hallucinated
         // namespaced tool in the wrapped legacy form. It parses to no

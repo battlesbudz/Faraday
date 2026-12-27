@@ -9,6 +9,8 @@ import com.battlesbudz.jarvis.v2.recipes.RecipeOnFailure
 import com.battlesbudz.jarvis.v2.recipes.RecipeOutcome
 import com.battlesbudz.jarvis.v2.recipes.RecipeRunResult
 import com.battlesbudz.jarvis.v2.recipes.RecipeStatus
+import com.battlesbudz.jarvis.v2.recipes.RecipeRegistry
+import com.battlesbudz.jarvis.v2.recipes.mergedRecipeRegistry
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -83,6 +85,20 @@ class SandboxPhoneBridgeTest {
             val dir = File(root, ".faraday-bridge").walkTopDown().first { it.isDirectory && it.name == "requests" }
             val response = request(session, dir, "1-1", "verb=list\n")
             assertEquals("status=ok\nalpha class=A\nzeta class=A", response.readText())
+        } finally { session.stop() }
+    }
+
+    @Test fun bundledRegistryBacksBridgeListAndLookupWithNoImports() {
+        val handler = FakeHandler(mergedRecipeRegistry(emptyList()))
+        val (root, session) = start(handler)
+        try {
+            val dir = File(root, ".faraday-bridge").walkTopDown().first { it.isDirectory && it.name == "requests" }
+            val list = request(session, dir, "1-9", "verb=list\n").readText()
+            assertTrue(list.contains("ping class=A"))
+            assertTrue(list.contains("operated-calculator class=B"))
+            val recipe = request(session, dir, "1-10", "verb=recipe\nrecipe=ping\nsurface=main\n").readText()
+            assertTrue(recipe.startsWith("status=ok"))
+            assertNotNull(RecipeRegistry.find("ping"))
         } finally { session.stop() }
     }
 

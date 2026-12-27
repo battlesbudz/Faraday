@@ -12,6 +12,7 @@ import com.battlesbudz.jarvis.v2.actions.isDispatchEligible
 import com.battlesbudz.jarvis.v2.actions.isRoutineEligible
 import com.battlesbudz.jarvis.v2.actions.runNative
 import com.battlesbudz.jarvis.v2.actions.MobileAction
+import com.battlesbudz.jarvis.v2.actions.MobileActionExecutor
 import com.battlesbudz.jarvis.v2.actions.MobileActionToolDefinitions
 import com.battlesbudz.jarvis.v2.actions.MobileActionValidator
 import com.battlesbudz.jarvis.v2.actions.MobileToolCatalog
@@ -233,6 +234,12 @@ class SandboxPhase2ToolTest {
                 "Please run ls -la /Workspace in the sandbox"))
         assertEquals("echo Phase2-OK",
             ActionRequestText.sandboxLiteralCommand("execute echo Phase2-OK in the sandbox"))
+        assertEquals("faraday-phone list", ActionRequestText.sandboxLiteralCommand("faraday-phone list"))
+        assertEquals("faraday-phone recipe ping message=bridge2613",
+            ActionRequestText.sandboxLiteralCommand("faraday-phone recipe ping message=bridge2613"))
+        assertNull(ActionRequestText.sandboxLiteralCommand("Please explain the faraday-phone list command"))
+        assertNull(ActionRequestText.sandboxLiteralCommand("I saw faraday-phone list in the guide"))
+        assertFalse(ActionRequestText.sandboxRunRequest("I saw faraday-phone list in the sandbox guide"))
     }
 
     @Test fun literalExtractionStripsOneLayerOfUserQuotes() {
@@ -302,6 +309,19 @@ class SandboxPhase2ToolTest {
         assertEquals(listOf(ActionRequest("run_in_sandbox", mapOf("command" to command))), parked)
         assertEquals(0, dispatches)
         assertEquals(0, nextPasses)
+        assertTrue(outcome.stopped)
+        assertFalse(outcome.completed)
+    }
+
+    @Test fun barePhoneCommandParksItsExactApprovalRequest() = runBlocking {
+        val parked = mutableListOf<ActionRequest>()
+        val command = "faraday-phone recipe ping message=bridge2613"
+        val plan = ActionTurnPlan.Ready(listOf(ActionTurnPlan.Step(
+            ActionRequest("run_in_sandbox", mapOf("command" to "")), command)))
+        val outcome = ActionTurnRunner(MobileActionExecutor { error("must park") }).runNative(
+            plan, emptyList(), dispatch = { error("must park") }, nextCalls = { emptyList() },
+            onNeedsApproval = { request -> parked += request; ExecutionResult(true, "pending approval") })
+        assertEquals(listOf(ActionRequest("run_in_sandbox", mapOf("command" to command))), parked)
         assertTrue(outcome.stopped)
         assertFalse(outcome.completed)
     }

@@ -2061,6 +2061,8 @@ class RecipeEngineTest {
         val device = FakeDevice()
         val on = executor(device).run("flashlight", mapOf("state" to "on"))
         assertTrue(on.outcome is RecipeOutcome.Verified)
+        assertEquals("Flashlight is now on.", (on.outcome as RecipeOutcome.Verified).message)
+        assertFalse((on.outcome as RecipeOutcome.Verified).message.contains("read back"))
         device.torchReadback = false
         val unverified = executor(device).run("flashlight", mapOf("state" to "off"))
         assertTrue(unverified.outcome is RecipeOutcome.DispatchedUnverified)

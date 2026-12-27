@@ -829,18 +829,20 @@ internal class ConversationGeneration(
             return ExecutedActions(emptyList(), emptyList())
         }
         val dictatedSandbox = answer.toolCallsAllowed && routedPlan?.let(::dictatedSandboxCommand) != null
-        val deterministicVoiceFlashlight = invocation.directVoiceAudio && routedPlan != null &&
+        val deterministicFlashlight = routedPlan != null &&
             routedPlan.steps.singleOrNull()?.request?.let { request ->
                 request.name == "run_recipe" && request.arguments["recipe"] == "flashlight" &&
-                    AudioToolGuard.allows(request) && invocation.asrTranscript?.let { transcript ->
-                        FinalVoiceToolGuard.allows(transcript, request.name, request.arguments)
-                    } == true
+                    AudioToolGuard.allows(request) &&
+                        (invocation.asrTranscript?.let { transcript ->
+                            FinalVoiceToolGuard.allows(transcript, request.name, request.arguments)
+                        } == true || (!invocation.directVoiceAudio &&
+                            FinalVoiceToolGuard.allows(invocation.prompt, request.name, request.arguments)))
             } == true
-        if (deterministicVoiceFlashlight) {
-            // This bounded recipe is derived from the final transcript and
-            // passes both the audio allowlist and exact spoken-intent check.
-            // Execute the validated plan directly so Gemma need not emit a
-            // second, structurally perfect tool call for the torch action.
+        if (deterministicFlashlight) {
+            // This bounded recipe comes from the request text and passes the
+            // low-risk tool allowlist plus exact intent check. Execute the
+            // validated plan directly so Gemma need not emit a second,
+            // structurally perfect tool call for the torch action.
             val outcome = phoneActions.runValidated(plan, answer.reply.benchmark)
             draft.actionName = plan.steps.joinToString(",") { it.request.name }
             draft.actionResultMessage = outcome.message
