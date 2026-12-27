@@ -1662,12 +1662,13 @@ class RecipeEngineTest {
 
     // -- registry + schema validation ---------------------------------------
 
-    @Test fun bundledRegistryIsValidAndOffersNineRecipes() {
-        assertEquals(9, RecipeRegistry.all.size)
+    @Test fun bundledRegistryIsValidAndOffersElevenRecipes() {
+        assertEquals(11, RecipeRegistry.offered.size)
         RecipeRegistry.all.forEach { assertTrue(it.name, RecipeValidator.validate(it).isEmpty()) }
         assertEquals(
             setOf("open-app", "youtube-search", "flashlight", "volume-step", "brightness",
-                "go-home", "media-control", "play-music", "send-message"),
+                "go-home", "media-control", "play-music", "send-message", "ping",
+                "operated-calculator"),
             RecipeRegistry.offered.map { it.name }.toSet())
     }
 

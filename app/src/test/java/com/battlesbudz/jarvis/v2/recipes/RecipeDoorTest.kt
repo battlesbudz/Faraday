@@ -138,7 +138,9 @@ class RecipeDoorTest {
         assertTrue(JSONObject(health.json).getBoolean("accessibility_enabled"))
         val recipes = handler(runner).handle("GET", "/recipes", auth, "")
         val names = JSONObject(recipes.json).getJSONArray("recipes")
-        assertEquals(9, names.length())
+        assertEquals(11, names.length())
+        assertTrue((0 until names.length()).map { names.getJSONObject(it).getString("name") }
+            .contains("ping"))
         val send = (0 until names.length()).map { names.getJSONObject(it) }
             .first { it.getString("name") == "send-message" }
         assertEquals("C", send.getString("class"))
