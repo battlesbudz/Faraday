@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download the Piper archives the app uses and fail if they contain espeak material."""
+"""Download the Piper archives pinned in TtsEngine and fail if they contain espeak material."""
 from __future__ import annotations
 
 import argparse
