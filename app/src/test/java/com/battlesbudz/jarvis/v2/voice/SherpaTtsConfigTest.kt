@@ -10,12 +10,14 @@ class SherpaTtsConfigTest {
         assertEquals(engine, TtsEngine.fromId(engine.id))
         assertEquals("/models/northern/en_GB-northern_english_male-medium.onnx", config.model.vits.model)
         assertEquals("/models/northern/tokens.txt", config.model.vits.tokens)
-        assertEquals("/models/northern/espeak-ng-data", config.model.vits.dataDir)
+        assertEquals("/models/northern/lexicon-en-gb.txt", config.model.vits.lexicon)
+        assertEquals("", config.model.vits.dataDir)
         assertTrue(config.model.kokoro.model.isEmpty())
         assertTrue(config.model.pocket.lmMain.isEmpty())
         assertEquals(engine.modelBytes, NorthernPiperSpec.files[engine.modelFile])
         assertTrue(NorthernPiperSpec.files.containsKey("MODEL_CARD"))
-        assertTrue(NorthernPiperSpec.files.keys.any { it.startsWith("espeak-ng-data/") })
+        assertTrue(NorthernPiperSpec.files.containsKey("lexicon-en-gb.txt"))
+        assertFalse(NorthernPiperSpec.files.keys.any { it.startsWith("espeak-ng-data/") })
     }
 
     @Test fun piperPassagesDisableNativeSentenceSplittingAndKeepNaturalPauses() {
@@ -31,14 +33,13 @@ class SherpaTtsConfigTest {
         val engine = TtsEngine.PIPER_FRENCH
         val config = sherpaTtsConfig(engine, "/models/french", 2)
         assertEquals("/models/french/fr_FR-siwis-medium.onnx", config.model.vits.model)
+        assertEquals("/models/french/lexicon-fr.txt", config.model.vits.lexicon)
         assertEquals(63149190L, engine.modelBytes)
         assertEquals(67207459L, engine.archiveBytes)
         assertEquals(63149190L, FrenchPiperSpec.files[engine.modelFile])
         assertTrue(FrenchPiperSpec.files.containsKey("MODEL_CARD"))
-        assertTrue(FrenchPiperSpec.files.keys.any { it.startsWith("espeak-ng-data/") })
+        assertTrue(FrenchPiperSpec.files.containsKey("lexicon-fr.txt"))
+        assertFalse(FrenchPiperSpec.files.keys.any { it.startsWith("espeak-ng-data/") })
         assertFalse(FrenchPiperSpec.files.keys.any { it.startsWith("test_wavs/") })
     }
-
-
-
 }

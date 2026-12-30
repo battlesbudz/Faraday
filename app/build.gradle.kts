@@ -216,7 +216,7 @@ dependencies {
     // A local AAR carries no Maven POM/transitive metadata.
     implementation("com.google.code.gson:gson:2.13.2")
     implementation("org.jetbrains.kotlin:kotlin-reflect:2.3.21")
-    sherpaSdk("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.7@aar")
+    sherpaSdk("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4@aar")
     implementation(files(sherpaDir.map { it.file("classes.jar") }).builtBy(extractSherpa))
     implementation(project(":phoneinference"))
     // Vendored droid-mcp primitives (vendor/droid-mcp/VENDOR.md); only the

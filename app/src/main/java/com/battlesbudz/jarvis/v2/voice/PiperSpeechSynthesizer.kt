@@ -16,13 +16,16 @@ internal class PiperSpeechSynthesizer(
     private val tts: OfflineTts,
     private val generation: GenerationConfig,
     private val owner: CoroutineContext,
-    private val log: (String) -> Unit
+    private val log: (String) -> Unit,
+    private val pronouncer: PiperPronouncer
 ) {
     fun synthesize(text: String): SpeechAudio {
         owner.ensureActive()
         val started = System.nanoTime()
         log("tts_generation_started chars=${text.length} preview=${text.take(80)} api=generateWithConfig")
-        val generated = tts.generateWithConfig(text, generation)
+        val phonemes = pronouncer.phonemeCodepoints(text)
+        check(phonemes.isNotEmpty()) { "The speech frontend produced no pronounceable tokens." }
+        val generated = tts.generateWithConfig("", generation.copy(phonemeCodepoints = arrayOf(phonemes)))
         owner.ensureActive()
         val rate = generated.sampleRate
         val pcm = SynthesizedSpeechPcm.fromModel(generated.samples, rate)

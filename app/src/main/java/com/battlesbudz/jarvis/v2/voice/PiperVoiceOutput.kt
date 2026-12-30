@@ -58,7 +58,7 @@ class PiperVoiceOutput internal constructor(
         }
     }
 
-    private fun ttsModelKey() = "${engine.id}:$modelDirectory:$numThreads:natural-v1"
+    private fun ttsModelKey() = "${engine.id}:$modelDirectory:$numThreads:natural-v2-lexicon"
     private fun createTts() = OfflineTts(config = sherpaTtsConfig(engine, modelDirectory, numThreads,
         piperWholePassage = true))
 
@@ -238,7 +238,8 @@ class PiperVoiceOutput internal constructor(
                 log("tts_engine_preload_finished loadMs=$loadMs reused=${engineLease?.reused == true}")
                 val generation = GenerationConfig(silenceScale = 1f, sid = speakerId)
                 onReady()
-                val synthesizer = PiperSpeechSynthesizer(tts, generation, owner, log)
+                val pronouncer = PiperPronouncer.fromDirectory(java.io.File(modelDirectory), engine.french)
+                val synthesizer = PiperSpeechSynthesizer(tts, generation, owner, log, pronouncer)
                 fun generate(text: String) {
                     owner.ensureActive()
                     if (stopped) return

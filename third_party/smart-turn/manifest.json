@@ -65,7 +65,7 @@
   },
   "runtime": {
     "ort_version": "1.27.1",
-    "sherpa_revision": "917bed95c8e5c7c18aa4d69fea42e9ef8ef0a60e",
+    "sherpa_revision": "4d40f91e0ddedf4bc7937aee5a2ca5862785a745",
     "jni_library": "sherpa-onnx-jni",
     "new_runtime_library": false,
     "cpu_threads": 1,
@@ -73,9 +73,9 @@
     "required_cpp_standard": "C++17 from pinned Sherpa top-level CMake",
     "required_android_elf_page_alignment": 16384,
     "cpp_standard_evidence": {
-      "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/917bed95c8e5c7c18aa4d69fea42e9ef8ef0a60e/CMakeLists.txt",
-      "sha256": "c1bc731c38c15a0ebb133e2607cc3bbf5b6ff83488038c3cfa1c69f52a159726",
-      "lines": "370-374",
+      "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/4d40f91e0ddedf4bc7937aee5a2ca5862785a745/CMakeLists.txt",
+      "sha256": "0572d48ee83e0cb42e92841d9f576dcf77432e465fc483666cba353fb0376a5c",
+      "lines": "396-397",
       "default": 17,
       "extensions": false,
       "android_build_executed": false

@@ -610,6 +610,12 @@ jobs:
       - name: Verify Piper callback ABI and retired assets in APK
         run: python3 scripts/check_tts_callback.py app/build/outputs/apk/release/app-release.apk
 
+      - name: Reject espeak-ng and piper-phonemize material in the release APK
+        run: python3 scripts/check_espeak_apk.py app/build/outputs/apk/release/app-release.apk
+
+      - name: Verify runtime Piper downloads install without espeak-ng-data
+        run: python3 scripts/check_espeak_voice_downloads.py
+
       - name: Verify signed release APK
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
@@ -659,6 +665,7 @@ jobs:
           python3 scripts/check_compact_apk.py artifact/app-release.apk artifact/app-compact.apk
           python3 scripts/check_asr_apk.py artifact/app-compact.apk
           python3 scripts/check_tts_callback.py artifact/app-compact.apk
+          python3 scripts/check_espeak_apk.py artifact/app-compact.apk
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --verbose artifact/app-compact.apk
           python3 scripts/apk_size_report.py artifact/app-compact.apk --output artifact/compact-size --baseline docs/measurements/build-705-apk-size.json
@@ -870,7 +877,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install pinned real-model speech runtimes
-        run: python3 -m pip install 'numpy==2.2.6' 'sherpa-onnx==1.13.7' 'onnxruntime==1.23.2'
+        run: python3 -m pip install 'numpy==2.2.6' 'sherpa-onnx==2.0.4' 'onnxruntime==1.23.2'
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

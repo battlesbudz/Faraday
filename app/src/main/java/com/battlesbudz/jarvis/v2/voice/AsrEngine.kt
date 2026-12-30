@@ -5,8 +5,8 @@ import com.battlesbudz.jarvis.v2.voice.whisper.WhisperQnnModelStore
 import java.io.File
 
 enum class AsrEngine(val id: String, val label: String, val modelVersion: String) {
-    WHISPER("whisper_base_en", "Whisper base.en", "base.en-int8 / sherpa-1.13.7"),
-    WHISPER_FRENCH("whisper_base_fr", "Whisper français", "base multilingual-int8 / sherpa-1.13.7"),
+    WHISPER("whisper_base_en", "Whisper base.en", "base.en-int8 / sherpa-2.0.4"),
+    WHISPER_FRENCH("whisper_base_fr", "Whisper français", "base multilingual-int8 / sherpa-2.0.4"),
     WHISPER_NPU("whisper_base_qnn", "Whisper base · Snapdragon NPU", "base-fp16-sm8650 / qnn-2.6.0-qairt-2.50 / CPU-fallback-base.en");
     fun create(directory: File, live: Boolean = true, log: (String) -> Unit = {}, modelSession: VoiceModelSession? = null,
                audioEvidence: RecognitionAudioEvidence? = null): StreamingTranscriber =

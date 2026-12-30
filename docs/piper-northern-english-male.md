@@ -1,7 +1,7 @@
 # Piper Northern English Male
 
 Selectable voice: **Piper — Northern English Male** (`piper_northern_english_male_medium`).
-Uses Sherpa VITS with speaker 0, 22,050 Hz output, bundled espeak data and normal 1x playback by default. Calls use four synthesis threads; experimental pace profiles are ignored. Piper is the only speech-output model; Kokoro and Paul are removed.
+Uses Sherpa VITS with speaker 0, 22,050 Hz output, a British lexicon frontend and normal 1x playback by default. Calls use four synthesis threads; experimental pace profiles are ignored. Piper is the only speech-output model; Kokoro and Paul are removed.
 
 Initial setup (or first preparation if needed) downloads the checksum-pinned 67,210,490-byte upstream archive; subsequent use is offline, with no account or key. Installation verifies every archived file size and retains MODEL_CARD. Dataset attribution: OpenSLR 83, CC BY-SA 4.0 International, http://www.openslr.org/83/.
 

@@ -42,7 +42,7 @@ class RecordedAudioContractTests(unittest.TestCase):
 
     def test_retirement_preserves_whisper_checks_pins_and_thresholds(self):
         required = gate.contract()
-        self.assertEqual({"sherpa-onnx": "1.13.7", "onnxruntime": "1.23.2"}, required["runtime_versions"])
+        self.assertEqual({"sherpa-onnx": "2.0.4", "onnxruntime": "1.23.2"}, required["runtime_versions"])
         self.assertEqual(["whisper_recorded_boundaries", "whisper_recorded_quiet_ending"],
                          [item["name"] for item in required["checks"]])
         self.assertEqual(["original", "trailing_silence"], [item["variant"] for item in required["checks"]])

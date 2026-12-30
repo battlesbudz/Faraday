@@ -71,3 +71,34 @@ DAMO Academy), licensed under Apache-2.0. Source model: ModelScope
 `iic/speech_campplus_sv_en_voxceleb_16k`. ONNX export distributed via
 sherpa-onnx releases.
 
+# sherpa-onnx 2.0.4
+
+Faraday uses sherpa-onnx 2.0.4 (Apache-2.0) for Whisper recognition, Piper
+speech, voice activity detection and speaker embeddings. Source:
+https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4
+commit `4d40f91e0ddedf4bc7937aee5a2ca5862785a745`. This release removed the
+GPL espeak-ng and piper-phonemize libraries from the sherpa-onnx runtime.
+
+# Piper pronunciation lexicons
+
+Speech no longer uses espeak-ng-data. Faraday ships two pronunciation
+lexicons:
+
+- `app/src/main/assets/voice/lexicon-en-gb.txt` — British English. Built from
+  WikiPron `eng_latn_uk_broad.tsv` (Wiktionary, CC BY-SA 4.0) plus CMUdict
+  0.7b fallback rows converted from ARPABET by Faraday, without espeak-ng.
+  WikiPron: https://github.com/CUNY-CL/wikipron
+  CMUdict: https://github.com/cmusphinx/cmudict
+  CMUdict is Copyright Carnegie Mellon University; redistribution is
+  permitted for commercial use if the copyright notice is retained.
+- `app/src/main/assets/voice/lexicon-fr.txt` — French. Built from WikiPron
+  `fra_latn_broad.tsv` (Wiktionary, CC BY-SA 4.0).
+
+The official sherpa-onnx `lexicon-en-us.txt` / generator output is not used:
+those pronunciations were produced with piper-phonemize/espeak-ng. The
+AACTools/voicegarden-lexicons English bundles were also not used: their
+published notes say some rows were kept only where espeak-ng agreed.
+
+Share-alike applies to the Wiktionary-derived lexicon files. Whether that
+affects a commercial app licence is a legal question and is not decided here.
+

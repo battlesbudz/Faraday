@@ -78,7 +78,8 @@ class AnswerOnlyVoiceWiringTest(unittest.TestCase):
         self.assertEqual(2, len(re.findall(r"piperWholePassage\s*=\s*true", output)))
         self.assertRegex(config, r"maxNumSentences\s*=\s*if\s*\(piperWholePassage\)\s*0\s*else\s*1")
         self.assertRegex(config, r"silenceScale\s*=\s*1f")
-        self.assertRegex(synth, r"val generated\s*=\s*tts.generateWithConfig\(text, generation\)")
+        self.assertRegex(synth, r"val generated\s*=\s*tts.generateWithConfig\(")
+        self.assertIn("phonemeCodepoints", synth)
         self.assertNotIn("generateWithConfigAndCallback", synth)
         self.assertRegex(synth, r"SynthesizedSpeechPcm.fromModel\(generated.samples, rate\)")
 

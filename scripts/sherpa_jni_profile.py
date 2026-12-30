@@ -25,7 +25,7 @@ JNI_SOURCES = (
     'voice-activity-detector.cc',
 )
 UPSTREAM_SOURCES = set(JNI_SOURCES) | {
-    'audio-tagging.cc', 'keyword-spotter.cc', 'offline-diacritization.cc',
+    'audio-tagging.cc', 'forced-aligner.cc', 'keyword-spotter.cc', 'offline-diacritization.cc',
     'offline-punctuation.cc', 'offline-speech-denoiser.cc',
     'online-speech-denoiser.cc', 'online-punctuation.cc', 'online-recognizer.cc',
     'speaker-embedding-manager.cc', 'speech-denoiser.cc',
@@ -33,7 +33,7 @@ UPSTREAM_SOURCES = set(JNI_SOURCES) | {
 }
 REQUIRED_CLASSES = ('OfflineRecognizer', 'OfflineStream', 'OnlineStream',
                     'OfflineTts', 'SpeakerEmbeddingExtractor', 'Vad')
-REMOVED_CLASSES = ('AudioTagging', 'KeywordSpotter', 'OfflinePunctuation',
+REMOVED_CLASSES = ('AudioTagging', 'ForcedAligner', 'KeywordSpotter', 'OfflinePunctuation',
                    'OnlinePunctuation', 'OnlineRecognizer', 'OfflineSpeechDenoiser',
                    'OnlineSpeechDenoiser', 'SpeakerEmbeddingManager',
                    'SpokenLanguageIdentification')

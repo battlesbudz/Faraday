@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "runtime_versions": {
-    "sherpa-onnx": "1.13.7",
+    "sherpa-onnx": "2.0.4",
     "onnxruntime": "1.23.2"
   },
   "checks": [

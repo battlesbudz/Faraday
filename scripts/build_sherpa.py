@@ -13,9 +13,9 @@ import zipfile
 from sherpa_jni_profile import configure
 
 ROOT = Path(__file__).resolve().parents[1]
-REV = '917bed95c8e5c7c18aa4d69fea42e9ef8ef0a60e'  # v1.13.7
+REV = '4d40f91e0ddedf4bc7937aee5a2ca5862785a745'  # v2.0.4
 SOURCE = (f'https://github.com/k2-fsa/sherpa-onnx/archive/{REV}.tar.gz',
-          'acf539e930283442c4237b7b23a06ebe3bff10cbc00694a4f09a3580e3c10e9e')
+          '471fe179fc14b19e7b37361c0b6db219fc3e9b739bb07d90b04c4ef7d52f0587')
 ORT_ANDROID = ('https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.27.1/onnxruntime-android-1.27.1.zip',
                'defade26209f72cf4fa9769b18052c842833d6bef12924595d26f03b995548ca')
 ORT_HOST = ('https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.27.1/onnxruntime-linux-x64-glibc2_17-Release-1.27.1.zip',

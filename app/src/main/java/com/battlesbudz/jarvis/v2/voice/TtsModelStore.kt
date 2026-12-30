@@ -13,24 +13,17 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 
 /** Installs pinned Piper voices with verified archives and staged directory replacement. */
-class TtsModelStore(context: Context) {
+class TtsModelStore(private val context: Context) {
     private val root = File(context.filesDir, "voice-models")
 
-    fun isReady(engine: TtsEngine = TtsEngine.PIPER_NORTHERN): Boolean {
-        val directory = File(root, engine.directory)
-        return files(engine).all { (name, bytes) -> File(directory, name).isFile && File(directory, name).length() == bytes } &&
-            (engine.modelSha256.isBlank() || digest(File(directory, engine.modelFile)) == engine.modelSha256) &&
-            File(directory, ".verified").takeIf { it.isFile }?.readText() == engine.archiveSha256
-    }
+    fun isReady(engine: TtsEngine = TtsEngine.PIPER_NORTHERN): Boolean =
+        PiperVoiceInstall.ready(File(root, engine.directory), engine, ::digest)
 
     suspend fun ensureReady(engine: TtsEngine, status: (String) -> Unit): File = withContext(Dispatchers.IO) {
         RetiredVoiceFiles.remove(root)
         val directory = File(root, engine.directory)
-        val verification = engine.archiveSha256
-        fun ready(dir: File) = files(engine).all { (name, bytes) -> File(dir, name).isFile && File(dir, name).length() == bytes } &&
-            (engine.modelSha256.isBlank() || digest(File(dir, engine.modelFile)) == engine.modelSha256)
-        if (ready(directory) && File(directory, ".verified").takeIf { it.isFile }?.readText() == verification)
-            return@withContext directory
+        PiperVoiceInstall.removeEspeak(directory)
+        if (PiperVoiceInstall.ready(directory, engine, ::digest)) return@withContext directory
         root.mkdirs()
         val archive = File(root, "${engine.directory}.tar.bz2.part")
         val staging = File(root, "${engine.directory}.staging")
@@ -81,8 +74,7 @@ class TtsModelStore(context: Context) {
                         "Voice archive contained an unexpected entry."
                     }
                     val relative = entry.name.removePrefix(engine.directory + "/")
-                    // Exclude archive demo recordings.
-                    if (relative == "test_wavs" || relative.startsWith("test_wavs/")) continue
+                    if (PiperVoiceInstall.skipArchivePath(relative)) continue
                     val target = File(staging, relative)
                     check(target.canonicalPath.startsWith(staging.canonicalPath + File.separator)) { "Unsafe voice archive path." }
                     if (entry.isDirectory) target.mkdirs()
@@ -103,17 +95,20 @@ class TtsModelStore(context: Context) {
                     }
                 }
             }
-            check(ready(staging)) { "The voice archive is incomplete." }
-            File(staging, ".verified").writeText(verification)
+            context.assets.open(engine.lexiconAsset).use { input ->
+                File(staging, engine.lexiconFile).outputStream().use { output -> input.copyTo(output) }
+            }
+            PiperVoiceInstall.removeEspeak(staging)
+            check(PiperVoiceInstall.files(engine).all { (name, size) ->
+                File(staging, name).isFile && File(staging, name).length() == size
+            } && (engine.modelSha256.isBlank() || digest(File(staging, engine.modelFile)) == engine.modelSha256)) {
+                "The voice archive is incomplete."
+            }
+            File(staging, ".verified").writeText(PiperVoiceInstall.verificationToken(engine))
             directory.deleteRecursively()
             check(staging.renameTo(directory)) { "Could not finish installing the voice model." }
             directory
         } finally { archive.delete(); staging.deleteRecursively() }
-    }
-
-    private fun files(engine: TtsEngine) = when (engine) {
-        TtsEngine.PIPER_NORTHERN -> NorthernPiperSpec.files
-        TtsEngine.PIPER_FRENCH -> FrenchPiperSpec.files
     }
 
     private fun digest(file: File): String {

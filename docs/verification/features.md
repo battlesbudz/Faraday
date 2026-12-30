@@ -1,5 +1,27 @@
 # Feature and acceptance map
 
+## espeak-ng removal and sherpa-onnx 2.0.4 — 30 December 2026
+
+Faraday now builds against sherpa-onnx 2.0.4, which no longer contains
+espeak-ng or piper-phonemize. Piper speech uses packaged British and French
+lexicons plus an on-device fallback so missing words are spoken rather than
+skipped. Runtime voice installation keeps the same two Piper models and
+does not retain `espeak-ng-data`. Existing installs that still have the old
+espeak directory are treated as not ready and replaced.
+
+Acceptance checks:
+
+- JVM logic: `PiperPronouncerTest` covers names, invented words, contractions,
+  numbers/dates/times/currency, French accents, and token validity.
+  `PiperVoiceInstallTest` covers leftover espeak files and interrupted staging.
+  `SherpaTtsConfigTest` requires lexicon paths and rejects espeak data dirs.
+- APK: `scripts/check_espeak_apk.py` fails if espeak-ng or piper-phonemize
+  material is packaged. `scripts/check_espeak_voice_downloads.py` extracts
+  the pinned runtime archives with the same skip rules.
+- Unverified here: phone listening quality, physical-device latency, and
+  whether CC BY-SA lexicon share-alike affects a commercial app licence.
+
+
 
 ## Native pause speculation admission widening — 9 December 2026
 
