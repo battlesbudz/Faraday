@@ -12,14 +12,14 @@ import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 
-/** Installs the pinned Northern English Piper voice under the model-operation gate. */
+/** Installs pinned Piper voices with verified archives and staged directory replacement. */
 class TtsModelStore(context: Context) {
     private val root = File(context.filesDir, "voice-models")
 
-    fun isReady(): Boolean {
-        val engine = TtsEngine.PIPER_NORTHERN
+    fun isReady(engine: TtsEngine = TtsEngine.PIPER_NORTHERN): Boolean {
         val directory = File(root, engine.directory)
-        return NorthernPiperSpec.files.all { (name, bytes) -> File(directory, name).isFile && File(directory, name).length() == bytes } &&
+        return files(engine).all { (name, bytes) -> File(directory, name).isFile && File(directory, name).length() == bytes } &&
+            (engine.modelSha256.isBlank() || digest(File(directory, engine.modelFile)) == engine.modelSha256) &&
             File(directory, ".verified").takeIf { it.isFile }?.readText() == engine.archiveSha256
     }
 
@@ -27,7 +27,8 @@ class TtsModelStore(context: Context) {
         RetiredVoiceFiles.remove(root)
         val directory = File(root, engine.directory)
         val verification = engine.archiveSha256
-        fun ready(dir: File) = NorthernPiperSpec.files.all { (name, bytes) -> File(dir, name).isFile && File(dir, name).length() == bytes }
+        fun ready(dir: File) = files(engine).all { (name, bytes) -> File(dir, name).isFile && File(dir, name).length() == bytes } &&
+            (engine.modelSha256.isBlank() || digest(File(dir, engine.modelFile)) == engine.modelSha256)
         if (ready(directory) && File(directory, ".verified").takeIf { it.isFile }?.readText() == verification)
             return@withContext directory
         root.mkdirs()
@@ -108,5 +109,16 @@ class TtsModelStore(context: Context) {
             check(staging.renameTo(directory)) { "Could not finish installing the voice model." }
             directory
         } finally { archive.delete(); staging.deleteRecursively() }
+    }
+
+    private fun files(engine: TtsEngine) = when (engine) {
+        TtsEngine.PIPER_NORTHERN -> NorthernPiperSpec.files
+        TtsEngine.PIPER_FRENCH -> FrenchPiperSpec.files
+    }
+
+    private fun digest(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input -> val buffer = ByteArray(64 * 1024); while (true) { val n = input.read(buffer); if (n < 0) break; md.update(buffer, 0, n) } }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 }

@@ -27,7 +27,7 @@ class TtsComparisonStoreTest {
             assertTrue(TtsEngine.diagnosticLabel(id).endsWith("(retired)"))
             assertFalse(TtsEngine.diagnosticLabel(id).startsWith("Kokoro"))
         }
-        assertEquals(setOf(TtsEngine.PIPER_NORTHERN), TtsEngine.entries.toSet())
+        assertEquals(setOf(TtsEngine.PIPER_NORTHERN, TtsEngine.PIPER_FRENCH), TtsEngine.entries.toSet())
         assertEquals("future_voice", TtsEngine.diagnosticLabel("future_voice"))
     }
 
@@ -35,6 +35,16 @@ class TtsComparisonStoreTest {
         val prefs = preferences()
         prefs.edit().putString("engine", TtsEngine.PIPER_NORTHERN.id).apply()
         assertEquals(TtsEngine.PIPER_NORTHERN, TtsComparisonStore(prefs).selectedEngine())
+    }
+
+    @Test fun voiceLanguageChoosesMatchingSpeechEngineAndKeepsNorthernEnglish() {
+        val prefs = preferences()
+        val store = TtsComparisonStore(prefs)
+        assertEquals(TtsEngine.PIPER_NORTHERN, store.engineForLanguage(VoiceLanguage.ENGLISH))
+        assertEquals(TtsEngine.PIPER_FRENCH, store.engineForLanguage(VoiceLanguage.FRENCH))
+        assertEquals("fr_FR-siwis-medium.onnx", TtsEngine.PIPER_FRENCH.modelFile)
+        assertEquals(63149190L, TtsEngine.PIPER_FRENCH.modelBytes)
+        assertEquals(TtsEngine.PIPER_FRENCH.label, TtsEngine.diagnosticLabel(TtsEngine.PIPER_FRENCH.id))
     }
 
 

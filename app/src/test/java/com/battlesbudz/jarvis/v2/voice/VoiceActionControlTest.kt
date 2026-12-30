@@ -4,6 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VoiceActionControlTest {
+    @Test fun frenchTranscriptCancelWordsRouteThroughTheExistingControlPath() {
+        assertEquals(VoiceActionControl.CancelNewest, VoiceActionControl.parse("annule", true))
+        assertEquals(VoiceActionControl.CancelNewest, VoiceActionControl.parse("arrête ça", true))
+        assertEquals(VoiceActionControl.SpeechOnly, VoiceActionControl.parse("annule", false))
+        assertEquals(VoiceActionControl.SpeechOnly, VoiceActionControl.parse("stop", false))
+    }
     @Test fun speechRequestsNeverAliasActionCancellation() {
         assertEquals(VoiceActionControl.SpeechOnly, VoiceActionControl.parse("stop speaking", true))
         assertEquals(VoiceActionControl.SpeechOnly, VoiceActionControl.parse("wait", true))

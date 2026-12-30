@@ -26,7 +26,7 @@ class JarvisRecognitionService : RecognitionService() {
         job = scope.launch {
             var activeCapture: AudioTurnCapture? = null
             try {
-                val engine = AsrEngine.selected(applicationContext)
+                val engine = AsrEngine.forLanguage(applicationContext)
                 val directory = engine.prepare(applicationContext) {}
                 activeCapture = AudioTurnCapture(AndroidAudioInput(this, audioManager = manager, dictation = true), this,
                     createDetector = { SileroSpeechDetector.create(assets) },

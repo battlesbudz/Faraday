@@ -27,6 +27,18 @@ class SherpaTtsConfigTest {
         assertEquals(1f, legacy.silenceScale, 0f)
     }
 
+    @Test fun frenchPiperUsesItsOwnModelAndExtractedManifest() {
+        val engine = TtsEngine.PIPER_FRENCH
+        val config = sherpaTtsConfig(engine, "/models/french", 2)
+        assertEquals("/models/french/fr_FR-siwis-medium.onnx", config.model.vits.model)
+        assertEquals(63149190L, engine.modelBytes)
+        assertEquals(67207459L, engine.archiveBytes)
+        assertEquals(63149190L, FrenchPiperSpec.files[engine.modelFile])
+        assertTrue(FrenchPiperSpec.files.containsKey("MODEL_CARD"))
+        assertTrue(FrenchPiperSpec.files.keys.any { it.startsWith("espeak-ng-data/") })
+        assertFalse(FrenchPiperSpec.files.keys.any { it.startsWith("test_wavs/") })
+    }
+
 
 
 }

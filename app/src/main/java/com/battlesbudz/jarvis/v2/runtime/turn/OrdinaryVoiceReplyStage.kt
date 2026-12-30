@@ -129,6 +129,7 @@ internal class OrdinaryVoiceReplyStage(
                         val generationJob = conversation.start(ConversationInvocation(
                             prompt = finalized.transcript,
                             history = prepared.voiceHistory,
+                            responseLanguage = if (request.asrEngine == com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER_FRENCH) "fr" else "en",
                             imageUri = null,
                             incrementalVoice = finalized.preparedText,
                             voiceAudio = finalized.audioBytes,
@@ -297,7 +298,9 @@ internal class OrdinaryVoiceReplyStage(
                                     conversation.reset("caption_generation_reset")
                                     prepared.engine.setToolsEnabled(false)
                                     val heard = prepared.engine.generateAudio(
-                                        com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.instructions,
+                                        com.battlesbudz.jarvis.v2.voice.VoiceTranscriptResolver.instructionsFor(
+                                            if (request.asrEngine == com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER_FRENCH)
+                                                com.battlesbudz.jarvis.v2.voice.VoiceLanguage.FRENCH else com.battlesbudz.jarvis.v2.voice.VoiceLanguage.ENGLISH),
                                         finalized.audioBytes,
                                         com.battlesbudz.jarvis.v2.ai.NativeConversationMode.ORDINARY_TEXT, {})
                                     captionEmittedToolCalls = heard.toolCalls.isNotEmpty()

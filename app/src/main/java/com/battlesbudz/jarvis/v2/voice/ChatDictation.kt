@@ -54,7 +54,7 @@ internal class LocalChatDictation(context: Context) : ChatDictation {
         require(pcm.isNotEmpty() && pcm.size <= MAX_PCM_BYTES && pcm.size % 2 == 0)
         val hasSpeech = SileroSpeechDetector.create(context.assets).use { it.accept(pcm).isSpeech }
         check(hasSpeech) { "No speech detected. Try recording again." }
-        val engine = AsrEngine.selected(context)
+        val engine = AsrEngine.forLanguage(context)
         onStatus("Preparing ${engine.label}…")
         val directory = engine.prepare(context, onStatus)
         ensureActive()

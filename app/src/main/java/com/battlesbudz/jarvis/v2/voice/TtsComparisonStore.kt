@@ -29,6 +29,8 @@ class TtsComparisonStore(private val preferences: SharedPreferences) {
         if (saved != selected.id) preferences.edit().putString("engine", selected.id).apply()
         return selected
     }
+    @Synchronized fun engineForLanguage(language: VoiceLanguage): TtsEngine =
+        if (language == VoiceLanguage.FRENCH) TtsEngine.PIPER_FRENCH else TtsEngine.PIPER_NORTHERN
     private fun read(key: String, limit: Int): List<JSONObject> = runCatching {
         val array = JSONArray(preferences.getString(key, "[]"))
         (0 until array.length()).map { array.getJSONObject(it) }.takeLast(limit)

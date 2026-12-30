@@ -9,7 +9,8 @@ internal class ConversationPrompt(
     private val builder: ConversationPromptBuilder,
     private val voice: Boolean,
     private val contextTokens: () -> Int?,
-    private val memoryContext: () -> MemoryTurnContext?
+    private val memoryContext: () -> MemoryTurnContext?,
+    private val responseLanguage: String = "en"
 ) {
     var continuityContext = ""
     var captureContext = ""
@@ -27,7 +28,7 @@ internal class ConversationPrompt(
         voice = voice, compactInstructions = (contextTokens() ?: 4096) < 2048,
         memoryContext = memoryContext()?.takeIf { it.isCurrent() }?.promptSection(),
         continuityContext = continuityContext, captureContext = captureContext,
-        nativeContextResident = nativeContextResident)
+        nativeContextResident = nativeContextResident, responseLanguage = responseLanguage)
 
     /** Contents of the memory records this turn's packet actually injected; empty when none were. */
     fun injectedMemoryContents(): List<String> =

@@ -87,7 +87,8 @@ internal class ConversationCoordinator(
                 finishOwnedBenchmark(benchmark, outcome, input.callIdentity, failure)
             }, startedNanos = started)
         val prompt = ConversationPrompt(promptBuilder, input.voiceAudio != null,
-            contextTokens = { modelSession.selectedModel().contextTokens }, memoryContext = { reply.memoryContext })
+            contextTokens = { modelSession.selectedModel().contextTokens }, memoryContext = { reply.memoryContext },
+            responseLanguage = input.responseLanguage)
         // One atomic admission mechanism shared with the reliability check:
         // the model gate is acquired BEFORE the conversation marks itself
         // active, and released once the activeJobs claim is taken. Reading

@@ -110,7 +110,8 @@ class JarvisModelSetupWorker(
         // Voice setup now belongs to that current session, not this old request.
         if (!inputData.getBoolean("prepare_voice", true) || spec.id != models.selectedModel().id) return Result.success()
         try {
-            val piper = voice.ensureReady(TtsEngine.PIPER_NORTHERN) { status ->
+            val selectedVoice = if (VoiceLanguage.selected(applicationContext) == VoiceLanguage.FRENCH) TtsEngine.PIPER_FRENCH else TtsEngine.PIPER_NORTHERN
+            val piper = voice.ensureReady(selectedVoice) { status ->
                 synchronized(progressLock) { stage = status; downloaded = 0L; total = -1L; publishProgress() }
             }
             check(piper.isDirectory) { "Piper setup did not produce a model directory." }
@@ -119,7 +120,7 @@ class JarvisModelSetupWorker(
             return Result.failure(workDataOf("error" to (error.message ?: "Voice model setup failed.")))
         }
         try {
-            AsrEngine.selected(applicationContext).prepare(applicationContext) { status ->
+            AsrEngine.forLanguage(applicationContext).prepare(applicationContext) { status ->
                 synchronized(progressLock) { stage = status; publishProgress() }
             }
         } catch (error: Exception) {

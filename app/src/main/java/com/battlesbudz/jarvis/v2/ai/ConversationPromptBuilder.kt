@@ -22,7 +22,8 @@ class ConversationPromptBuilder(
         memoryContext: String? = null,
         continuityContext: String? = null,
         captureContext: String? = null,
-        nativeContextResident: Boolean = false
+        nativeContextResident: Boolean = false,
+        responseLanguage: String = "en"
     ): String {
         val instructions = harness().instructions
         val dialogue = DialogueContextPolicy.resolve(userPrompt, history.map { it.role to it.text })
@@ -58,7 +59,8 @@ class ConversationPromptBuilder(
                 // the call-start supporting context and the dialogue itself:
                 // submit only the current message, plus any conditional
                 // dialogue instruction or action-result context for this turn.
-                val extras = listOf(dialogueInstruction, actionContext.trim())
+                val languageInstruction = if (responseLanguage == "fr") "Réponds en français. Comprends les demandes en français et utilise les outils autorisés quand c’est approprié." else ""
+                val extras = listOf(languageInstruction, dialogueInstruction, actionContext.trim())
                     .filter { it.isNotBlank() }
                 return if (extras.isEmpty()) userPrompt
                 else userPrompt + "\n\n" + extras.joinToString("\n\n")
@@ -70,7 +72,8 @@ class ConversationPromptBuilder(
                 if (wrappedSections.isNotBlank()) add(instructions.supportingContextPrefix + "\n" +
                     wrappedSections + "\n" + instructions.supportingContextSuffix)
             }.joinToString("\n\n")
-            val suffix = listOf(supportingContext, dialogueInstruction, actionContext.trim())
+            val languageInstruction = if (responseLanguage == "fr") "Réponds en français. Comprends les demandes en français et utilise les outils autorisés quand c’est approprié." else ""
+            val suffix = listOf(supportingContext, languageInstruction, dialogueInstruction, actionContext.trim())
                 .filter { it.isNotBlank() }.joinToString("\n\n")
             return voiceInputPrefixForPrompt(promptHistory, compactInstructions, seedContext) +
                 userPrompt + if (suffix.isBlank()) "" else "\n\n$suffix"

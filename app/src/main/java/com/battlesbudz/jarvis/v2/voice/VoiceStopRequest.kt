@@ -12,5 +12,6 @@ object VoiceStopRequest {
             .removePrefix("please ").removeSuffix(" please").removeSuffix(" jarvis").trim()
         return clause in setOf("stop", "stop talking", "stop speaking", "stop that", "stop the story",
             "cancel", "cancel that", "never mind", "nevermind", "that's enough", "wait", "hold on")
+            || clause in setOf("arrête", "arrête ça", "annule", "annule ça", "stoppe", "tais-toi")
     }
 }

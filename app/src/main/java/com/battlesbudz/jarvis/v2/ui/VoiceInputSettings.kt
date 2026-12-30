@@ -18,6 +18,7 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
     var captionEngine by remember { mutableStateOf(VoiceInputMode.captionEngine(context)) }
     var captionMenuOpen by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(AsrEngine.selected(context)) }
+    var language by remember { mutableStateOf(VoiceLanguage.selected(context)) }
     // Reading the capture profile performs its legacy-preference migration
     // as a side effect; that behavior is part of the fixed processing and
     // stays even though the profile itself no longer renders in Settings.
@@ -31,6 +32,30 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
     DisposableEffect(Unit) { onDispose { onBusy(false) } }
     var task by remember { mutableStateOf<Job?>(null) }
     Column {
+        Text("Voice language: ${language.label}")
+        VoiceLanguage.entries.forEach { choice ->
+            TextButton(enabled = enabled && !busy && language != choice, onClick = {
+                if (choice == VoiceLanguage.ENGLISH) {
+                    VoiceLanguage.select(context, choice); language = choice
+                    message = "English will handle your next voice call."
+                } else {
+                    busy = true
+                    task = scope.launch {
+                        try {
+                            prepareThenSelectVoiceLanguage(choice, prepare = {
+                                AsrEngine.WHISPER_FRENCH.prepare(context) { value -> scope.launch { message = value } }
+                                TtsModelStore(context).ensureReady(TtsEngine.PIPER_FRENCH) { value -> scope.launch { message = value } }
+                            }, persist = { VoiceLanguage.select(context, choice) })
+                            language = choice
+                            message = "French will handle your next voice call."
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Throwable) { message = error.message ?: "French voice setup failed." }
+                        finally { busy = false }
+                    }
+                }
+            }) { Text("Use ${choice.label}") }
+        }
+        Text("French voice input and speech use downloaded models.", style = MaterialTheme.typography.bodySmall)
         Text("Voice input: ${inputMode.label}")
         VoiceInputMode.entries.forEach { mode ->
             TextButton(enabled = enabled && !busy && inputMode != mode, onClick = {
@@ -58,6 +83,7 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
                                 null -> "off"
                                 AsrEngine.WHISPER_NPU -> "whisper_npu"
                                 AsrEngine.WHISPER -> "whisper"
+                                AsrEngine.WHISPER_FRENCH -> "whisper_french"
                             }}"),
                             text = { Text(engine?.label ?: "Off") },
                             onClick = {
@@ -71,8 +97,8 @@ internal fun VoiceInputSettings(enabled: Boolean, onBusy: (Boolean) -> Unit) {
             }
             Text("Turn captions off to skip all Whisper loading and recognition.", style = MaterialTheme.typography.bodySmall)
         }
-        Text("Speech recognition: ${selected.label}")
-        AsrEngine.entries.forEach { engine ->
+        Text("Speech recognition: ${if (language == VoiceLanguage.FRENCH) AsrEngine.WHISPER_FRENCH.label else selected.label}")
+        AsrEngine.entries.filter { it != AsrEngine.WHISPER_FRENCH }.forEach { engine ->
             TextButton(enabled = enabled && !busy && selected != engine, onClick = {
                 busy = true
                 task = scope.launch {

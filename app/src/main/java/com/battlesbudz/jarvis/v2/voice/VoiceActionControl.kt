@@ -16,6 +16,7 @@ sealed interface VoiceActionControl {
        "cancel all tasks", "stop all tasks")) return if(t.contains("queued")) CancelQueued else CancelAll
    if (t in setOf("cancel the current action", "cancel the current request", "stop the current action", "stop the current request",
        "cancel your task", "stop your task", "cancel this task", "stop this task", "cancel my task", "stop my task")) return CancelCurrent
+   if (t in setOf("annule", "annule ça", "arrête", "arrête ça")) return if (hasUnfinished) CancelNewest else SpeechOnly
    if (t in setOf("cancel that action", "cancel that request", "stop that action", "stop that request") ||
        (hasUnfinished && t in setOf("cancel", "cancel that", "never mind", "nevermind"))) return CancelNewest
    if (t in setOf("stop", "stop speaking", "stop talking", "wait", "hold on", "pause microphone", "stop listening") ||

@@ -44,6 +44,36 @@ class RecognitionModelStore(context: Context) {
             dir
         }
     }
+    suspend fun whisperFrench(status: (String) -> Unit): File = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val dir = File(root, FrenchWhisperSpec.directory)
+            if (FrenchWhisperSpec.files.all { valid(File(dir, it.name), Spec(it.name, it.bytes, it.sha256)) }) return@withLock dir
+            root.mkdirs()
+            val part = File(root, "whisper-base-fr.part")
+            val staging = File(root, "whisper-base-fr.staging")
+            staging.deleteRecursively(); staging.mkdirs()
+            try {
+                download(FrenchWhisperSpec.archiveUrl, part, FrenchWhisperSpec.archiveBytes, FrenchWhisperSpec.archiveSha256, status)
+                status("Installing Whisper français…")
+                TarArchiveInputStream(BZip2CompressorInputStream(part.inputStream().buffered())).use { tar ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val entry = tar.nextTarEntry ?: break
+                        val modelFile = FrenchWhisperSpec.files.firstOrNull { entry.name == "${FrenchWhisperSpec.directory}/${it.name}" } ?: continue
+                        val spec = Spec(modelFile.name, modelFile.bytes, modelFile.sha256)
+                        check(entry.isFile && !entry.isLink && !entry.isSymbolicLink && entry.size == spec.bytes)
+                        val dest = File(staging, spec.name)
+                        dest.outputStream().use { tar.copyTo(it) }
+                        check(valid(dest, spec)) { "French Whisper model integrity check failed" }
+                    }
+                }
+                check(FrenchWhisperSpec.files.all { valid(File(staging, it.name), Spec(it.name, it.bytes, it.sha256)) })
+                dir.deleteRecursively()
+                check(staging.renameTo(dir)) { "Cannot install French Whisper" }
+            } finally { part.delete(); staging.deleteRecursively() }
+            dir
+        }
+    }
     suspend fun speakerEmbedding(status: (String) -> Unit): File = withContext(Dispatchers.IO) {
         lock.withLock {
             val dir = File(root, "speaker-campplus-en")
@@ -87,10 +117,10 @@ class RecognitionModelStore(context: Context) {
         } finally { connection.disconnect() }
     }
     private fun valid(file: File, spec: Spec): Boolean {
-        if (!file.isFile || file.length() != spec.bytes) return false
         val stamp = "${file.length()}:${file.lastModified()}:${spec.hash}"
+        if (!file.isFile || file.length() != spec.bytes) return false
         if (verified[file.path] == stamp) return true
-        if (digest(file) != spec.hash) return false
+        if (!pinnedFileMatches(file, spec.bytes, spec.hash)) return false
         verified[file.path] = stamp
         return true
     }

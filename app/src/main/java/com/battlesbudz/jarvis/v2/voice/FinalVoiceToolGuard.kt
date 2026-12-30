@@ -15,6 +15,7 @@ object FinalVoiceToolGuard {
 
     fun evaluate(transcript: String, name: String, arguments: Map<String, String>): Decision {
         val text = transcript.lowercase().replace('’', '\'')
+        if (VoiceStopRequest.matches(transcript)) return Decision.Rejected("the spoken request cancelled or negated the action")
         if (Regex("\\b(?:never mind|nevermind|cancel|do not|don't|dont|stop listening)\\b").containsMatchIn(text)) {
             return Decision.Rejected("the spoken request cancelled or negated the action")
         }
@@ -98,7 +99,8 @@ object FinalVoiceToolGuard {
         val target = arguments["app"].orEmpty().lowercase().trim()
         val correction = Regex("\\b(?:actually|instead|make that|no)\\b").findAll(text).lastOrNull()
         val correctionOffset = correction?.takeIf { text.substring(it.range.last + 1).isNotBlank() }?.range?.last?.plus(1) ?: 0
-        val verbOffset = Regex("\\b(?:open|launch|start)\\b").findAll(text).lastOrNull()?.range?.last?.plus(1) ?: 0
+        val verbOffset = Regex("\\b(?:open|launch|start|ouvre|ouvrir|lance|lancer|démarre|démarrer)\\b").findAll(text)
+            .lastOrNull()?.range?.last?.plus(1) ?: 0
         val relevant = text.substring(maxOf(correctionOffset, verbOffset))
         val targetMatches = if (target.isBlank()) false else
             Regex("(?<![a-z0-9])" + target.filterNot { it.isWhitespace() }.map { Regex.escape(it.toString()) }.joinToString("\\s*") + "(?![a-z0-9])")

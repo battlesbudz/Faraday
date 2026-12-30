@@ -18,6 +18,9 @@ object KnownTaskRecipeRouter {
         Regex("^(?:open|launch|start)\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             return pick("open-app", mapOf("app" to it.groupValues[1].trim()))
         }
+        Regex("^(?:ouvre|ouvrir|lance|lancer|démarre|démarrer)\\s+(.+)$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            return pick("open-app", mapOf("app" to it.groupValues[1].trim()))
+        }
         Regex("^(?:search|find|look up)\\s+(.+?)\\s+(?:on|in)\\s+youtube$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             return pick("youtube-search", mapOf("query" to it.groupValues[1].trim()))
         }
@@ -26,6 +29,12 @@ object KnownTaskRecipeRouter {
         }
         Regex("^(?:open youtube and play|play)\\s+(.+?)\\s+(?:on|in)\\s+youtube$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             return pick("youtube-search", mapOf("query" to it.groupValues[1].trim()))
+        }
+        Regex("^(?:cherche|recherche|trouve)\\s+(.+?)\\s+sur youtube$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            return pick("youtube-search", mapOf("query" to it.groupValues[1].trim()))
+        }
+        Regex("^(?:joue|lance)\\s+(.+?)\\s+sur spotify$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            return pick("play-music", mapOf("query" to it.groupValues[1].trim()))
         }
         Regex("^play\\s+(.+?)\\s+(?:on|in)\\s+spotify$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             return pick("play-music", mapOf("query" to it.groupValues[1].trim()))
@@ -37,15 +46,40 @@ object KnownTaskRecipeRouter {
         Regex("^volume\\s+(up|down)(?:\\s+one step)?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             return pick("volume-step", mapOf("direction" to it.groupValues[1].lowercase()))
         }
+        Regex("^(?:augmente|monte)\\s+(?:le\\s+)?volume(?:\\s+d'un cran)?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            return pick("volume-step", mapOf("direction" to "up"))
+        }
+        Regex("^(?:baisse|diminue)\\s+(?:le\\s+)?volume(?:\\s+d'un cran)?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            return pick("volume-step", mapOf("direction" to "down"))
+        }
         Regex("^(?:set )?brightness(?: to)?\\s+(\\d{1,3})%?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             val level = it.groupValues[1].toIntOrNull() ?: return null
             if (level !in 0..100) return null
             return pick("brightness", mapOf("level" to level.toString()))
         }
+        Regex("^(?:règle|regle|mets|met)\\s+(?:la\\s+)?luminosité\\s+(?:à|a)\\s+(\\d{1,3})%?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            val level = it.groupValues[1].toIntOrNull() ?: return null
+            if (level !in 0..100) return null
+            return pick("brightness", mapOf("level" to level.toString()))
+        }
+        Regex("^(?:allume|active)\\s+(?:la\\s+)?(?:lampe torche|flashlight)$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            return pick("flashlight", mapOf("state" to "on"))
+        }
+        Regex("^(?:éteins|eteins|désactive|desactive)\\s+(?:la\\s+)?(?:lampe torche|flashlight)$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            return pick("flashlight", mapOf("state" to "off"))
+        }
         if (Regex("^(?:go )?home$", RegexOption.IGNORE_CASE).matches(t)) return pick("go-home", emptyMap())
+        if (Regex("^(?:accueil|rentre à l'accueil|rentre a l'accueil|écran d'accueil|ecran d'accueil)$", RegexOption.IGNORE_CASE).matches(t))
+            return pick("go-home", emptyMap())
         Regex("^(pause|resume|next|previous)(?: music| media)?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
             val command = when (it.groupValues[1].lowercase()) {
                 "pause" -> "Pause"; "resume" -> "Play"; "next" -> "Next"; else -> "Previous"
+            }
+            return pick("media-control", mapOf("command" to command))
+        }
+        Regex("^(pause|reprends|suivant|précédent|precedent)(?: la musique| la lecture)?$", RegexOption.IGNORE_CASE).matchEntire(t)?.let {
+            val command = when (it.groupValues[1].lowercase()) {
+                "pause" -> "Pause"; "reprends" -> "Play"; "suivant" -> "Next"; else -> "Previous"
             }
             return pick("media-control", mapOf("command" to command))
         }

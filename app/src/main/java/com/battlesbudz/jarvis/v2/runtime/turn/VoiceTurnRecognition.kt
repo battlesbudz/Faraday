@@ -93,7 +93,8 @@ internal class VoiceTurnRecognition(
         }
         val finalWhisperSnapshot = com.battlesbudz.jarvis.v2.voice.FinalWhisperFarewellSnapshot.capture(
             snapshotOwner, currentSnapshotOwner(),
-            isWhisper = request.asrEngine == com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER &&
+            isWhisper = request.asrEngine in setOf(com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER,
+                com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER_FRENCH) &&
                 (prepared.correction == null || prepared.correction.handoff != null &&
                     prepared.correction.finalAsrEngineId == request.asrEngine.id),
             transcript = asrTranscript,

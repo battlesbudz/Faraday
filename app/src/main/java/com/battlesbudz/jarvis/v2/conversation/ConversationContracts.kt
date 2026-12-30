@@ -54,7 +54,8 @@ internal data class ConversationInvocation(
     val provisionalAudioPreviewIsCurrent: () -> Boolean = { true },
     val provisionalAudioOutcomeSink: (String) -> Unit = {},
     /** Called only when a native tool pass has returned and another model pass is required. */
-    val joinUserSteering: () -> String? = { null }
+    val joinUserSteering: () -> String? = { null },
+    val responseLanguage: String = "en"
 ) {
     val userText: ConversationUserText
         get() = if (directVoiceAudio) ConversationUserText.AudioOnly(replyIdentity ?: "unknown_capture")

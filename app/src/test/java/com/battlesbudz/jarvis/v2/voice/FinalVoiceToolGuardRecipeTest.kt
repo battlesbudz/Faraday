@@ -33,4 +33,20 @@ class FinalVoiceToolGuardRecipeTest {
         assertTrue(FinalVoiceToolGuard.evaluate("do something", "run_recipe",
             mapOf("recipe" to "youtube-search", "slots" to "{\"query\":\"cats\"}")) is FinalVoiceToolGuard.Decision.Rejected)
     }
+
+    @Test fun frenchCommandsUseTheSameRecipeAndApprovalValidationPath() {
+        val examples = listOf(
+            "ouvre YouTube" to mapOf("recipe" to "open-app", "slots" to "{\"app\":\"YouTube\"}"),
+            "cherche chats sur YouTube" to mapOf("recipe" to "youtube-search", "slots" to "{\"query\":\"chats\"}"),
+            "allume la lampe torche" to mapOf("recipe" to "flashlight", "slots" to "{\"state\":\"on\"}"),
+            "baisse le volume" to mapOf("recipe" to "volume-step", "slots" to "{\"direction\":\"down\"}")
+        )
+        for ((transcript, args) in examples) {
+            assertNotNull(transcript, KnownTaskRecipeRouter.route(transcript))
+            assertEquals(transcript, FinalVoiceToolGuard.Decision.Allowed(),
+                FinalVoiceToolGuard.evaluate(transcript, "run_recipe", args))
+        }
+        assertTrue(FinalVoiceToolGuard.evaluate("envoie un message à Léa", "run_recipe",
+            mapOf("recipe" to "send-message", "slots" to "{}")) is FinalVoiceToolGuard.Decision.Rejected)
+    }
 }

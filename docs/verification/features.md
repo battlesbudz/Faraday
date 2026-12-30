@@ -7963,3 +7963,47 @@ and a minified device recipe run before they can be called verified.
   flashlight receipt honesty, memory-fence turn recording and secure-flag
   overlap. No Gradle or device gate was run for this snapshot; hosted release
   and phone coverage remain pending.
+
+## French voice language (issue #39)
+
+The public **Voice language** setting defaults to English. Choosing French
+prepares the verified multilingual Whisper base int8 files and the pinned
+French Siwis Piper model before storing the language choice. A failed or
+cancelled preparation leaves the previous language selected. French audio
+recognition is CPU-only Whisper (`language=fr`, `task=transcribe`, multilingual
+tail padding 300); it never takes the English Snapdragon QNN route or the
+`base.en` CPU fallback. English continues to use the existing selected ASR
+engine and Northern English Piper. The setup worker prepares the models for
+the current language, and voice calls, Gemma audio captions, local dictation,
+and Android voice recognition resolve the active ASR language.
+
+French voice prompts tell Gemma to understand and answer in French. French
+transcript cancellation words (`arrête`, `annule`, and related forms) use the
+existing post-transcript control path. The instant keyword detector still
+recognizes only its existing English `stop`; immediate French interruption is
+not established. French device requests continue through the ordinary action
+and approval path. The deterministic recipe grammar explicitly supports
+French open, YouTube search, music, flashlight, volume, brightness, home and
+media-control forms; send-message remains outside that grammar and retains its
+existing exact approval path. Gemma audio input itself is unchanged; only optional
+captions use French Whisper when French is selected.
+
+| Acceptance check | Classification | Evidence / status |
+| --- | --- | --- |
+| English default, saved language choice, failed French preparation preserves current choice | JVM logic | `VoiceLanguagePreferencesTest` |
+| French Whisper archive and three installed int8 file pins; fp32 excluded | JVM logic | `FrenchVoiceSpecTest`; installer selects only the three named files |
+| French decoder language/task/tail padding and English decoder defaults | JVM logic | `FrenchVoiceSpecTest` |
+| French Piper identity, extracted manifest, model size, language selection and diagnostics label; Northern regression | JVM logic | `SherpaTtsConfigTest`, `TtsComparisonStoreTest` |
+| French prompt instruction only in French voice mode | JVM logic | `ConversationPromptBuilderTest`, `FrenchVoiceSpecTest` |
+| French transcript cancel and unchanged English cancel routing | JVM logic | `VoiceStopRequestTest`, `VoiceActionControlTest` |
+| French supported recipe forms reach existing validation; send-message stays outside the shortcut | JVM logic | `FinalVoiceToolGuardRecipeTest` |
+| Settings installs both models before saving; use-time model failures remain visible and do not use English | Android integration / UI journey | Source path implemented; no Android suite run for this revision |
+| Gemma audio captions use French recognition while Gemma's audio model stays unchanged | Android integration | Routed through language-resolved Whisper; not device tested |
+| French recorded-speech accuracy | Real model/device | **Unproven.** No sourceable, properly licensed French speech fixture is present in-repo; no fixture was fabricated. Existing recorded-audio contract remains English-only and fail-closed. |
+| Physical phone audio, spoken commands/approval UX, latency and French reply playback | Real device | **Unproven.** |
+| Instant French barge interruption | Real device | **Unproven.** Keyword detector remains English `stop`; transcript cancellation is separate. |
+
+No Android journey was added: this change extends existing voice settings and
+voice pipelines and adds focused JVM logic checks, so `ReleaseJourneyTest` and
+`scenarios.json` were not changed. JVM tests were added but not run because
+this workspace has no Gradle wrapper or installed Gradle executable.

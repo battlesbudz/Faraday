@@ -22,7 +22,8 @@ internal class TypedVoiceInputStage(
     private val memory: VoiceMemoryAccess,
     private val createModelLease: () -> VoiceTurnModelLease,
     private val modelOperationActive: () -> Boolean,
-    private val diagnosticRecorder: DiagnosticRecorder
+    private val diagnosticRecorder: DiagnosticRecorder,
+    private val responseLanguage: () -> String = { "en" }
 ) {
     fun start(input: CallFinalInput) {
         if (!call.state.typedTurnOwner.begin(input.id)) return
@@ -54,6 +55,7 @@ internal class TypedVoiceInputStage(
                         invocation = conversation.start(ConversationInvocation(
                             prompt = input.text,
                             history = conversationHistory.context(),
+                            responseLanguage = responseLanguage(),
                             imageUri = null,
                             callOwned = true,
                             replyIdentity = replyId,

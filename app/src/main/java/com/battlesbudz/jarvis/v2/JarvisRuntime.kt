@@ -1960,16 +1960,20 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                 val direct = typed == null && inputMode == com.battlesbudz.jarvis.v2.voice.VoiceInputMode.GEMMA_AUDIO
                 val recognizer = com.battlesbudz.jarvis.v2.voice.GemmaAudioInputPolicy.usesRecognizer(
                     direct, captionEngine != null, false)
-                val asr = if (direct) captionEngine ?: com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER
+                val requestedAsr = if (direct) captionEngine ?: com.battlesbudz.jarvis.v2.voice.AsrEngine.WHISPER
                     else com.battlesbudz.jarvis.v2.voice.AsrEngine.selected(applicationContext)
-                VoiceTurnRequest(typed, direct, recognizer, asr, ttsComparisonStore.selectedEngine(),
+                val language = com.battlesbudz.jarvis.v2.voice.VoiceLanguage.selected(applicationContext)
+                val asr = com.battlesbudz.jarvis.v2.voice.AsrEngine.forLanguage(applicationContext, requestedAsr)
+                VoiceTurnRequest(typed, direct, recognizer, asr, ttsComparisonStore.engineForLanguage(language),
                     java.util.UUID.randomUUID().toString())
             }, createObservation = { request ->
                 VoiceTurnObservation(request, conversationHistory.current.value.id,
                     pipelineBenchmarkStore, pipelineBenchmarks, diagnosticRecorder, asrComparisonStore, ttsComparisonStore, voiceCallStore)
             }, createModelLease = createLease,
             typedStage = TypedVoiceInputStage(runtimeScope, call, conversation, conversationHistory, memory, createLease,
-                modelStore::isModelOperationActive, diagnosticRecorder), typedInputs = typedInputs,
+                modelStore::isModelOperationActive, diagnosticRecorder,
+                responseLanguage = { if (com.battlesbudz.jarvis.v2.voice.VoiceLanguage.selected(applicationContext) ==
+                    com.battlesbudz.jarvis.v2.voice.VoiceLanguage.FRENCH) "fr" else "en" }), typedInputs = typedInputs,
             preparation = VoiceTurnPreparation(applicationContext, call, nativeSessionState, conversation, modelStore,
                 ttsModels, runtimeVoiceResources, conversationHistory,
                 VoiceDialogueContext(shortTermContext, turnOrchestrator, sessionPreferences, diagnosticRecorder::recordImportant),

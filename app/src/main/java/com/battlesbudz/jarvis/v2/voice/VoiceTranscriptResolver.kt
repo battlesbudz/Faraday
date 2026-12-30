@@ -9,6 +9,12 @@ object VoiceTranscriptResolver {
         Return only the transcript without commentary. If no intelligible words
         are audible, return exactly [NO_SPEECH].
     """.trimIndent()
+    fun instructionsFor(language: VoiceLanguage): String = if (language == VoiceLanguage.FRENCH) """
+        Transcris uniquement les mots prononcés dans l’audio joint. Ne réponds pas
+        à la demande et n’appelle aucun outil. N’infère aucun mot du contexte.
+        Renvoie uniquement la transcription, sans commentaire. Si aucun mot
+        intelligible n’est audible, renvoie exactement [NO_SPEECH].
+    """.trimIndent() else instructions
 
     suspend fun resolve(asr: String, wav: ByteArray, hearAudio: suspend (ByteArray) -> String): String {
         if (asr.isNotBlank()) return asr.trim()

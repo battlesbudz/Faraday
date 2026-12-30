@@ -4,14 +4,14 @@ import com.battlesbudz.jarvis.v2.voice.whisper.*
 import java.io.File
 
 /** Optional background window decoding: Whisper base is not a native streaming recognizer. Decoding never runs on the live microphone thread. VAD bounds the retained input and Gemma still handles blanks. */
-class WhisperTranscriber(private val directory: File, live: Boolean = true, private val log: (String) -> Unit = {}, modelSession: VoiceModelSession? = null, private val audioEvidence: RecognitionAudioEvidence? = null, warmProbe: Boolean = false, private val preferNpu: Boolean = false) : StreamingTranscriber {
+class WhisperTranscriber(private val directory: File, live: Boolean = true, private val log: (String) -> Unit = {}, modelSession: VoiceModelSession? = null, private val audioEvidence: RecognitionAudioEvidence? = null, warmProbe: Boolean = false, private val preferNpu: Boolean = false, private val french: Boolean = false) : StreamingTranscriber {
     init { require(!warmProbe || (!live && modelSession != null)) }
     private val audio = RollingAudioBuffer(AudioFormat(16_000), maxDurationMs = 25_000)
     // Bound idle room audio, then retain the contiguous phrase through endpoint.
     // Final-only diagnostic sessions without observeSpeech() still receive their complete PCM.
     private val speechGate = ExternalSpeechGate.completePhrase()
     private fun createRecognizer(): WhisperDecoder {
-        if (!preferNpu) return CpuWhisperDecoder(directory)
+        if (!preferNpu) return CpuWhisperDecoder(directory, french)
         val cpuDirectory = if (directory.name == WhisperQnnModelStore.DIRECTORY)
             File(directory.parentFile, "sherpa-onnx-whisper-base.en") else directory
         return FallbackWhisperDecoder(
