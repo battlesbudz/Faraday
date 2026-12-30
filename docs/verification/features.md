@@ -5,9 +5,10 @@
 Faraday now builds against sherpa-onnx 2.0.4, which no longer contains
 espeak-ng or piper-phonemize. Piper speech uses packaged British and French
 lexicons plus an on-device fallback so missing words are spoken rather than
-skipped. Runtime voice installation keeps the same two Piper models and
-does not retain `espeak-ng-data`. Existing installs that still have the old
-espeak directory are treated as not ready and replaced.
+skipped. Runtime voice downloads use Faraday archives that omit
+`espeak-ng-data` entirely. Existing clean installs from the previous archive
+pin stay ready. Installs that still have the old espeak directory are
+treated as not ready and replaced.
 
 Acceptance checks:
 
@@ -16,8 +17,9 @@ Acceptance checks:
   `PiperVoiceInstallTest` covers leftover espeak files and interrupted staging.
   `SherpaTtsConfigTest` requires lexicon paths and rejects espeak data dirs.
 - APK: `scripts/check_espeak_apk.py` fails if espeak-ng or piper-phonemize
-  material is packaged. `scripts/check_espeak_voice_downloads.py` extracts
-  the pinned runtime archives with the same skip rules.
+  material is packaged. `scripts/check_espeak_voice_downloads.py` downloads
+  the exact URLs in `TtsEngine`, checks size and SHA-256, and fails if either
+  raw archive contains espeak-ng or piper-phonemize data.
 - Unverified here: phone listening quality, physical-device latency, and
   whether CC BY-SA lexicon share-alike affects a commercial app licence.
 

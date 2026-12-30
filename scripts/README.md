@@ -82,7 +82,8 @@ release contract. These helpers each validate a specific boundary:
 | `check_asr_apk.py` | Validate APK native speech symbols and transitive packaged dependencies. |
 | `check_tts_callback.py` | Validate the packaged TTS callback ABI. |
 | `check_espeak_apk.py` | Fail if espeak-ng or piper-phonemize material is packaged in an APK. |
-| `check_espeak_voice_downloads.py` | Verify pinned Piper runtime archives install without espeak-ng-data. |
+| `check_espeak_voice_downloads.py` | Download the Piper URLs pinned in the app, verify size and SHA-256, and fail if either raw archive contains espeak-ng or piper-phonemize data. |
+| `clean_piper_voice_archives.py` | Rebuild the Faraday Piper archives from the pinned upstream files with only `espeak-ng-data` removed. |
 | `check_compact_apk.py` | Compare normal and compact APK contents against the existing variant contract. |
 | `apk_size_report.py` | Produce APK component-size evidence and baseline comparisons. |
 | `verification/android.py` | Execute named release journeys on a disposable emulator; retain commands, screenshots, UI XML, logs and results. |

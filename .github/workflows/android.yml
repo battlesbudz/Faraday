@@ -613,7 +613,7 @@ jobs:
       - name: Reject espeak-ng and piper-phonemize material in the release APK
         run: python3 scripts/check_espeak_apk.py app/build/outputs/apk/release/app-release.apk
 
-      - name: Verify runtime Piper downloads install without espeak-ng-data
+      - name: Verify runtime Piper downloads contain no espeak-ng or piper-phonemize data
         run: python3 scripts/check_espeak_voice_downloads.py
 
       - name: Verify signed release APK

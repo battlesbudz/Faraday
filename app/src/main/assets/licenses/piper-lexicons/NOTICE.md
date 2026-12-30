@@ -26,4 +26,8 @@ French Wiktionary. Data licence: CC BY-SA 4.0.
 - voicegarden / floravox bundles whose notes record espeak-ng filtering
 
 The Northern English Male and French Siwis acoustic models are unchanged.
-Their dataset licences remain those on the packaged MODEL_CARD files.
+Their dataset licences remain those on the packaged MODEL_CARD files:
+Northern English Male is CC BY-SA 4.0 (OpenSLR 83); French Siwis is
+CC BY 4.0. Runtime downloads use Faraday archives that omit
+`espeak-ng-data`. Those archives are published at
+https://github.com/battlesbudz/Faraday/releases/tag/piper-voices-no-espeak-v1.

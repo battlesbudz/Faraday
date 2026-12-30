@@ -1,6 +1,6 @@
 package com.battlesbudz.jarvis.v2.voice
 
-/** Installed files listed from the pinned French Piper archive; espeak-ng-data and demo WAVs are excluded. */
+/** Installed files from the pinned French Piper archive; espeak-ng-data is absent from the download. */
 internal object FrenchPiperSpec {
     const val lexiconAsset = "voice/lexicon-fr.txt"
     const val lexiconFile = "lexicon-fr.txt"

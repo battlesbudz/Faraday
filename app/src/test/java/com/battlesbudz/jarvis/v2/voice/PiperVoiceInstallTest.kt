@@ -31,6 +31,25 @@ class PiperVoiceInstallTest {
         }
     }
 
+    @Test fun existingCleanInstallKeepsWorkingAfterTheArchivePinChanges() {
+        val root = Files.createTempDirectory("piper-clean-upgrade").toFile()
+        try {
+            val engine = TtsEngine.PIPER_NORTHERN
+            val directory = File(root, engine.directory).apply { mkdirs() }
+            PiperVoiceInstall.files(engine).forEach { (name, bytes) ->
+                java.io.RandomAccessFile(File(directory, name), "rw").use { it.setLength(bytes) }
+            }
+            File(directory, ".verified").writeText("${engine.previousArchiveSha256}:${engine.lexiconFile}:v1")
+            assertTrue(PiperVoiceInstall.ready(directory, engine) { "unused" })
+            File(directory, ".verified").writeText(PiperVoiceInstall.verificationToken(engine))
+            assertTrue(PiperVoiceInstall.ready(directory, engine) { "unused" })
+            File(directory, "espeak-ng-data").mkdirs()
+            assertFalse(PiperVoiceInstall.ready(directory, engine) { "unused" })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun interruptedStagingDoesNotLookLikeAReadyVoice() {
         val root = Files.createTempDirectory("piper-staging").toFile()
         try {

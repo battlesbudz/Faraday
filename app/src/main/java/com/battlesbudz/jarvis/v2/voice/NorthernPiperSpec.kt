@@ -1,6 +1,6 @@
 package com.battlesbudz.jarvis.v2.voice
 
-/** Installed files from the checksum-pinned Sherpa Piper archive, excluding espeak-ng-data. */
+/** Installed files from the checksum-pinned Faraday Piper archive, which omits espeak-ng-data. */
 internal object NorthernPiperSpec {
     const val lexiconAsset = "voice/lexicon-en-gb.txt"
     const val lexiconFile = "lexicon-en-gb.txt"

@@ -18,8 +18,10 @@ Voice Calls remain readable with their original identities.
 ## Upgrade and setup
 
 - New installations download/install the selected Gemma, Piper and selected ASR.
-  Kokoro is no longer a setup prerequisite. Piper is a pinned 67,210,490-byte
-  archive; its file inventory and verification marker determine readiness.
+  Kokoro is no longer a setup prerequisite. Piper is a pinned 59,908,526-byte
+  Faraday archive with `espeak-ng-data` removed; its file inventory and
+  verification marker determine readiness. A clean install from the previous
+  archive pin remains ready and is not downloaded again.
 - Saved retired/unknown voice selections migrate to Piper. Old experimental
   profiles are ignored. Calls use four synthesis threads, 320-character passages,
   a 640-character cap, natural sentence pauses and normal speed.

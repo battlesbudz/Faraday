@@ -1,0 +1,68 @@
+{
+  "voices": {
+    "northern": {
+      "upstream_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_GB-northern_english_male-medium.tar.bz2",
+      "upstream_sha256": "2bb2c1e709f58c11f17c693b3b38f500e110e7f54f2651774ec48b8d41f12c55",
+      "upstream_bytes": 67210490,
+      "cleaned_name": "vits-piper-en_GB-northern_english_male-medium-no-espeak.tar.bz2",
+      "cleaned_sha256": "07c0ec29e533f55f25564e450a1fc26256649c93e815a8315016475ba28e2918",
+      "cleaned_bytes": 59908526,
+      "removed_espeak_entries": 392,
+      "only_espeak_removed": true,
+      "identical_kept_files": [
+        {
+          "path": "vits-piper-en_GB-northern_english_male-medium/en_GB-northern_english_male-medium.onnx",
+          "sha256": "d23e7891af7062eb188283dba94866e25ffd5b01a0d9fb9a23c71a39b75b2308",
+          "size": 63201430
+        },
+        {
+          "path": "vits-piper-en_GB-northern_english_male-medium/MODEL_CARD",
+          "sha256": "75661c3a50c0ba82b32b3a438e54103d8dfe5bbe8fbb864ac687a040e79948bb",
+          "size": 305
+        },
+        {
+          "path": "vits-piper-en_GB-northern_english_male-medium/en_GB-northern_english_male-medium.onnx.json",
+          "sha256": "69557ed3d974463453e9b0c09dd99a7ed0e52b8b87b64b357dbeeb2540a97d47",
+          "size": 4847
+        },
+        {
+          "path": "vits-piper-en_GB-northern_english_male-medium/tokens.txt",
+          "sha256": "2619c1a9de1bcf928162f40c583caf39368cfd6b2340c7bcad51dc634411ec36",
+          "size": 907
+        }
+      ]
+    },
+    "french": {
+      "upstream_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fr_FR-siwis-medium.tar.bz2",
+      "upstream_sha256": "375909aa30842b3a4efa10b1beb1d761af792960ae6873b4d53889f96c66195b",
+      "upstream_bytes": 67207459,
+      "cleaned_name": "vits-piper-fr_FR-siwis-medium-no-espeak.tar.bz2",
+      "cleaned_sha256": "bd4604ecc126819233e831241dc4347542b90af37990f5aa69b050f471a051a0",
+      "cleaned_bytes": 59958938,
+      "removed_espeak_entries": 392,
+      "only_espeak_removed": true,
+      "identical_kept_files": [
+        {
+          "path": "vits-piper-fr_FR-siwis-medium/fr_FR-siwis-medium.onnx.json",
+          "sha256": "39479916c2db192b5ac9764daddd0c744d83e023ad890c6976c0633ae4df8959",
+          "size": 4875
+        },
+        {
+          "path": "vits-piper-fr_FR-siwis-medium/fr_FR-siwis-medium.onnx",
+          "sha256": "b015076c2bedcff22fbedd5da6ffb49b7d0abb2e3bdc51e1a7906e0000e411ed",
+          "size": 63149190
+        },
+        {
+          "path": "vits-piper-fr_FR-siwis-medium/MODEL_CARD",
+          "sha256": "bd8b8d079d4d3d2c4cc20345889bbcd586d72f021a132f93357a763eb5232cce",
+          "size": 284
+        },
+        {
+          "path": "vits-piper-fr_FR-siwis-medium/tokens.txt",
+          "sha256": "87c8ef66eae5473ed0cc0366b3964c736ca6c5f676c979522ea31234e47430b9",
+          "size": 921
+        }
+      ]
+    }
+  }
+}

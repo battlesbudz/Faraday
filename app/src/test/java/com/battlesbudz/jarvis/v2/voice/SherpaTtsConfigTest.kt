@@ -35,7 +35,20 @@ class SherpaTtsConfigTest {
         assertEquals("/models/french/fr_FR-siwis-medium.onnx", config.model.vits.model)
         assertEquals("/models/french/lexicon-fr.txt", config.model.vits.lexicon)
         assertEquals(63149190L, engine.modelBytes)
-        assertEquals(67207459L, engine.archiveBytes)
+        assertEquals(59958938L, engine.archiveBytes)
+        assertEquals("bd4604ecc126819233e831241dc4347542b90af37990f5aa69b050f471a051a0", engine.archiveSha256)
+        assertEquals(
+            "https://github.com/battlesbudz/Faraday/releases/download/piper-voices-no-espeak-v1/vits-piper-fr_FR-siwis-medium-no-espeak.tar.bz2",
+            engine.archiveUrl
+        )
+        assertFalse(engine.archiveUrl.contains("k2-fsa/sherpa-onnx"))
+        assertEquals(59908526L, TtsEngine.PIPER_NORTHERN.archiveBytes)
+        assertEquals("07c0ec29e533f55f25564e450a1fc26256649c93e815a8315016475ba28e2918", TtsEngine.PIPER_NORTHERN.archiveSha256)
+        assertEquals(
+            "https://github.com/battlesbudz/Faraday/releases/download/piper-voices-no-espeak-v1/vits-piper-en_GB-northern_english_male-medium-no-espeak.tar.bz2",
+            TtsEngine.PIPER_NORTHERN.archiveUrl
+        )
+        assertFalse(TtsEngine.PIPER_NORTHERN.archiveUrl.contains("k2-fsa/sherpa-onnx"))
         assertEquals(63149190L, FrenchPiperSpec.files[engine.modelFile])
         assertTrue(FrenchPiperSpec.files.containsKey("MODEL_CARD"))
         assertTrue(FrenchPiperSpec.files.containsKey("lexicon-fr.txt"))

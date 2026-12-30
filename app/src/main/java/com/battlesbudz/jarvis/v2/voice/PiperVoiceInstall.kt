@@ -13,6 +13,11 @@ internal object PiperVoiceInstall {
 
     fun verificationToken(engine: TtsEngine) = "${engine.archiveSha256}:${engine.lexiconFile}:v1"
 
+    fun acceptedVerificationTokens(engine: TtsEngine) = setOf(
+        verificationToken(engine),
+        "${engine.previousArchiveSha256}:${engine.lexiconFile}:v1"
+    )
+
     fun skipArchivePath(relative: String): Boolean =
         relative == "test_wavs" || relative.startsWith("test_wavs/") ||
             relative == ESPEAK_DIR || relative.startsWith("$ESPEAK_DIR/")
@@ -34,7 +39,7 @@ internal object PiperVoiceInstall {
             file.isFile && file.length() == bytes
         }
         val modelOk = engine.modelSha256.isBlank() || digest(File(directory, engine.modelFile)) == engine.modelSha256
-        val verified = File(directory, ".verified").takeIf { it.isFile }?.readText() == verificationToken(engine)
-        return filesOk && modelOk && verified
+        val verified = File(directory, ".verified").takeIf { it.isFile }?.readText()
+        return filesOk && modelOk && verified in acceptedVerificationTokens(engine)
     }
 }

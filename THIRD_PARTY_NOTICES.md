@@ -102,3 +102,27 @@ published notes say some rows were kept only where espeak-ng agreed.
 Share-alike applies to the Wiktionary-derived lexicon files. Whether that
 affects a commercial app licence is a legal question and is not decided here.
 
+# Piper voice archives
+
+Runtime voice downloads use modified copies of the Sherpa-ONNX Piper
+archives. The only modification is removal of `espeak-ng-data`. Model
+weights, tokens, config and MODEL_CARD files are byte-identical to:
+
+- https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_GB-northern_english_male-medium.tar.bz2
+  SHA-256 `2bb2c1e709f58c11f17c693b3b38f500e110e7f54f2651774ec48b8d41f12c55`
+- https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fr_FR-siwis-medium.tar.bz2
+  SHA-256 `375909aa30842b3a4efa10b1beb1d761af792960ae6873b4d53889f96c66195b`
+
+The cleaned archives are published at
+https://github.com/battlesbudz/Faraday/releases/tag/piper-voices-no-espeak-v1
+
+- Northern English male, CC BY-SA 4.0 per MODEL_CARD:
+  `vits-piper-en_GB-northern_english_male-medium-no-espeak.tar.bz2`
+  59,908,526 bytes, SHA-256 `07c0ec29e533f55f25564e450a1fc26256649c93e815a8315016475ba28e2918`
+- French Siwis, CC BY 4.0 per MODEL_CARD:
+  `vits-piper-fr_FR-siwis-medium-no-espeak.tar.bz2`
+  59,958,938 bytes, SHA-256 `bd4604ecc126819233e831241dc4347542b90af37990f5aa69b050f471a051a0`
+
+`scripts/clean_piper_voice_archives.py` rebuilds those archives from the
+pinned upstream files and records the per-file comparison.
+

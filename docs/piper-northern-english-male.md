@@ -3,7 +3,7 @@
 Selectable voice: **Piper — Northern English Male** (`piper_northern_english_male_medium`).
 Uses Sherpa VITS with speaker 0, 22,050 Hz output, a British lexicon frontend and normal 1x playback by default. Calls use four synthesis threads; experimental pace profiles are ignored. Piper is the only speech-output model; Kokoro and Paul are removed.
 
-Initial setup (or first preparation if needed) downloads the checksum-pinned 67,210,490-byte upstream archive; subsequent use is offline, with no account or key. Installation verifies every archived file size and retains MODEL_CARD. Dataset attribution: OpenSLR 83, CC BY-SA 4.0 International, http://www.openslr.org/83/.
+Initial setup (or first preparation if needed) downloads the checksum-pinned 59,908,526-byte Faraday archive `vits-piper-en_GB-northern_english_male-medium-no-espeak.tar.bz2` from the `piper-voices-no-espeak-v1` prerelease. That archive is the upstream Sherpa-ONNX voice with `espeak-ng-data` removed; model weights, tokens, config and MODEL_CARD are unchanged. Subsequent use is offline, with no account or key. Installation verifies every archived file size and retains MODEL_CARD. Dataset attribution: OpenSLR 83, CC BY-SA 4.0 International, http://www.openslr.org/83/. An existing clean install from the previous archive pin is kept and is not downloaded again.
 
 ## Phone check
 Open the voice comparison screen, choose Piper — Northern English Male, and run the selected voice test at 1x. The selected voice is also used for the next voice call. Listen for accent consistency and pauses, then copy the whole suite report. Hardware performance and listening quality require a phone test; host compilation does not establish them.
