@@ -6,6 +6,7 @@ import java.io.File
 import java.nio.file.Files
 
 class PiperVoiceInstallTest {
+    // Existing clean installs keep the previous archive verification token.
     @Test fun archiveExtractionSkipsEspeakAndDemoAudio() {
         assertTrue(PiperVoiceInstall.skipArchivePath("espeak-ng-data"))
         assertTrue(PiperVoiceInstall.skipArchivePath("espeak-ng-data/en_dict"))
