@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-W = H = 96
+W = H = 168
 PALETTE = [
     (0, 0, 0, 0),
     (6, 57, 74, 255),
@@ -33,50 +33,51 @@ def disk(px: list[int], cx: float, cy: float, r: float, c: int) -> None:
 
 def frame(kind: str, mouth: int, blink: bool, bob: int) -> list[int]:
     px = [0] * (W * H)
-    cy = 52 + bob
+    s = W / 96.0
+    cy = 52 * s + bob
     # flame body
     for y in range(H):
         for x in range(W):
-            nx = (x - 48) / 28.0
-            ny = (y - cy) / 34.0
-            crest = math.sin((x - 40) / 9.0) * 4
-            if nx * nx * 0.85 + (ny + 0.15) ** 2 < 1.05 and y > 18 + crest:
+            nx = (x - 48 * s) / (28.0 * s)
+            ny = (y - cy) / (34.0 * s)
+            crest = math.sin((x - 40 * s) / (9.0 * s)) * 4 * s
+            if nx * nx * 0.85 + (ny + 0.15) ** 2 < 1.05 and y > 18 * s + crest:
                 edge = nx * nx + (ny + 0.1) ** 2
                 put(px, x, y, 4 if edge < 0.35 else 3 if edge < 0.75 else 2)
     # crest
-    disk(px, 58, 16 + bob, 7, 3)
-    disk(px, 62, 12 + bob, 4, 4)
+    disk(px, 58 * s, 16 * s + bob, 7 * s, 3)
+    disk(px, 62 * s, 12 * s + bob, 4 * s, 4)
     # eyes
-    eye_y = cy - 8
+    eye_y = cy - 8 * s
     if blink:
-        for x in range(34, 44):
-            put(px, x, eye_y, 7)
-        for x in range(54, 64):
-            put(px, x, eye_y, 7)
+        for x in range(int(34 * s), int(44 * s)):
+            put(px, x, int(eye_y), 7)
+        for x in range(int(54 * s), int(64 * s)):
+            put(px, x, int(eye_y), 7)
     else:
-        disk(px, 39, eye_y, 4.2, 7)
-        disk(px, 59, eye_y, 4.2, 7)
-        disk(px, 40, eye_y - 1, 1.6, 4)
-        disk(px, 60, eye_y - 1, 1.6, 4)
+        disk(px, 39 * s, eye_y, 4.2 * s, 7)
+        disk(px, 59 * s, eye_y, 4.2 * s, 7)
+        disk(px, 40 * s, eye_y - s, 1.6 * s, 4)
+        disk(px, 60 * s, eye_y - s, 1.6 * s, 4)
     # mouth
-    my = cy + 10
+    my = cy + 10 * s
     if kind == "listen":
-        disk(px, 49, my, 3, 1)
+        disk(px, 49 * s, my, 3 * s, 1)
     elif kind == "think":
-        for x in range(42, 56):
-            put(px, x, my, 1)
+        for x in range(int(42 * s), int(56 * s)):
+            put(px, x, int(my), 1)
     elif mouth >= 2:
-        disk(px, 49, my + 1, 5, 1)
-        disk(px, 49, my + 1, 2.5, 6)
+        disk(px, 49 * s, my + s, 5 * s, 1)
+        disk(px, 49 * s, my + s, 2.5 * s, 6)
     elif mouth == 1:
-        for x in range(43, 56):
-            put(px, x, my, 1)
-            put(px, x, my + 1, 1)
+        for x in range(int(43 * s), int(56 * s)):
+            put(px, x, int(my), 1)
+            put(px, x, int(my + s), 1)
     else:
-        for x in range(44, 55):
-            put(px, x, my, 1)
+        for x in range(int(44 * s), int(55 * s)):
+            put(px, x, int(my), 1)
     if kind == "talk":
-        disk(px, 72, cy - 18, 2, 5)
+        disk(px, 72 * s, cy - 18 * s, 2 * s, 5)
     return px
 
 

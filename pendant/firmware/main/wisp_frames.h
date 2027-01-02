@@ -2,8 +2,8 @@
 
 #include <stdint.h>
 
-#define WISP_FRAME_W 96
-#define WISP_FRAME_H 96
+#define WISP_FRAME_W 168
+#define WISP_FRAME_H 168
 
 extern const uint32_t wisp_palette[8];
 extern const uint8_t wisp_idle[WISP_FRAME_W * WISP_FRAME_H];

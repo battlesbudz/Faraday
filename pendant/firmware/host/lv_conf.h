@@ -10,6 +10,8 @@
 #define LV_FONT_MONTSERRAT_28 1
 #define LV_USE_CANVAS 1
 #define LV_USE_BAR 1
+#define LV_USE_ARC 1
+#define LV_USE_SHADOW 1
 #define LV_USE_LABEL 1
 #define LV_USE_LOG 0
 #define LV_USE_OS LV_OS_NONE

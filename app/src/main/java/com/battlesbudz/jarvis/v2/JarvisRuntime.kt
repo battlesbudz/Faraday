@@ -23,6 +23,7 @@ import com.battlesbudz.jarvis.v2.conversation.ConversationActions
 import com.battlesbudz.jarvis.v2.conversation.ConversationCallbacks
 import com.battlesbudz.jarvis.v2.conversation.ConversationContextPreparation
 import com.battlesbudz.jarvis.v2.conversation.ConversationPrompt
+import com.battlesbudz.jarvis.v2.ui.description
 import com.battlesbudz.jarvis.v2.conversation.ConversationCoordinator
 import com.battlesbudz.jarvis.v2.conversation.ConversationDiagnostics
 import com.battlesbudz.jarvis.v2.conversation.ConversationGeneration
@@ -1768,7 +1769,10 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         shown = null
                     } else if (waiting.id != shown) {
                         shown = waiting.id
-                        owner.showApproval(waiting.id.hashCode() and 0xFFFF, "Approve ${waiting.request.name}?")
+                        owner.showApproval(
+                            waiting.id.hashCode() and 0xFFFF,
+                            waiting.request.description(),
+                        )
                     }
                 }
             }

@@ -73,19 +73,32 @@ int64_t esp_timer_get_time(void)
 
 void host_save(const char *path)
 {
-    lv_tick_inc(100);
+    const int out = 560;
+    const int origin = (out - W) / 2;
+    lv_tick_inc(220);
     lv_timer_handler();
     lv_refr_now(NULL);
     FILE *f = fopen(path, "wb");
-    fprintf(f, "P6\n%d %d\n255\n", W, H);
-    for (int i = 0; i < W * H; i++) {
-        uint16_t c = fb[i];
-        uint8_t rgb[3] = {
-            (uint8_t)(((c >> 11) & 0x1F) * 255 / 31),
-            (uint8_t)(((c >> 5) & 0x3F) * 255 / 63),
-            (uint8_t)((c & 0x1F) * 255 / 31),
-        };
-        fwrite(rgb, 1, 3, f);
+    fprintf(f, "P6\n%d %d\n255\n", out, out);
+    for (int y = 0; y < out; y++) {
+        for (int x = 0; x < out; x++) {
+            int sx = x - origin;
+            int sy = y - origin;
+            uint8_t rgb[3] = {18, 20, 24};
+            int dx = sx - 233;
+            int dy = sy - 233;
+            if (sx >= 0 && sy >= 0 && sx < W && sy < H && dx * dx + dy * dy <= 233 * 233) {
+                uint16_t c = fb[sy * W + sx];
+                rgb[0] = (uint8_t)(((c >> 11) & 0x1F) * 255 / 31);
+                rgb[1] = (uint8_t)(((c >> 5) & 0x3F) * 255 / 63);
+                rgb[2] = (uint8_t)((c & 0x1F) * 255 / 31);
+            } else if (dx * dx + dy * dy <= 268 * 268) {
+                rgb[0] = 42;
+                rgb[1] = 48;
+                rgb[2] = 56;
+            }
+            fwrite(rgb, 1, 3, f);
+        }
     }
     fclose(f);
 }
