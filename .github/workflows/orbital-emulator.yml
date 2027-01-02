@@ -53,4 +53,4 @@ jobs:
           tag="orbital-emulator-build.${GITHUB_RUN_NUMBER}"
           apk="pendant/emulator-android/app/build/outputs/apk/debug/app-debug.apk"
           cp "$apk" orbital-emulator.apk
-          gh release create "$tag" orbital-emulator.apk --title "$tag" --notes "Orbital Emulator APK. Not a Faraday release."
+          gh release create "$tag" orbital-emulator.apk --target "$GITHUB_SHA" --title "$tag" --notes "Orbital Emulator APK. Not a Faraday release."
