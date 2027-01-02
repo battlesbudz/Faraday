@@ -19,7 +19,7 @@ int main(void)
     orbital_ui_on_gesture(0x04);
     host_save("apps.ppm");
     orbital_ui_on_gesture(0x01);
-    orbital_ui_show_approval(1, "Send this message?\nTo the contact: On my way");
+    orbital_ui_show_approval(1, "Send this message?\nJordan\nOn my way");
     host_save("approval.ppm");
     return 0;
 }

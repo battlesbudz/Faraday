@@ -1771,7 +1771,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                         shown = waiting.id
                         owner.showApproval(
                             waiting.id.hashCode() and 0xFFFF,
-                            waiting.request.description(),
+                            pendantApprovalPrompt(waiting.request),
                         )
                     }
                 }
@@ -2231,6 +2231,15 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             }
         }.onFailure { report("Voice Call could not be saved: ${it.message ?: "unknown error"}") }
             .onSuccess { report(status) }
+    }
+
+    private fun pendantApprovalPrompt(request: com.battlesbudz.jarvis.v2.actions.ActionRequest): String {
+        if (request.name == "send_message") {
+            val recipient = request.arguments["destination"].orEmpty().ifBlank { "a contact" }
+            val preview = request.arguments["message"].orEmpty()
+            return if (preview.isBlank()) "Send this message?\n$recipient" else "Send this message?\n$recipient\n$preview"
+        }
+        return request.description()
     }
 
     private fun onPendantAction(action: com.battlesbudz.faraday.pendant.gesture.PendantAction) {

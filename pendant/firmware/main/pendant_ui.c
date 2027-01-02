@@ -243,7 +243,7 @@ static void anim_cb(lv_timer_t *timer)
     anim_tick++;
     blit_sprite(sprite_frame());
     if (canvas) {
-        lv_obj_set_y(canvas, 130 + ((anim_tick / 6) % 3) - 1);
+        lv_obj_align(canvas, LV_ALIGN_CENTER, 0, 28 + ((anim_tick / 6) % 3) - 1);
     }
     refresh_clock();
     if (timer_left_s > 0 && (anim_tick % 12) == 0) {
@@ -337,8 +337,8 @@ static void touch_cb(lv_event_t *e)
             /* Hit-test the circular launcher. */
             for (int i = 0; i < 6; i++) {
                 float ang = (-90.0f + i * 60.0f) * 3.14159f / 180.0f;
-                int cx = 233 + (int)(cosf(ang) * 142.0f);
-                int cy = 248 + (int)(sinf(ang) * 142.0f);
+                int cx = 233 + (int)(cosf(ang) * 128.0f);
+                int cy = 250 + (int)(sinf(ang) * 128.0f);
                 if ((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) < 40 * 40) {
                     app_index = i;
                     show_screen(SCR_APP);
@@ -371,7 +371,64 @@ static void touch_cb(lv_event_t *e)
     }
 }
 
-static lv_obj_t *icon_button(lv_obj_t *parent, const char *glyph, uint32_t color, int x, int y)
+static void stroke(lv_obj_t *parent, const lv_point_precise_t *pts, uint32_t n, uint32_t color)
+{
+    lv_obj_t *line = lv_line_create(parent);
+    lv_line_set_points(line, pts, n);
+    lv_obj_set_style_line_color(line, lv_color_hex(color), 0);
+    lv_obj_set_style_line_width(line, 3, 0);
+    lv_obj_set_style_line_rounded(line, true, 0);
+}
+
+static void draw_app_icon(lv_obj_t *btn, int index, uint32_t color)
+{
+    static lv_point_precise_t timer_hand[] = {{36, 22}, {36, 38}, {48, 44}};
+    static lv_point_precise_t watch_hand[] = {{36, 24}, {36, 40}, {46, 40}};
+    static lv_point_precise_t sun[] = {{36, 18}, {36, 26}};
+    static lv_point_precise_t bolt[] = {{40, 16}, {30, 36}, {38, 36}, {32, 56}};
+    static lv_point_precise_t glass[] = {{42, 42}, {54, 54}};
+    static lv_point_precise_t gear[] = {{36, 16}, {36, 24}, {36, 48}, {36, 56}, {16, 36}, {24, 36}, {48, 36}, {56, 36}};
+    if (index == 0 || index == 1) {
+        lv_obj_t *ring = lv_arc_create(btn);
+        lv_obj_remove_style_all(ring);
+        lv_obj_set_size(ring, 36, 36);
+        lv_obj_center(ring);
+        lv_arc_set_bg_angles(ring, 0, 360);
+        lv_obj_set_style_arc_width(ring, 3, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(ring, lv_color_hex(color), LV_PART_MAIN);
+        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+        stroke(btn, index == 0 ? timer_hand : watch_hand, 3, color);
+    } else if (index == 2) {
+        lv_obj_t *sun_core = lv_obj_create(btn);
+        lv_obj_set_size(sun_core, 18, 18);
+        lv_obj_center(sun_core);
+        paint_round(sun_core, color);
+        stroke(btn, sun, 2, color);
+    } else if (index == 3) {
+        stroke(btn, bolt, 4, color);
+    } else if (index == 4) {
+        lv_obj_t *lens = lv_arc_create(btn);
+        lv_obj_remove_style_all(lens);
+        lv_obj_set_size(lens, 28, 28);
+        lv_obj_align(lens, LV_ALIGN_CENTER, -4, -4);
+        lv_arc_set_bg_angles(lens, 0, 360);
+        lv_obj_set_style_arc_width(lens, 3, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(lens, lv_color_hex(color), LV_PART_MAIN);
+        lv_obj_remove_flag(lens, LV_OBJ_FLAG_CLICKABLE);
+        stroke(btn, glass, 2, color);
+    } else {
+        stroke(btn, gear, 2, color);
+        stroke(btn, gear + 2, 2, color);
+        stroke(btn, gear + 4, 2, color);
+        stroke(btn, gear + 6, 2, color);
+        lv_obj_t *hub = lv_obj_create(btn);
+        lv_obj_set_size(hub, 14, 14);
+        lv_obj_center(hub);
+        paint_round(hub, color);
+    }
+}
+
+static lv_obj_t *icon_button(lv_obj_t *parent, int icon, uint32_t color, int x, int y)
 {
     lv_obj_t *btn = lv_obj_create(parent);
     lv_obj_set_size(btn, 72, 72);
@@ -382,8 +439,9 @@ static lv_obj_t *icon_button(lv_obj_t *parent, const char *glyph, uint32_t color
     lv_obj_set_style_shadow_width(btn, 18, 0);
     lv_obj_set_style_shadow_color(btn, lv_color_hex(color), 0);
     lv_obj_set_style_shadow_opa(btn, LV_OPA_40, 0);
-    lv_obj_t *mark = label(btn, glyph, color, &orbital_font_28);
-    lv_obj_center(mark);
+    if (icon >= 0) {
+        draw_app_icon(btn, icon, color);
+    }
     lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
     return btn;
 }
@@ -411,20 +469,20 @@ static void build_home(lv_obj_t *scr)
     }
 
     lv_obj_t *glow = lv_obj_create(scr);
-    lv_obj_set_size(glow, 250, 250);
-    lv_obj_align(glow, LV_ALIGN_CENTER, 0, 18);
+    lv_obj_set_size(glow, 236, 236);
+    lv_obj_align(glow, LV_ALIGN_CENTER, 0, 46);
     paint_round(glow, 0x0C2A36);
     lv_obj_set_style_shadow_width(glow, 40, 0);
     lv_obj_set_style_shadow_color(glow, lv_color_hex(CYAN), 0);
     lv_obj_set_style_shadow_opa(glow, LV_OPA_30, 0);
 
     hour_label = label(scr, "00", ICE, &orbital_font_72);
-    lv_obj_align(hour_label, LV_ALIGN_TOP_MID, -52, 36);
+    lv_obj_align(hour_label, LV_ALIGN_TOP_MID, -52, 78);
     minute_label = label(scr, "00", CYAN, &orbital_font_72);
-    lv_obj_align(minute_label, LV_ALIGN_TOP_MID, 52, 36);
+    lv_obj_align(minute_label, LV_ALIGN_TOP_MID, 52, 78);
     clock_label = hour_label;
     date_label = label(scr, "-- / --", GOLD, &orbital_font_22);
-    lv_obj_align(date_label, LV_ALIGN_TOP_MID, 0, 112);
+    lv_obj_align(date_label, LV_ALIGN_TOP_MID, 0, 154);
 
     lv_obj_t *batt = lv_obj_create(scr);
     lv_obj_set_size(batt, 34, 16);
@@ -459,9 +517,9 @@ static void build_home(lv_obj_t *scr)
     if (canvas_buf) {
         lv_canvas_set_buffer(canvas, canvas_buf, WISP_FRAME_W, WISP_FRAME_H, LV_COLOR_FORMAT_ARGB8888);
     }
-    lv_obj_align(canvas, LV_ALIGN_CENTER, 0, -18);
-    status_label = label(scr, "Orbital", CYAN, &orbital_font_22);
-    lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 118);
+    lv_obj_set_size(canvas, WISP_FRAME_W, WISP_FRAME_H);
+    lv_obj_align(canvas, LV_ALIGN_CENTER, 0, 28);
+    status_label = NULL;
     blit_sprite(wisp_idle);
 }
 
@@ -550,13 +608,12 @@ static void build_apps(lv_obj_t *scr)
 {
     lv_obj_t *title = label(scr, "Apps", GOLD, &orbital_font_28);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 46);
-    static const char *glyphs[] = {"T", "S", "W", "L", "F", "*"};
     static const uint32_t colors[] = {CYAN, GOLD, VIOLET, ICE, CORAL, GOLD};
     for (int i = 0; i < 6; i++) {
         float ang = (-90.0f + i * 60.0f) * 3.14159f / 180.0f;
-        int x = 233 + (int)(cosf(ang) * 142.0f);
-        int y = 248 + (int)(sinf(ang) * 142.0f);
-        icon_button(scr, glyphs[i], colors[i], x, y);
+        int x = 233 + (int)(cosf(ang) * 128.0f);
+        int y = 250 + (int)(sinf(ang) * 128.0f);
+        icon_button(scr, i, colors[i], x, y);
     }
 }
 
@@ -616,9 +673,15 @@ void orbital_ui_start(void)
     lv_label_set_long_mode(card_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(card_label, 290);
     lv_obj_align(card_label, LV_ALIGN_TOP_MID, 0, 22);
-    lv_obj_t *decline = icon_button(card, "x", CORAL, 86, 150);
+    lv_obj_t *decline = icon_button(card, -1, CORAL, 86, 150);
+    static lv_point_precise_t cross_a[] = {{24, 24}, {48, 48}};
+    static lv_point_precise_t cross_b[] = {{48, 24}, {24, 48}};
+    stroke(decline, cross_a, 2, CORAL);
+    stroke(decline, cross_b, 2, CORAL);
     lv_obj_add_event_cb(decline, card_event, LV_EVENT_ALL, NULL);
-    lv_obj_t *approve = icon_button(card, "ok", CYAN, 254, 150);
+    lv_obj_t *approve = icon_button(card, -1, CYAN, 254, 150);
+    static lv_point_precise_t check[] = {{20, 38}, {32, 50}, {54, 24}};
+    stroke(approve, check, 3, CYAN);
     lv_obj_add_event_cb(approve, card_event, LV_EVENT_ALL, NULL);
 
     show_screen(SCR_HOME);
@@ -658,6 +721,11 @@ void orbital_ui_show_approval(uint16_t card_id, const char *prompt)
         lv_label_set_text(card_label, text);
         lv_obj_clear_flag(card, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(card);
+        for (int i = 0; i < SCR_COUNT; i++) {
+            if (screens[i]) {
+                lv_obj_add_flag(screens[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
         esp_lv_adapter_unlock();
     }
 }
@@ -667,6 +735,7 @@ void orbital_ui_clear_card(void)
     approval_visible = 0;
     if (card && lock_ui()) {
         lv_obj_add_flag(card, LV_OBJ_FLAG_HIDDEN);
+        show_screen(current);
         esp_lv_adapter_unlock();
     }
 }
