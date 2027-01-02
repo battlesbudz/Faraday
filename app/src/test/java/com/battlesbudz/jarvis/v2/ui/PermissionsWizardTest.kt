@@ -10,7 +10,7 @@ class PermissionsWizardTest {
         val declared = Regex("<uses-permission\\s+android:name=\"([^\"]+)\"").findAll(manifest)
             .map { it.groupValues[1] }.toList()
         val catalog = PermissionsWizardCatalog.steps.flatMap { it.permissions }
-        assertEquals(22, declared.size)
+        assertEquals(28, declared.size)
         assertEquals(declared.toSet(), catalog.toSet())
         assertEquals(catalog.size, catalog.distinct().size)
         assertTrue(PermissionsWizardCatalog.steps.any { it.kind == PermissionKind.ACCESSIBILITY && it.action == PermissionAction.ACCESSIBILITY })
@@ -18,7 +18,7 @@ class PermissionsWizardTest {
 
     @Test fun stepsAreExplainedAndGroupedNormalPermissionsHaveNoGrantAction() {
         assertTrue(PermissionsWizardCatalog.steps.all { it.what.isNotBlank() && it.why.isNotBlank() && it.denied.isNotBlank() })
-        assertEquals(3, PermissionsWizardCatalog.steps.count { it.kind == PermissionKind.RUNTIME })
+        assertEquals(5, PermissionsWizardCatalog.steps.count { it.kind == PermissionKind.RUNTIME })
         assertEquals(5, PermissionsWizardCatalog.steps.count { it.kind == PermissionKind.SPECIAL })
         assertTrue(PermissionsWizardCatalog.steps.filter { it.kind == PermissionKind.RUNTIME }
             .all { it.action == PermissionAction.RUNTIME && it.permissions.size == 1 })
@@ -27,7 +27,7 @@ class PermissionsWizardTest {
         val normal = PermissionsWizardCatalog.steps.filter { it.kind == PermissionKind.NORMAL }
         assertEquals(2, normal.size)
         assertTrue(normal.all { it.permissions.size > 1 && it.action == PermissionAction.NONE })
-        assertEquals(11, PermissionsWizardCatalog.steps.size)
+        assertEquals(13, PermissionsWizardCatalog.steps.size)
     }
 
     @Test fun readySummaryCountsOnlyCurrentlyReadySteps() {

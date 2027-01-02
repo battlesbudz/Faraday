@@ -4,6 +4,12 @@
 *.pyc
 local.properties
 
+# ESP-IDF pendant firmware outputs
+pendant/firmware/build/
+pendant/firmware/sdkconfig
+pendant/firmware/sdkconfig.old
+pendant/firmware/managed_components/
+
 # Disposable verification evidence (CI retains it as artifacts).
 verification-evidence*/
 verification-runs/

@@ -21,6 +21,8 @@ dependencyResolutionManagement {
 rootProject.name = "JarvisOSV2"
 include(":app")
 include(":phoneinference")
+include(":pendant")
+project(":pendant").projectDir = file("pendant/android")
 include(":webshell")
 // Vendored droid-mcp SDK modules (Apache-2.0) as recipe executor primitives;
 // see vendor/droid-mcp/VENDOR.md. Main-screen first, operated display later.

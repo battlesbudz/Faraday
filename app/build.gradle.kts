@@ -219,6 +219,7 @@ dependencies {
     sherpaSdk("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4@aar")
     implementation(files(sherpaDir.map { it.file("classes.jar") }).builtBy(extractSherpa))
     implementation(project(":phoneinference"))
+    implementation(project(":pendant"))
     // Vendored droid-mcp primitives (vendor/droid-mcp/VENDOR.md); only the
     // recipe executor calls them, behind registry fences/class gates.
     implementation(project(":vendor:droid-mcp:droid-mcp-core"))

@@ -1,0 +1,8 @@
+dependencies:
+  idf: ">=5.5"
+  waveshare/waveshare_boards: "0.4.1"
+  espressif/esp_lvgl_adapter: "0.8.0~1"
+  lvgl/lvgl:
+    version: "9.4.*"
+    public: true
+  78/esp-opus: "*"

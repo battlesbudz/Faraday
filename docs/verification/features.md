@@ -1,5 +1,22 @@
 # Feature and acceptance map
 
+## Orbital pendant BLE — 2 January 2027
+
+Faraday can scan for and connect to an Orbital pendant, decode its Opus
+microphone stream into the existing voice input path, send spoken replies back
+as Opus, and map pendant gestures and approve/decline touches onto existing
+call and approval actions. A 10-minute bench meter records throughput and the
+longest packet gap.
+
+Acceptance checks:
+
+- JVM logic: `:pendant:testDebugUnitTest` covers protocol framing, Opus
+  round-trip, the throughput/gap meter, fake-transport session/reconnect, and
+  the TCP simulator.
+- Firmware: `pendant/firmware` builds for ESP32-S3 with ESP-IDF.
+- Unverified here: real BLE on a phone, Waveshare audio/display/IMU, pocket
+  throughput, and gesture accuracy. No APK was produced for this branch.
+
 ## espeak-ng removal and sherpa-onnx 2.0.4 — 30 December 2026
 
 Faraday now builds against sherpa-onnx 2.0.4, which no longer contains

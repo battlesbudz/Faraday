@@ -1752,6 +1752,13 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
         else "That conversation is already gone."
     }
 
+    internal val pendantLink by lazy {
+        com.battlesbudz.jarvis.v2.pendant.PendantLinkOwner(
+            applicationContext, runtimeScope, diagnosticRecorder::recordImportant
+        ) { action -> onPendantAction(action) }.also {
+            com.battlesbudz.jarvis.v2.pendant.PendantRuntime.owner = it
+        }
+    }
     private val runtimeVoiceResources by lazy {
         RuntimeVoiceResources(applicationContext, runtimeScope,
             recordDiagnostic = diagnosticRecorder::recordImportant,
@@ -2204,6 +2211,29 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             }
         }.onFailure { report("Voice Call could not be saved: ${it.message ?: "unknown error"}") }
             .onSuccess { report(status) }
+    }
+
+    private fun onPendantAction(action: com.battlesbudz.faraday.pendant.gesture.PendantAction) {
+        when (action) {
+            com.battlesbudz.faraday.pendant.gesture.PendantAction.WAKE,
+            com.battlesbudz.faraday.pendant.gesture.PendantAction.ANSWER,
+            -> if (!voiceSessionArmed) arm()
+            com.battlesbudz.faraday.pendant.gesture.PendantAction.SILENCE,
+            com.battlesbudz.faraday.pendant.gesture.PendantAction.DISMISS,
+            -> activeVoiceOutput?.stopSpeaking()
+            com.battlesbudz.faraday.pendant.gesture.PendantAction.APPROVE,
+            com.battlesbudz.faraday.pendant.gesture.PendantAction.DECLINE,
+            -> {
+                val waiting = phoneTasks.value?.attempts?.firstOrNull {
+                    it.state == com.battlesbudz.jarvis.v2.actions.ToolTaskState.WAITING_APPROVAL
+                } ?: return
+                phoneTaskAction(
+                    waiting.id, waiting.generation,
+                    if (action == com.battlesbudz.faraday.pendant.gesture.PendantAction.APPROVE) "approve" else "deny",
+                )
+            }
+            else -> diagnosticRecorder.record("Pendant action $action")
+        }
     }
 
     internal fun startVoiceDiagnostics(label: String) {

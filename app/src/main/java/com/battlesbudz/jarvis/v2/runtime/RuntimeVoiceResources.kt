@@ -36,11 +36,16 @@ internal class RuntimeVoiceResources(
                 val useCommunication = duplexRoute && profile.communicationInput
                 val manager = context.getSystemService(android.media.AudioManager::class.java)
                 recordDiagnostic("Microphone: capture_profile=${profile.id} requestedSource=${if (useCommunication) "VOICE_COMMUNICATION" else "VOICE_RECOGNITION"} requestedNoiseSuppression=${profile.noiseSuppression} appliesTo=recorder_lifetime")
-                val input = AndroidAudioInput(scope, echoCancellation = true, noiseSuppression = profile.noiseSuppression,
+                val pendant = com.battlesbudz.jarvis.v2.pendant.PendantRuntime.owner
+                val pendantBridge = pendant?.pcmBridge()
+                val input = if (pendant?.connected == true && pendantBridge != null) {
+                    recordDiagnostic("Microphone: source=orbital_pendant")
+                    com.battlesbudz.jarvis.v2.voice.PendantAudioInput(pendantBridge)
+                } else AndroidAudioInput(scope, echoCancellation = true, noiseSuppression = profile.noiseSuppression,
                     communicationInput = useCommunication, audioManager = manager,
                     onLevel = onLevel,
                     log = { recordDiagnostic("Microphone: $it") })
-                val source = if (duplexRoute) RoutedAudioInput(input, acquire = {
+                val source = if (pendant?.connected == true) input else if (duplexRoute) RoutedAudioInput(input, acquire = {
                     val route = CommunicationAudioSession.openSpeaker(manager) {
                         recordDiagnostic("Voice call route: $it")
                     }

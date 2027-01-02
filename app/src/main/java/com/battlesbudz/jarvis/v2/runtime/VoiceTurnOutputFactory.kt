@@ -50,8 +50,13 @@ internal class VoiceTurnOutputFactory(
                     it.startsWith("audio_startup_buffer")) diagnosticRecorder.recordImportant("Voice TTS: $it")
                 else diagnosticRecorder.record("Voice TTS: $it")
             },
-            audioTrackFactory = com.battlesbudz.jarvis.v2.voice.AndroidSpeechAudioTrackFactory {
-                diagnosticRecorder.recordImportant("Voice TTS track: $it")
+            audioTrackFactory = run {
+                val androidTracks = com.battlesbudz.jarvis.v2.voice.AndroidSpeechAudioTrackFactory {
+                    diagnosticRecorder.recordImportant("Voice TTS track: $it")
+                }
+                val pendant = com.battlesbudz.jarvis.v2.pendant.PendantRuntime.owner
+                if (pendant != null) com.battlesbudz.jarvis.v2.voice.PendantSpeechAudioTrackFactory(androidTracks, pendant)
+                else androidTracks
             })
     }
 }

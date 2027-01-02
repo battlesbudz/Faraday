@@ -176,6 +176,7 @@ playback evidence; unplayed generated text must not become heard conversation co
 | `ui/` | Compose screens, model presentation, call overlay, attachments, task/memory panels and evidence exports | `JarvisApp`, `ModelSetupState`, `ModelSelectionSection`, `ConversationScreen`, `VoiceCallScreen`, `MemoryScreen`, `ConversationMetricsControls` |
 | `assistant/` | Android default-assistant integration entry points | `JarvisInteractionService`, `JarvisRecognitionService` |
 | `sandbox/` | On-device Linux sandbox (Phase 1): rootfs/workspace layout and storage accounting, session lifecycle, exec-style runs, settings and diagnostics over the vendored terminal engine (`io.github.sylirre.terminal.term`, native `libterm.so` with chroot-ng) | `SandboxStore`, `SandboxManager`, `SandboxRunner`, `SandboxSettings`, `SandboxDiagnostics` |
+| `:pendant` / `pendant/` | Orbital pendant BLE: GATT protocol, Opus, reconnect, bench meter; app adapters feed pendant PCM into `AudioInput` and spoken replies back to the pendant | `PendantLinkOwner`, `PendantSession`; firmware and simulator live under `pendant/` |
 
 ## Voice stage and lifetime contracts
 

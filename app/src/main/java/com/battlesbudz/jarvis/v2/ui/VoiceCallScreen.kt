@@ -391,6 +391,7 @@ internal fun VoiceCallScreen(
         VoiceInputSettings(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting, onBusy = { inputTesting = it })
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 8.dp))
         SpeakerGateSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
+        PendantSettingsSection(com.battlesbudz.jarvis.v2.pendant.PendantRuntime.owner)
         VisionServerSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 16.dp))
         SandboxSettingsSection(enabled = !chatSending && !runtimeArmed && !turnInFlight && !inputTesting)
