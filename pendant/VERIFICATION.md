@@ -110,6 +110,20 @@ frame gap when BLE was not involved.
 | 75 kbit/s and no gap over 100 ms for 10 minutes | Unproven until the pocket test |
 | LVGL and Opus fitting the CPU budget | Supported by the published ESP32-S3 LVGL and audio notes, not measured here |
 
+## Orbital Emulator
+
+The emulator app compiles the pendant LVGL UI, gesture detector, shared control
+handler and Opus codec through the Android NDK. It listens on `127.0.0.1:17820`
+with the TCP framing in `pendant/PROTOCOL.md`. The Faraday pendant setting
+"Connect to the emulator on this phone" switches the phone link from BLE to that
+loopback. BLE remains the default.
+
+A host build of the shared control handler answered a protocol hello over
+loopback, and the pendant module unit test `FirmwareLoopbackTest` read protocol
+version 2 from that reply. The emulator unit tests passed, and the debug APK
+built. None of this measures the real radio, the real sensors, or the physical
+fit of the pendant.
+
 ## What the pocket test still must prove
 
 The 10-minute pocket test in `pendant/BENCH-TEST.md` still has to show sustained

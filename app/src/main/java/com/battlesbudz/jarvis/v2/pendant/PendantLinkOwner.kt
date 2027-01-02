@@ -2,6 +2,7 @@ package com.battlesbudz.jarvis.v2.pendant
 
 import android.content.Context
 import com.battlesbudz.faraday.pendant.android.AndroidBleTransport
+import com.battlesbudz.faraday.pendant.transport.TcpPendantTransport
 import com.battlesbudz.faraday.pendant.audio.PendantPcmBridge
 import com.battlesbudz.faraday.pendant.codec.OpusCodec
 import com.battlesbudz.faraday.pendant.gesture.PendantAction
@@ -52,8 +53,13 @@ class PendantLinkOwner(
 
     suspend fun connectOnce() = mutex.withLock {
         if (connected) return
-        stateOut.value = "Looking for pendant"
-        val transport = AndroidBleTransport(app)
+        val loopback = PendantLinkPrefs.useLoopback(app)
+        stateOut.value = if (loopback) "Connecting to the emulator" else "Looking for pendant"
+        val transport = if (loopback) {
+            TcpPendantTransport("127.0.0.1", PendantLinkPrefs.LOOPBACK_PORT)
+        } else {
+            AndroidBleTransport(app)
+        }
         val next = PendantSession(transport)
         next.connect()
         session = next

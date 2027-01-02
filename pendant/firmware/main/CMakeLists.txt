@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "gatt_server.c"
+        "orbital_control.c"
         "opus_pipe.c"
         "gestures.c"
         "pendant_ui.c"

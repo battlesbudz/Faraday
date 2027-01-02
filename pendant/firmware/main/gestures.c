@@ -4,6 +4,8 @@
 #include "pendant_ui.h"
 
 #include <math.h>
+#include <stdlib.h>
+#ifndef ORBITAL_ANDROID
 #include "esp_board_device.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -14,9 +16,15 @@
 #undef M_PI
 #endif
 #include "qmi8658.h"
+#else
+#include <stdint.h>
+int64_t esp_timer_get_time(void);
+#endif
 
+#ifndef ORBITAL_ANDROID
 static const char *TAG = "gesture";
 static qmi8658_dev_t *imu;
+#endif
 static int64_t last_emit_ms;
 static int shake_count;
 static int64_t shake_first_ms;
@@ -37,7 +45,9 @@ static void emit_gesture(uint8_t code)
     last_emit_ms = t;
     orbital_notify_event(ORBITAL_EVENT_GESTURE, code, 0);
     orbital_ui_on_gesture(code);
+#ifndef ORBITAL_ANDROID
     ESP_LOGI(TAG, "gesture %u", code);
+#endif
 }
 
 void orbital_gestures_on_touch(int x, int y, int pressed)
@@ -63,15 +73,9 @@ void orbital_gestures_on_swipe(int dx, int dy)
     }
 }
 
-static void imu_task(void *arg)
+void orbital_gestures_on_imu(float ax, float ay, float az, float gz)
 {
-    (void)arg;
-    qmi8658_data_t data;
-    while (1) {
-        if (imu && qmi8658_read_sensor_data(imu, &data) == ESP_OK) {
-            float ax = data.accelX, ay = data.accelY, az = data.accelZ;
             float mag = sqrtf(ax * ax + ay * ay + az * az);
-            float gz = data.gyroZ;
             if (mag > GESTURE_TAP_G && mag < GESTURE_SHAKE_G) {
                 emit_gesture(ORBITAL_GESTURE_TAP_TO_ANSWER);
             }
@@ -108,13 +112,27 @@ static void imu_task(void *arg)
                 emit_gesture(ORBITAL_GESTURE_GLANCE_CARDS);
             }
             last_az = az;
+}
+
+#ifndef ORBITAL_ANDROID
+static void imu_task(void *arg)
+{
+    (void)arg;
+    qmi8658_data_t data;
+    while (1) {
+        if (imu && qmi8658_read_sensor_data(imu, &data) == ESP_OK) {
+            orbital_gestures_on_imu(data.accelX, data.accelY, data.accelZ, data.gyroZ);
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
+#endif
 
 void orbital_gestures_start(void)
 {
+#ifdef ORBITAL_ANDROID
+    return;
+#else
     void *handle = NULL;
     if (esp_board_device_init("imu_qmi8658") == ESP_OK &&
         esp_board_device_get_handle("imu_qmi8658", &handle) == ESP_OK) {
@@ -124,4 +142,5 @@ void orbital_gestures_start(void)
         ESP_LOGW(TAG, "QMI8658 init failed; gesture detection limited to touch");
     }
     xTaskCreate(imu_task, "imu", 4096, NULL, 4, NULL);
+#endif
 }

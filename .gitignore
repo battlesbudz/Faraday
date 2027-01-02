@@ -10,6 +10,8 @@ pendant/firmware/build-qemu/
 pendant/firmware/sdkconfig
 pendant/firmware/sdkconfig.old
 pendant/firmware/managed_components/
+pendant/emulator-android/.gradle/
+pendant/emulator-android/**/.cxx/
 
 # Disposable verification evidence (CI retains it as artifacts).
 verification-evidence*/

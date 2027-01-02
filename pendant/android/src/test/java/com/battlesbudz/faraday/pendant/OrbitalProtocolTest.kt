@@ -103,6 +103,32 @@ class FakePendantSessionTest {
     }
 }
 
+class FirmwareLoopbackTest {
+    @Test fun firmwareControlHandlerAnswersHelloOverLoopback() = runBlocking {
+        val root = File("../firmware").canonicalFile
+        val binary = File("/tmp/orbital-firmware-loopback")
+        val build = ProcessBuilder(
+            "gcc", "-I", File(root, "main").path,
+            File(root, "host/loopback_main.c").path,
+            File(root, "main/orbital_control.c").path,
+            "-o", binary.path,
+        ).redirectErrorStream(true).start()
+        val log = build.inputStream.bufferedReader().readText()
+        assertEquals(log, 0, build.waitFor())
+        val process = ProcessBuilder(binary.path, "17821").start()
+        try {
+            delay(200)
+            val session = PendantSession(TcpPendantTransport("127.0.0.1", 17821))
+            session.connect()
+            delay(200)
+            assertEquals(2, session.hello?.protocolVersion)
+            session.disconnect()
+        } finally {
+            process.destroy()
+        }
+    }
+}
+
 class SimulatorProtocolTest {
     @Test fun simulatorStreamsMicPacketsToTcpTransport() = runBlocking {
         val python = listOf("python3", "python").first { cmd ->
