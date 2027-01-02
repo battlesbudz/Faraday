@@ -62,7 +62,7 @@ class FakePendantSessionTest {
         val session = PendantSession(fake)
         session.connect()
         delay(20)
-        assertEquals(1, session.hello?.protocolVersion)
+        assertEquals(2, session.hello?.protocolVersion)
         session.startMic()
         val codec = OpusCodec()
         val pcm = ShortArray(OrbitalProtocol.FRAME_SAMPLES) { i -> (sin(i / 8.0) * 4000).toInt().toShort() }
@@ -70,6 +70,26 @@ class FakePendantSessionTest {
         fake.emitMic(OrbitalProtocol.audioPacket(1, 20, opus))
         delay(20)
         assertTrue(session.meter.packets >= 1)
+        session.disconnect()
+    }
+
+    @Test fun uiOpcodesAndApprovalPromptStaySeparate() = runBlocking {
+        val fake = FakePendantTransport()
+        val session = PendantSession(fake)
+        session.connect()
+        session.showApproval(1, "Send the message?")
+        session.sendUserCaption("what time is it")
+        session.sendReplyCaption("It is noon.")
+        session.clearCard()
+        session.syncTime(1_700_000_000, -300)
+        val approval = fake.writtenControl.map { OrbitalProtocol.parseControl(it) }
+            .first { it.first == OrbitalProtocol.OP_SHOW_APPROVAL }
+        assertEquals("Send the message?", approval.second.copyOfRange(2, approval.second.size).toString(Charsets.UTF_8))
+        val display = fake.writtenDisplay.map { OrbitalProtocol.parseDisplay(it) }
+            .first { it.first == OrbitalProtocol.SCREEN_APPROVAL }
+        assertEquals("Send the message?", display.second)
+        assertTrue(fake.writtenControl.any { OrbitalProtocol.parseControl(it).first == OrbitalProtocol.OP_CLEAR_CARD })
+        assertTrue(fake.writtenControl.any { OrbitalProtocol.parseControl(it).first == OrbitalProtocol.OP_REPLY_CAPTION })
         session.disconnect()
     }
 

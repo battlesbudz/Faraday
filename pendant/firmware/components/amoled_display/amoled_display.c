@@ -6,6 +6,15 @@
 #include "dev_display_lcd.h"
 #include "dev_lcd_touch.h"
 #include "periph_spi.h"
+#ifdef ORBITAL_QEMU
+#include "esp_heap_caps.h"
+static void qemu_flush(lv_display_t *display, const lv_area_t *area, uint8_t *px_map)
+{
+    (void)area;
+    (void)px_map;
+    lv_display_flush_ready(display);
+}
+#endif
 
 static const char *TAG = "amoled";
 static esp_lcd_panel_io_handle_t panel_io;
@@ -79,6 +88,25 @@ static void align_area(lv_event_t *event)
 
 lv_display_t *amoled_display_start(void)
 {
+#ifdef ORBITAL_QEMU
+    /* QEMU has no CO5300 or CST9217. Draw into a discarded framebuffer. */
+    static lv_color_t *qemu_buf;
+    esp_lv_adapter_config_t adapter = ESP_LV_ADAPTER_DEFAULT_CONFIG();
+    if (esp_lv_adapter_init(&adapter) != ESP_OK) {
+        return NULL;
+    }
+    lv_display_t *display = lv_display_create(AMOLED_WIDTH, AMOLED_HEIGHT);
+    qemu_buf = heap_caps_malloc(AMOLED_WIDTH * 40 * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!display || !qemu_buf) {
+        return NULL;
+    }
+    lv_display_set_buffers(display, qemu_buf, NULL, AMOLED_WIDTH * 40 * sizeof(lv_color_t), LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, qemu_flush);
+    if (esp_lv_adapter_start() != ESP_OK) {
+        return NULL;
+    }
+    return display;
+#else
     esp_lv_adapter_config_t adapter = ESP_LV_ADAPTER_DEFAULT_CONFIG();
     if (esp_lv_adapter_init(&adapter) != ESP_OK) {
         return NULL;
@@ -112,4 +140,5 @@ lv_display_t *amoled_display_start(void)
         return NULL;
     }
     return display;
+#endif
 }

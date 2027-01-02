@@ -44,7 +44,7 @@ class FakePendantTransport(
                         firmwareMajor, firmwareMinor,
                         OrbitalProtocol.CAP_MIC or OrbitalProtocol.CAP_SPEAKER or OrbitalProtocol.CAP_TOUCH or
                             OrbitalProtocol.CAP_IMU or OrbitalProtocol.CAP_BATTERY or OrbitalProtocol.CAP_BENCH or
-                            OrbitalProtocol.CAP_DISPLAY,
+                            OrbitalProtocol.CAP_DISPLAY or OrbitalProtocol.CAP_UI_V2,
                     ),
                 ),
             )
@@ -65,6 +65,11 @@ class FakePendantTransport(
             OrbitalProtocol.OP_CLEAR_CARD, OrbitalProtocol.OP_SET_STATUS,
             OrbitalProtocol.OP_START_SPEAKER, OrbitalProtocol.OP_STOP_SPEAKER,
             OrbitalProtocol.OP_LEAVE_BENCH,
+            OrbitalProtocol.OP_SET_TIME, OrbitalProtocol.OP_USER_CAPTION,
+            OrbitalProtocol.OP_REPLY_CAPTION, OrbitalProtocol.OP_SPRITE,
+            OrbitalProtocol.OP_NOTIFICATION, OrbitalProtocol.OP_DISMISS_NOTIFICATION,
+            OrbitalProtocol.OP_MEDIA_STATE, OrbitalProtocol.OP_WEATHER,
+            OrbitalProtocol.OP_FIND_PHONE_ACK,
             -> Unit
             else -> listener?.onControl(
                 OrbitalProtocol.control(OrbitalProtocol.OP_ERROR, byteArrayOf(1) + "unknown opcode".toByteArray()),

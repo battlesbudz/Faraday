@@ -61,10 +61,19 @@ class PendantLinkOwner(
         eventsJob?.cancel()
         eventsJob = scope.launch {
             next.events.collect { event ->
-                PendantGesturePolicy.actionFor(event)?.let(onAction)
+                when (event.kind) {
+                    OrbitalProtocol.EVENT_MEDIA -> PendantPhoneBridge.mediaCommand(app, event.code)
+                    OrbitalProtocol.EVENT_FIND_PHONE -> PendantPhoneBridge.findPhone(app)
+                    OrbitalProtocol.EVENT_NOTIFICATION_DISMISS -> PendantPhoneBridge.dismiss(event.extra)
+                    else -> PendantGesturePolicy.actionFor(event)?.let(onAction)
+                }
             }
         }
         next.setCaption("Connected", "Ready")
+        val now = (System.currentTimeMillis() / 1000L).toInt()
+        val offsetMin = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
+        next.syncTime(now, offsetMin)
+        next.sendWeather(0, "Weather unavailable")
         stateOut.value = "Pendant connected · battery ${next.batteryPercent}%"
         log("Pendant connected")
     }
@@ -118,6 +127,28 @@ class PendantLinkOwner(
 
     suspend fun showApproval(cardId: Int, prompt: String) {
         session?.showApproval(cardId, prompt)
+    }
+
+    fun clearApproval() {
+        scope.launch { session?.clearCard() }
+    }
+
+    fun onSpeech(role: String, text: String) {
+        if (!connected || text.isBlank()) return
+        scope.launch {
+            if (role == "You") session?.sendUserCaption(text) else session?.sendReplyCaption(text)
+        }
+    }
+
+    fun forwardNotification(id: Int, title: String, body: String) {
+        scope.launch { session?.sendNotification(id, title, body) }
+    }
+
+    fun publishMedia() {
+        val media = PendantPhoneBridge.currentMedia(app) ?: return
+        scope.launch {
+            session?.sendMedia(media.playing, media.volume, media.positionS, media.durationS, media.title, media.artist)
+        }
     }
 
     companion object {

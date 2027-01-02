@@ -6,6 +6,7 @@ local.properties
 
 # ESP-IDF pendant firmware outputs
 pendant/firmware/build/
+pendant/firmware/build-qemu/
 pendant/firmware/sdkconfig
 pendant/firmware/sdkconfig.old
 pendant/firmware/managed_components/

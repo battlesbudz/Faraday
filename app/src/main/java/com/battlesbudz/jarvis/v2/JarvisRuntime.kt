@@ -1755,8 +1755,23 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
     internal val pendantLink by lazy {
         com.battlesbudz.jarvis.v2.pendant.PendantLinkOwner(
             applicationContext, runtimeScope, diagnosticRecorder::recordImportant
-        ) { action -> onPendantAction(action) }.also {
-            com.battlesbudz.jarvis.v2.pendant.PendantRuntime.owner = it
+        ) { action -> onPendantAction(action) }.also { owner ->
+            com.battlesbudz.jarvis.v2.pendant.PendantRuntime.owner = owner
+            runtimeScope.launch {
+                var shown: String? = null
+                phoneTasks.collect { journal ->
+                    val waiting = journal?.attempts?.firstOrNull {
+                        it.state == com.battlesbudz.jarvis.v2.actions.ToolTaskState.WAITING_APPROVAL
+                    }
+                    if (waiting == null) {
+                        if (shown != null) owner.clearApproval()
+                        shown = null
+                    } else if (waiting.id != shown) {
+                        shown = waiting.id
+                        owner.showApproval(waiting.id.hashCode() and 0xFFFF, "Approve ${waiting.request.name}?")
+                    }
+                }
+            }
         }
     }
     private val runtimeVoiceResources by lazy {
@@ -1949,6 +1964,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
             serviceStatus = com.battlesbudz.jarvis.v2.voice.VoiceCallService::updateStatus,
             transcript = { role, text, complete ->
                 if (role == "You") com.battlesbudz.jarvis.v2.voice.VoiceSessionUi.liveTranscript.value = if (complete) "" else text
+                pendantLink.onSpeech(role, text)
                 transcriptListener(role, text, complete)
             }, finished = { finishedListener(it) }, startDiagnostics = ::startVoiceDiagnostics,
             endCall = { endVoiceCall() }, returnToWake = ::returnToWakeListening,
@@ -2231,6 +2247,7 @@ internal class JarvisRuntime private constructor(context: android.content.Contex
                     waiting.id, waiting.generation,
                     if (action == com.battlesbudz.faraday.pendant.gesture.PendantAction.APPROVE) "approve" else "deny",
                 )
+                pendantLink.clearApproval()
             }
             else -> diagnosticRecorder.record("Pendant action $action")
         }

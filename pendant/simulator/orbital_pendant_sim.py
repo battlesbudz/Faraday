@@ -92,6 +92,7 @@ class Client:
         self.lock = threading.Lock()
         self.encoder = Encoder()
         self.alive = True
+        self.last_ui = None
 
     def send(self, channel: int, payload: bytes) -> None:
         with self.lock:
@@ -129,8 +130,11 @@ class Client:
             self.state.bench = False
         elif opcode == OP_REQUEST_BATTERY:
             self.send(6, battery())
-        elif opcode in (OP_SET_CAPTION, OP_SET_STATUS, OP_SHOW_APPROVAL, OP_CLEAR_CARD):
-            pass
+        elif opcode in (
+            OP_SET_CAPTION, OP_SET_STATUS, OP_SHOW_APPROVAL, OP_CLEAR_CARD,
+            0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        ):
+            self.last_ui = (opcode, body)
         self.send(1, control(OP_STREAM_STATE, bytes([int(self.state.mic), int(self.state.speaker), int(self.state.bench)])))
 
     def pump(self) -> None:

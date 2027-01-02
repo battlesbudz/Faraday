@@ -22,5 +22,9 @@ internal fun PendantSettingsSection(owner: PendantLinkOwner?) {
         Button(onClick = { owner.connect() }) { Text("Connect pendant") }
         Button(onClick = { owner.startBench() }) { Text("Start 10-minute bench test") }
         Button(onClick = { owner.disconnect() }) { Text("Disconnect pendant") }
+        Text(
+            "To show phone notifications and control music on the pendant, turn on notification access for Faraday in Android settings. This is requested once.",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }

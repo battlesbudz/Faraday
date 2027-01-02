@@ -1,4 +1,4 @@
-# Orbital pendant GATT protocol (version 1)
+# Orbital pendant GATT protocol (version 2)
 
 This document is the contract for the three implementations:
 
@@ -76,7 +76,7 @@ Each control write is `opcode:u8 | length:u8 | payload[length]`.
 
 | Opcode | Name | Payload |
 | --- | --- | --- |
-| `0x01` | Hello | `protocol_version:u8` (must be 1) |
+| `0x01` | Hello | `protocol_version:u8` (1 or 2) |
 | `0x02` | Start mic stream | empty |
 | `0x03` | Stop mic stream | empty |
 | `0x04` | Start speaker stream | empty |
@@ -88,6 +88,15 @@ Each control write is `opcode:u8 | length:u8 | payload[length]`.
 | `0x0A` | Show approval card | `card_id:u16` then UTF-8 prompt, max 160 bytes |
 | `0x0B` | Clear card | empty |
 | `0x0C` | Set status | UTF-8 text, max 80 bytes |
+| `0x10` | Set time | `unix_seconds:u32`, `tz_offset_min:i16` |
+| `0x11` | User caption | UTF-8 speech text, max 180 bytes |
+| `0x12` | Reply caption | UTF-8 spoken reply, max 180 bytes |
+| `0x13` | Sprite state | `state:u8`, `level:u8`. State: 0 idle, 1 listen, 2 think, 3 talk |
+| `0x14` | Notification | `id:u16`, then UTF-8 `title\nbody`, max 180 bytes |
+| `0x15` | Dismiss notification | `id:u16` |
+| `0x16` | Media state | `flags:u8` (bit 0 playing), `volume:u8`, `position_s:u16`, `duration_s:u16`, then UTF-8 `title\nartist` |
+| `0x17` | Weather | `temp_c:i16`, then UTF-8 condition, max 40 bytes |
+| `0x18` | Find-phone ack | empty |
 
 Control notifications use the same framing with pendant → phone opcodes:
 
@@ -98,8 +107,13 @@ Control notifications use the same framing with pendant → phone opcodes:
 | `0x83` | Error | `code:u8`, UTF-8 message |
 
 Capability bits in Hello ack: bit 0 mic, bit 1 speaker, bit 2 touch, bit 3 IMU,
-bit 4 battery, bit 5 bench, bit 6 display. Camera is **not** advertised in
-protocol version 1. GPIO17 is reserved as a future camera wake line.
+bit 4 battery, bit 5 bench, bit 6 display, bit 7 UI v2 (captions, notifications,
+media, weather, apps). Camera is **not** advertised. GPIO17 is reserved as a
+future camera wake line.
+
+Approval cards use the control opcode only. The display characteristic must not
+prepend a card id to the prompt. Clear card (`0x0B`) is sent when the approval
+ends.
 
 ## Event characteristic (pendant → phone)
 
@@ -111,6 +125,10 @@ protocol version 1. GPIO17 is reserved as a future camera wake line.
 | `0x02` | Touch | `0x01` tap, `0x02` approve, `0x03` decline |
 | `0x03` | Battery | percent 0–100 in `code`; `extra` millivolts |
 | `0x04` | Bench tick | unused; live stats also live on the Bench characteristic |
+| `0x05` | Media command | `0x01` play/pause, `0x02` next, `0x03` previous, `0x04` volume up, `0x05` volume down |
+| `0x06` | Notification dismiss | `extra` is the notification id |
+| `0x07` | Find phone | unused |
+| `0x08` | App command | `code` is the app id |
 
 ### Gestures
 
@@ -137,7 +155,7 @@ visible: left half decline, right half approve. Swipe Away also declines.
 | screen | Meaning |
 | --- | --- |
 | `0x01` | Status / caption. Payload is `status\ncaption` |
-| `0x02` | Approval card. Payload is `card_id` decimal, newline, prompt |
+| `0x02` | Approval card. Payload is the prompt only. A leading `card_id` line is ignored if present. |
 | `0x03` | Bench HUD. Payload is free text with kbps and longest gap |
 
 ## Battery characteristic
@@ -190,5 +208,8 @@ also use an in-memory fake transport with the same payloads.
 ## Future camera (not in this protocol version)
 
 A later camera board may use one wake GPIO from the pendant (GPIO17 reserved)
-and send photos to the phone over Wi-Fi. Protocol version 1 does not carry
-image data.
+and send photos to the phone over Wi-Fi. This protocol does not carry image data.
+
+Audio streaming keeps priority over UI updates. If the pendant is busy encoding
+or notifying Opus frames, it may drop sprite animation frames rather than delay
+the audio task.

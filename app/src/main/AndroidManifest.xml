@@ -184,6 +184,15 @@
              launched from inside the app for browse_* tool tasks. -->
         <activity android:name=".actions.BrowserActivity" android:exported="false"
             android:launchMode="singleTask" />
+        <service
+            android:name=".pendant.PendantNotificationService"
+            android:exported="true"
+            android:label="Faraday pendant notifications"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustNothing">
             <intent-filter>

@@ -1,5 +1,6 @@
 #include "battery.h"
 #include "gatt_server.h"
+#include "pendant_ui.h"
 
 #include "esp_board_device.h"
 #include "esp_board_periph.h"
@@ -50,6 +51,7 @@ static void battery_task(void *arg)
             }
             uint8_t bytes[4] = {last_percent, last_flags, (uint8_t)(last_mv & 0xFF), (uint8_t)(last_mv >> 8)};
             orbital_set_battery_bytes(bytes);
+            orbital_ui_set_battery(last_percent, last_flags);
         }
         vTaskDelay(pdMS_TO_TICKS(5000));
     }

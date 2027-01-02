@@ -4,7 +4,7 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
-VERSION = 1
+VERSION = 2
 SAMPLE_RATE_HZ = 16000
 FRAME_MS = 20
 FRAME_SAMPLES = 320
@@ -33,11 +33,20 @@ OP_SET_CAPTION = 0x09
 OP_SHOW_APPROVAL = 0x0A
 OP_CLEAR_CARD = 0x0B
 OP_SET_STATUS = 0x0C
+OP_SET_TIME = 0x10
+OP_USER_CAPTION = 0x11
+OP_REPLY_CAPTION = 0x12
+OP_SPRITE = 0x13
+OP_NOTIFICATION = 0x14
+OP_DISMISS_NOTIFICATION = 0x15
+OP_MEDIA_STATE = 0x16
+OP_WEATHER = 0x17
+OP_FIND_PHONE_ACK = 0x18
 OP_HELLO_ACK = 0x81
 OP_STREAM_STATE = 0x82
 OP_ERROR = 0x83
 
-CAPS = 1 | 2 | 4 | 8 | 16 | 32 | 64
+CAPS = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128
 
 
 def control(opcode: int, payload: bytes = b"") -> bytes:

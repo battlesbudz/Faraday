@@ -6,7 +6,7 @@ import java.util.UUID
 
 /** Shared Orbital pendant GATT constants. Keep in lockstep with pendant/PROTOCOL.md. */
 object OrbitalProtocol {
-    const val VERSION: Int = 1
+    const val VERSION: Int = 2
     const val SAMPLE_RATE_HZ: Int = 16_000
     const val CHANNELS: Int = 1
     const val FRAME_MS: Int = 20
@@ -40,6 +40,15 @@ object OrbitalProtocol {
     const val OP_SHOW_APPROVAL: Int = 0x0A
     const val OP_CLEAR_CARD: Int = 0x0B
     const val OP_SET_STATUS: Int = 0x0C
+    const val OP_SET_TIME: Int = 0x10
+    const val OP_USER_CAPTION: Int = 0x11
+    const val OP_REPLY_CAPTION: Int = 0x12
+    const val OP_SPRITE: Int = 0x13
+    const val OP_NOTIFICATION: Int = 0x14
+    const val OP_DISMISS_NOTIFICATION: Int = 0x15
+    const val OP_MEDIA_STATE: Int = 0x16
+    const val OP_WEATHER: Int = 0x17
+    const val OP_FIND_PHONE_ACK: Int = 0x18
 
     const val OP_HELLO_ACK: Int = 0x81
     const val OP_STREAM_STATE: Int = 0x82
@@ -49,6 +58,21 @@ object OrbitalProtocol {
     const val EVENT_TOUCH: Int = 0x02
     const val EVENT_BATTERY: Int = 0x03
     const val EVENT_BENCH: Int = 0x04
+    const val EVENT_MEDIA: Int = 0x05
+    const val EVENT_NOTIFICATION_DISMISS: Int = 0x06
+    const val EVENT_FIND_PHONE: Int = 0x07
+    const val EVENT_APP: Int = 0x08
+
+    const val MEDIA_PLAY_PAUSE: Int = 0x01
+    const val MEDIA_NEXT: Int = 0x02
+    const val MEDIA_PREVIOUS: Int = 0x03
+    const val MEDIA_VOLUME_UP: Int = 0x04
+    const val MEDIA_VOLUME_DOWN: Int = 0x05
+
+    const val SPRITE_IDLE: Int = 0
+    const val SPRITE_LISTEN: Int = 1
+    const val SPRITE_THINK: Int = 2
+    const val SPRITE_TALK: Int = 3
 
     const val GESTURE_LIFT_TO_WAKE: Int = 0x01
     const val GESTURE_TAP_TO_ANSWER: Int = 0x02
@@ -76,6 +100,7 @@ object OrbitalProtocol {
     const val CAP_BATTERY: Int = 16
     const val CAP_BENCH: Int = 32
     const val CAP_DISPLAY: Int = 64
+    const val CAP_UI_V2: Int = 128
 
     fun control(opcode: Int, payload: ByteArray = ByteArray(0)): ByteArray {
         require(payload.size <= 255) { "Control payload is too long." }

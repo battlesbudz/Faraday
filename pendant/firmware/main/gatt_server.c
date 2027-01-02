@@ -141,6 +141,68 @@ static void handle_control(const uint8_t *data, uint16_t len)
     case ORBITAL_OP_CLEAR_CARD:
         orbital_ui_clear_card();
         break;
+    case ORBITAL_OP_SET_TIME:
+        if (plen >= 6) {
+            uint32_t unix = (uint32_t)payload[0] | ((uint32_t)payload[1] << 8) |
+                            ((uint32_t)payload[2] << 16) | ((uint32_t)payload[3] << 24);
+            int16_t tz = (int16_t)(payload[4] | (payload[5] << 8));
+            orbital_ui_set_time(unix, tz);
+        }
+        break;
+    case ORBITAL_OP_USER_CAPTION:
+    case ORBITAL_OP_REPLY_CAPTION:
+    case ORBITAL_OP_NOTIFICATION:
+    case ORBITAL_OP_WEATHER:
+    case ORBITAL_OP_MEDIA_STATE: {
+        char text[181];
+        uint8_t n = plen > 180 ? 180 : plen;
+        const uint8_t *body = payload;
+        uint8_t body_len = n;
+        if (opcode == ORBITAL_OP_NOTIFICATION && plen >= 2) {
+            body = payload + 2;
+            body_len = (uint8_t)(plen - 2);
+        } else if (opcode == ORBITAL_OP_WEATHER && plen >= 2) {
+            body = payload + 2;
+            body_len = (uint8_t)(plen - 2);
+        } else if (opcode == ORBITAL_OP_MEDIA_STATE && plen >= 6) {
+            body = payload + 6;
+            body_len = (uint8_t)(plen - 6);
+        }
+        if (body_len > 180) {
+            body_len = 180;
+        }
+        memcpy(text, body, body_len);
+        text[body_len] = 0;
+        if (opcode == ORBITAL_OP_USER_CAPTION) {
+            orbital_ui_set_user_caption(text);
+        } else if (opcode == ORBITAL_OP_REPLY_CAPTION) {
+            orbital_ui_set_reply_caption(text);
+        } else if (opcode == ORBITAL_OP_NOTIFICATION) {
+            uint16_t id = payload[0] | (payload[1] << 8);
+            orbital_ui_show_notification(id, text);
+        } else if (opcode == ORBITAL_OP_WEATHER) {
+            int16_t temp = (int16_t)(payload[0] | (payload[1] << 8));
+            orbital_ui_set_weather(temp, text);
+        } else {
+            orbital_ui_set_media(payload[0], payload[1],
+                                 (uint16_t)(payload[2] | (payload[3] << 8)),
+                                 (uint16_t)(payload[4] | (payload[5] << 8)), text);
+        }
+        break;
+    }
+    case ORBITAL_OP_SPRITE:
+        if (plen >= 2) {
+            orbital_ui_set_sprite(payload[0], payload[1]);
+        }
+        break;
+    case ORBITAL_OP_DISMISS_NOTIFICATION:
+        if (plen >= 2) {
+            orbital_ui_dismiss_notification((uint16_t)(payload[0] | (payload[1] << 8)));
+        }
+        break;
+    case ORBITAL_OP_FIND_PHONE_ACK:
+        orbital_ui_set_status("Phone", "Found");
+        break;
     default:
         send_control(ORBITAL_OP_ERROR, (const uint8_t *)"opcode", 6);
         break;
@@ -198,7 +260,12 @@ static int gatt_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
         if (screen == ORBITAL_SCREEN_BENCH) {
             orbital_ui_set_bench(text);
         } else if (screen == ORBITAL_SCREEN_APPROVAL) {
-            orbital_ui_show_approval(0, text);
+            char *prompt = text;
+            char *nl = strchr(text, '\n');
+            if (nl && text[0] >= '0' && text[0] <= '9') {
+                prompt = nl + 1;
+            }
+            orbital_ui_show_approval(0, prompt);
         } else {
             orbital_ui_set_status("Faraday", text);
         }

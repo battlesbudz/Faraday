@@ -36,6 +36,7 @@ static void emit_gesture(uint8_t code)
     }
     last_emit_ms = t;
     orbital_notify_event(ORBITAL_EVENT_GESTURE, code, 0);
+    orbital_ui_on_gesture(code);
     ESP_LOGI(TAG, "gesture %u", code);
 }
 

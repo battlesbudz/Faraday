@@ -5,6 +5,7 @@ idf_component_register(
         "opus_pipe.c"
         "gestures.c"
         "pendant_ui.c"
+        "wisp_frames.c"
         "battery.c"
         "camera_placeholder.c"
     INCLUDE_DIRS "."
@@ -19,3 +20,6 @@ idf_component_register(
         gen_bmgr_codes
         waveshare__qmi8658
 )
+if(ORBITAL_QEMU)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ORBITAL_QEMU=1)
+endif()

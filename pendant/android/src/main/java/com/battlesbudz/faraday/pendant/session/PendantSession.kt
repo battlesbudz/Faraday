@@ -107,7 +107,63 @@ class PendantSession(
         payload[1] = ((cardId shr 8) and 0xFF).toByte()
         prompt.take(160).toByteArray().copyInto(payload, 2)
         transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_SHOW_APPROVAL, payload))
-        transport.writeDisplay(OrbitalProtocol.display(OrbitalProtocol.SCREEN_APPROVAL, "$cardId\n$prompt"))
+        transport.writeDisplay(OrbitalProtocol.display(OrbitalProtocol.SCREEN_APPROVAL, prompt))
+    }
+
+    suspend fun clearCard() {
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_CLEAR_CARD))
+    }
+
+    suspend fun syncTime(unixSeconds: Int, tzOffsetMin: Int) {
+        val payload = ByteArray(6)
+        payload[0] = (unixSeconds and 0xFF).toByte()
+        payload[1] = ((unixSeconds shr 8) and 0xFF).toByte()
+        payload[2] = ((unixSeconds shr 16) and 0xFF).toByte()
+        payload[3] = ((unixSeconds shr 24) and 0xFF).toByte()
+        payload[4] = (tzOffsetMin and 0xFF).toByte()
+        payload[5] = ((tzOffsetMin shr 8) and 0xFF).toByte()
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_SET_TIME, payload))
+    }
+
+    suspend fun sendUserCaption(text: String) {
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_USER_CAPTION, text.take(180).toByteArray()))
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_SPRITE, byteArrayOf(OrbitalProtocol.SPRITE_LISTEN.toByte(), 0)))
+    }
+
+    suspend fun sendReplyCaption(text: String) {
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_REPLY_CAPTION, text.take(180).toByteArray()))
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_SPRITE, byteArrayOf(OrbitalProtocol.SPRITE_TALK.toByte(), 180.toByte())))
+    }
+
+    suspend fun sendNotification(id: Int, title: String, body: String) {
+        val text = "$title\n$body".take(180).toByteArray()
+        val payload = ByteArray(2 + text.size)
+        payload[0] = (id and 0xFF).toByte()
+        payload[1] = ((id shr 8) and 0xFF).toByte()
+        text.copyInto(payload, 2)
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_NOTIFICATION, payload))
+    }
+
+    suspend fun sendWeather(tempC: Int, condition: String) {
+        val text = condition.take(40).toByteArray()
+        val payload = ByteArray(2 + text.size)
+        payload[0] = (tempC and 0xFF).toByte()
+        payload[1] = ((tempC shr 8) and 0xFF).toByte()
+        text.copyInto(payload, 2)
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_WEATHER, payload))
+    }
+
+    suspend fun sendMedia(playing: Boolean, volume: Int, positionS: Int, durationS: Int, title: String, artist: String) {
+        val text = "$title\n$artist".take(160).toByteArray()
+        val payload = ByteArray(6 + text.size)
+        payload[0] = if (playing) 1 else 0
+        payload[1] = volume.coerceIn(0, 100).toByte()
+        payload[2] = (positionS and 0xFF).toByte()
+        payload[3] = ((positionS shr 8) and 0xFF).toByte()
+        payload[4] = (durationS and 0xFF).toByte()
+        payload[5] = ((durationS shr 8) and 0xFF).toByte()
+        text.copyInto(payload, 6)
+        transport.writeControl(OrbitalProtocol.control(OrbitalProtocol.OP_MEDIA_STATE, payload))
     }
 
     suspend fun enterBench(durationMs: Int = OrbitalProtocol.BENCH_DURATION_MS) {
